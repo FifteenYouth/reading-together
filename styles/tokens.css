@@ -1,0 +1,65 @@
+@property --p {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+:root {
+  --ink: #0E0F12;
+  --ink-2: #15171B;
+  --ink-3: #1D2026;
+  --line: rgba(236, 226, 206, .12);
+  --line-2: rgba(236, 226, 206, .22);
+  --paper: #ECE2CE;
+  --paper-2: rgba(236, 226, 206, .72);
+  --paper-3: rgba(236, 226, 206, .50);
+  --maple: #E0745A;
+  --lamp: #EBBE74;
+  --seal: #B8442E;
+  --serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
+  --latin: "Cormorant Garamond", "Cormorant", Georgia, "Noto Serif CJK SC", serif;
+  --ease: cubic-bezier(.2, .7, .1, 1);
+  --bar-bg: rgba(14, 15, 18, .68);
+  --sync-bg: rgba(14, 15, 18, .35);
+  --grain-opacity: .11;
+  --card-grad-a: rgba(255, 255, 255, .035);
+  --card-grad-b: rgba(255, 255, 255, .01);
+  --composer-bg: rgba(21, 23, 27, .94);
+  --input-bg: rgba(14, 15, 18, .65);
+  --hero-fade-top: rgba(14, 15, 18, .55);
+  --hero-fade-mid: rgba(14, 15, 18, .38);
+  --hero-fade-bot: var(--ink);
+  --hero-text: #F4EAD6;
+  --hero-sub: rgba(244, 234, 214, .82);
+  --hero-btn-border: rgba(244, 234, 214, .34);
+  --hero-btn-bg: rgba(14, 15, 18, .32);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --ink: #F5EFE2;
+  --ink-2: #EDE5D4;
+  --ink-3: #E3D9C5;
+  --line: rgba(35, 32, 28, .12);
+  --line-2: rgba(35, 32, 28, .22);
+  --paper: #23201C;
+  --paper-2: rgba(35, 32, 28, .76);
+  --paper-3: rgba(35, 32, 28, .54);
+  --maple: #C85038;
+  --lamp: #B88424;
+  --seal: #A93622;
+  --bar-bg: rgba(245, 239, 226, .88);
+  --sync-bg: rgba(245, 239, 226, .78);
+  --grain-opacity: .06;
+  --card-grad-a: rgba(255, 255, 255, .66);
+  --card-grad-b: rgba(255, 255, 255, .38);
+  --composer-bg: rgba(245, 239, 226, .96);
+  --input-bg: rgba(255, 255, 255, .78);
+  --hero-fade-top: rgba(14, 15, 18, .28);
+  --hero-fade-mid: rgba(14, 15, 18, .58);
+  --hero-fade-bot: rgba(245, 239, 226, 1);
+  --hero-text: #F6EFE2;
+  --hero-sub: rgba(246, 239, 226, .88);
+  --hero-btn-border: rgba(246, 239, 226, .48);
+  --hero-btn-bg: rgba(14, 15, 18, .36);
+}
