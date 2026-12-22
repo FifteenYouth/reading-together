@@ -473,50 +473,107 @@ section { position: relative; }
 /* ---------- shelf ---------- */
 .shelf-wrap { padding-bottom: 40px; }
 .shelf {
-  display: flex; align-items: flex-end; gap: 10px; padding: 40px 8px 0;
-  min-height: 340px; border-bottom: 1px solid var(--line-2);
+  display: flex; align-items: flex-end; gap: 14px; padding: 62px 24px 0;
+  min-height: 360px; border-bottom: 1px solid var(--line-2);
   position: relative; overflow-x: auto; scrollbar-width: none;
+  perspective: 1400px;
 }
 .shelf::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 14px;
   background: linear-gradient(rgba(0, 0, 0, .4), transparent); transform: translateY(100%);
 }
-.spine {
-  --h: 280px; --w: 66px; flex: none; position: relative; width: var(--w); height: var(--h);
-  border-radius: 3px 3px 1px 1px;
+
+/* 3D 实体精装书模型 */
+.book3d {
+  --h: 296px; --w: 64px; --d: 196px;
+  flex: none; position: relative; width: var(--w); height: var(--h);
+  text-decoration: none; transform-style: preserve-3d;
+  transition: width .6s var(--ease), margin .6s var(--ease), transform .6s var(--ease);
+  outline: none;
+}
+.book3d:hover, .book3d:focus-visible {
+  margin-right: calc(var(--d) * 0.56);
+  z-index: 10;
+}
+.book-live {
+  position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+  font-size: 10px; letter-spacing: .18em; color: var(--lamp); white-space: nowrap;
+  pointer-events: none;
+}
+.book-live.planned { color: var(--paper-3); }
+.book-inner {
+  position: relative; display: block; width: var(--w); height: var(--h);
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  transform: rotateY(0deg);
+  transition: transform .65s var(--ease);
+}
+.book3d[aria-current="true"] .book-inner {
+  transform: translateY(-16px) translateZ(18px);
+}
+.book3d:hover .book-inner, .book3d:focus-visible .book-inner {
+  transform: translateY(-18px) translateZ(26px) rotateY(-58deg);
+}
+.book-face {
+  position: absolute; display: block; backface-visibility: hidden;
+  border-radius: 2px;
+}
+/* 书脊（正面） */
+.book-spine {
+  inset: 0; width: var(--w); height: var(--h);
   background:
     repeating-linear-gradient(90deg, rgba(255, 255, 255, .025) 0 1px, transparent 1px 3px),
-    linear-gradient(90deg, rgba(255, 255, 255, .14) 0%, rgba(255, 255, 255, .03) 14%, transparent 32%, rgba(0, 0, 0, .14) 84%, rgba(0, 0, 0, .32) 100%),
+    linear-gradient(90deg, rgba(255, 255, 255, .15) 0%, rgba(255, 255, 255, .03) 16%, transparent 36%, rgba(0, 0, 0, .14) 84%, rgba(0, 0, 0, .34) 100%),
     var(--bg);
   color: var(--fg, #F1E6D2);
-  text-decoration: none;
   display: flex; flex-direction: column; align-items: center; justify-content: space-between;
   padding: 18px 0 14px; text-align: center;
-  box-shadow: inset 2px 0 0 rgba(255, 255, 255, .12), inset -4px 0 10px rgba(0, 0, 0, .32), 2px 0 8px rgba(0, 0, 0, .28);
-  transition: transform .6s var(--ease), box-shadow .6s; transform-origin: bottom;
+  box-shadow: inset 2px 0 0 rgba(255, 255, 255, .12), inset -4px 0 10px rgba(0, 0, 0, .32), 2px 0 10px rgba(0, 0, 0, .3);
+  transform: translateZ(1px);
 }
-.spine::before { content: ""; position: absolute; left: 0; right: 0; top: 42px; height: 3px; border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; opacity: .28; }
-.spine::after { content: ""; position: absolute; left: 0; right: 0; bottom: 44px; height: 3px; border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; opacity: .28; }
-.spine:hover, .spine:focus-visible { transform: translateY(-18px) rotate(-1.5deg); z-index: 12; }
+.book-spine::before { content: ""; position: absolute; left: 0; right: 0; top: 42px; height: 3px; border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; opacity: .28; }
+.book-spine::after { content: ""; position: absolute; left: 0; right: 0; bottom: 44px; height: 3px; border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; opacity: .28; }
+.book-spine .r { font-family: var(--latin); font-style: italic; font-size: 15px; opacity: .75; }
+.book-spine .t { writing-mode: vertical-rl; font-weight: 600; font-size: 17px; letter-spacing: .28em; flex: 1; display: flex; align-items: center; margin: 22px 0; }
+.book-spine .y { font-size: 10px; letter-spacing: .1em; opacity: .65; font-family: var(--latin); }
 .spine-ribbon {
-  position: absolute; top: 0; right: 9px; width: 6px; height: 22px;
+  position: absolute; top: 0; right: 8px; width: 6px; height: 22px;
   background: var(--seal); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
   box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
 }
-.spine-peek {
-  position: absolute; left: calc(100% + 14px); bottom: 10px; z-index: 30;
-  width: 220px; display: flex; gap: 10px; align-items: center; text-align: left;
-  padding: 10px; border-radius: 10px; border: 1px solid var(--line-2);
-  background: var(--composer-bg); backdrop-filter: blur(16px);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, .42);
-  opacity: 0; pointer-events: none; transform: translateX(-8px);
-  transition: opacity .25s var(--ease), transform .25s var(--ease);
+/* 真实封面（右侧面，随 3D 旋转露出） */
+.book-cover {
+  top: 0; left: var(--w); width: var(--d); height: var(--h);
+  transform-origin: left center;
+  transform: rotateY(90deg);
+  overflow: hidden;
+  border-radius: 0 4px 4px 0;
+  background: var(--bg);
+  box-shadow:
+    inset 4px 0 10px rgba(0, 0, 0, .35),
+    12px 18px 34px rgba(0, 0, 0, .48);
 }
-.spine:hover .spine-peek, .spine:focus-visible .spine-peek { opacity: 1; transform: none; }
-.spine-peek img { width: 46px; height: 64px; object-fit: cover; border-radius: 3px; flex: none; box-shadow: 0 4px 10px rgba(0, 0, 0, .35); }
-.spine-peek .pk-meta { min-width: 0; display: grid; gap: 3px; }
-.spine-peek .pk-meta b { font-size: 13.5px; color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spine-peek .pk-meta small { font-size: 11.5px; color: var(--paper-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-cover::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, rgba(0, 0, 0, .26) 0%, rgba(255, 255, 255, .1) 4%, transparent 12%, rgba(0, 0, 0, .06) 96%, rgba(0, 0, 0, .22) 100%);
+}
+.book-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.book-cover-fallback {
+  width: 100%; height: 100%; padding: 24px 18px; color: var(--fg, #F1E6D2);
+  display: flex; flex-direction: column; justify-content: space-between;
+  background: linear-gradient(155deg, rgba(255, 255, 255, .08), rgba(0, 0, 0, .24)), var(--bg);
+}
+.book-cover-fallback .r { font-family: var(--latin); font-style: italic; opacity: .7; }
+.book-cover-fallback b { font-size: 20px; letter-spacing: .1em; line-height: 1.4; }
+.book-cover-fallback small { font-size: 12px; opacity: .72; }
+/* 顶部书页切口（立体纸叠质感） */
+.book-top {
+  top: 0; left: 2px; width: calc(var(--w) - 4px); height: calc(var(--d) - 4px);
+  transform-origin: top center;
+  transform: rotateX(-90deg);
+  background: repeating-linear-gradient(90deg, #E8DFCE 0 2px, #D7CCB7 2px 3px);
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, .18);
+}
 .book-cover-thumb {
   width: 68px; height: 96px; flex: none; border-radius: 3px 5px 5px 3px; overflow: hidden;
   box-shadow: -3px 0 0 rgba(255, 255, 255, .08) inset, 0 8px 18px rgba(0, 0, 0, .32);
@@ -524,15 +581,6 @@ section { position: relative; }
 }
 .book-cover-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .book-facts { display: flex; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--paper-3); }
-.spine[aria-current="true"] {
-  transform: translateY(-26px);
-  box-shadow: inset 3px 0 0 rgba(255, 255, 255, .12), 0 18px 40px rgba(235, 190, 116, .18);
-}
-.spine .r { font-family: var(--latin); font-style: italic; font-size: 15px; opacity: .75; }
-.spine .t { writing-mode: vertical-rl; font-weight: 600; font-size: 17px; letter-spacing: .28em; flex: 1; display: flex; align-items: center; margin: 22px 0; }
-.spine .y { font-size: 10px; letter-spacing: .1em; opacity: .65; font-family: var(--latin); }
-.spine .live { position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-size: 10px; letter-spacing: .18em; color: var(--lamp); white-space: nowrap; }
-.spine .live.planned { color: var(--paper-3); }
 .shelf .end {
   flex: none; align-self: center; padding: 0 24px; color: var(--paper-3);
   font-family: var(--latin); font-style: italic; font-size: 15px;
