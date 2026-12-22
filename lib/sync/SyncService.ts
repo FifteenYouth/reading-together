@@ -3,6 +3,7 @@ import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { roundParticipants, rounds, syncRuns, wereadConnections, type Round, type SyncRun } from "@/lib/db/schema";
 import { decryptSecret } from "@/lib/crypto/keyVault";
+import { WereadClient } from "@/lib/weread/client";
 import { WereadError, friendlyMessage } from "@/lib/weread/errors";
 import { log } from "@/lib/logger";
 import { nowIso } from "@/lib/time";
@@ -50,6 +51,20 @@ export async function syncParticipant(round: Round, userId: number, trigger: Tri
       });
       requestCount = rc;
       ingestPayload(round, part, payload, run.id);
+      // 若旧轮次缺少封面 / 字数 / 出版社 / 评分，同步时顺便从 /book/info 补全一次
+      if (!round.coverUrl || !round.wordCount || !round.publisher || !round.rating) {
+        try {
+          const info = await new WereadClient(apiKey).bookInfo(part.bookId);
+          db.update(rounds).set({
+            coverUrl: round.coverUrl || info.cover || null,
+            wordCount: round.wordCount ?? (info.wordCount != null ? Math.round(info.wordCount) : null),
+            publisher: round.publisher || info.publisher || null,
+            rating: round.rating ?? (info.newRating != null ? Math.round(info.newRating) : null),
+          }).where(eq(rounds.id, round.id)).run();
+        } catch (e) {
+          log.warn("backfill bookInfo skipped", { roundId: round.id, msg: String(e) });
+        }
+      }
       const status = partialErrors.length ? "partial" : "ok";
       db.update(syncRuns).set({
         status, finishedAt: nowIso(), requestCount,
