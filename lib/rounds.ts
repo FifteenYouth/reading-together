@@ -19,6 +19,7 @@ export function clientFor(userId: number): WereadClient | null {
 
 export interface BookMeta {
   title: string; author: string | null; translator: string | null; intro: string | null; cover: string | null;
+  wordCount: number | null; publisher: string | null; rating: number | null;
   readerLink: string | null; chapters: ChapterLite[] | null; synckey: number | null;
 }
 
@@ -32,7 +33,11 @@ export async function fetchBookMeta(c: WereadClient, bookId: string): Promise<Bo
   } catch (e) { log.warn("chapterinfo failed on create", { msg: String(e) }); }
   return {
     title: info.title || "未命名", author: info.author ?? null, translator: info.translator ?? null,
-    intro: info.intro ?? null, cover: info.cover ?? null, readerLink: info.readerLink ?? info.deepLink ?? null, chapters, synckey,
+    intro: info.intro ?? null, cover: info.cover ?? null,
+    wordCount: info.wordCount != null ? Math.round(info.wordCount) : null,
+    publisher: info.publisher ?? null,
+    rating: info.newRating != null ? Math.round(info.newRating) : null,
+    readerLink: info.readerLink ?? info.deepLink ?? null, chapters, synckey,
   };
 }
 
@@ -71,6 +76,7 @@ export async function createRound(input: CreateRoundInput, creatorId: number) {
     const r = tx.insert(rounds).values({
       seq, title, author: input.author ?? metaA?.author ?? null, translator: input.translator ?? metaA?.translator ?? null,
       titleOriginal: input.titleOriginal ?? null, intro: input.intro ?? metaA?.intro ?? null, coverUrl: metaA?.cover ?? null,
+      wordCount: metaA?.wordCount ?? null, publisher: metaA?.publisher ?? null, rating: metaA?.rating ?? null,
       spineColor: input.spineColor ?? null, heroImage: input.heroImage ?? null, plannedStart: input.plannedStart, plannedEnd: input.plannedEnd || null,
       discussDay: input.discussDay || null,
       // 同一时间只允许 1 个进行中；开始日不晚于今天且没有进行中的轮次 → 直接开始

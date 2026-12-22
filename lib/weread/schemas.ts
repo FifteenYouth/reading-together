@@ -24,6 +24,8 @@ export const BookInfoResp = z.object({
   intro: optStr,
   readerLink: optStr,
   deepLink: optStr,
+  publisher: optStr,
+  newRating: optNum,
   wordCount: optNum,
 });
 

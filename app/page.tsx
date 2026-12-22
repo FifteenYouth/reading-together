@@ -65,31 +65,51 @@ export default async function HomePage() {
 
         <section className="wrap" style={{ paddingTop: 48 }}>
           <div className="profile-rounds">
-            {[...shelf].reverse().map((b) => (
-              <VTLink key={b.seq} href={`/rounds/${b.seq}`} className="p-round">
-                <div className="p-round-spine" style={{ background: b.bg }} />
-                <div className="p-round-body">
-                  <div className="top">
-                    <h4>{b.title}</h4>
-                    <span className="eyebrow">{b.roman}</span>
+            {[...shelf].reverse().map((b) => {
+              const words = b.wordCount && b.wordCount > 0
+                ? (b.wordCount >= 10000 ? `${(b.wordCount / 10000).toFixed(1)} 万字` : `${b.wordCount} 字`)
+                : null;
+              const rating = b.rating && b.rating > 0 ? (b.rating / 10).toFixed(1) : null;
+              return (
+                <VTLink key={b.seq} href={`/rounds/${b.seq}`} className="p-round home-book-card">
+                  {b.coverUrl ? (
+                    <div className="book-cover-thumb">
+                      <img src={b.coverUrl} alt={b.title} />
+                    </div>
+                  ) : (
+                    <div className="p-round-spine" style={{ background: b.bg }} />
+                  )}
+                  <div className="p-round-body">
+                    <div className="top">
+                      <h4>{b.title}</h4>
+                      <span className="eyebrow">{b.roman}</span>
+                    </div>
+                    <div className="au">
+                      {[b.author, b.publisher].filter(Boolean).join(" · ") || "—"}
+                    </div>
+                    {(words || rating) && (
+                      <div className="book-facts">
+                        {words && <span>{words}</span>}
+                        {rating && <span style={{ color: "var(--lamp)" }}>★ {rating}</span>}
+                      </div>
+                    )}
+                    <div className="home-round-meta">
+                      <span>{b.plannedStart}{b.plannedEnd ? ` — ${b.plannedEnd}` : ""}</span>
+                      {b.discussDay && <span style={{ color: "var(--lamp)" }}>Discuss · {b.discussDay}</span>}
+                    </div>
+                    <div className="foot" style={{ marginTop: 10 }}>
+                      <span>
+                        {b.status === "active" ? "● 进行中" : b.status === "planned" ? "待开始" : "已完结"}
+                        {` · ${b.participantCount ?? 0} 人参与`}
+                      </span>
+                      <span style={{ color: b.joined ? "var(--lamp)" : "var(--paper-3)" }}>
+                        {b.joined ? "已参与" : "未参与"}
+                      </span>
+                    </div>
                   </div>
-                  <div className="au">{b.author || "—"}</div>
-                  <div className="home-round-meta">
-                    <span>{b.plannedStart}{b.plannedEnd ? ` — ${b.plannedEnd}` : ""}</span>
-                    {b.discussDay && <span style={{ color: "var(--lamp)" }}>Discuss · {b.discussDay}</span>}
-                  </div>
-                  <div className="foot" style={{ marginTop: 10 }}>
-                    <span>
-                      {b.status === "active" ? "● 进行中" : b.status === "planned" ? "待开始" : "已完结"}
-                      {` · ${b.participantCount ?? 0} 人参与`}
-                    </span>
-                    <span style={{ color: b.joined ? "var(--lamp)" : "var(--paper-3)" }}>
-                      {b.joined ? "已参与" : "未参与"}
-                    </span>
-                  </div>
-                </div>
-              </VTLink>
-            ))}
+                </VTLink>
+              );
+            })}
           </div>
         </section>
 

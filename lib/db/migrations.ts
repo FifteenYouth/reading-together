@@ -120,4 +120,8 @@ CREATE TABLE sync_runs (
     id: 3,
     sql: `ALTER TABLE users ADD COLUMN accent_color TEXT;`,
   },
+  {
+    id: 4,
+    sql: `ALTER TABLE rounds ADD COLUMN word_count INTEGER; ALTER TABLE rounds ADD COLUMN publisher TEXT; ALTER TABLE rounds ADD COLUMN rating INTEGER;`,
+  },
 ];

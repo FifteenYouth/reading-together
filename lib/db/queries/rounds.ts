@@ -22,16 +22,21 @@ function luminance(hex: string) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-export function spineOf(r: Pick<Round, "seq" | "title" | "spineColor" | "status" | "plannedStart">): ShelfBook {
+export function spineOf(r: Pick<Round, "seq" | "title" | "spineColor" | "status" | "plannedStart" | "coverUrl" | "wordCount" | "publisher" | "rating">): ShelfBook {
   const bg = r.spineColor || PALETTE[(r.seq - 1) % PALETTE.length];
   const hs = [300, 272, 292, 316, 312, 284, 306, 296, 278, 310];
   const ws = [64, 58, 70, 62, 74, 60, 72, 66, 68, 62];
   const len = [...r.title].length;
+  // 按真实字数决定书脊厚度（5万字约48px，40万字+可达88px）
+  const wFromWords = r.wordCount && r.wordCount > 0
+    ? Math.max(46, Math.min(88, Math.round(42 + Math.sqrt(r.wordCount / 10000) * 6.5)))
+    : ws[(r.seq - 1) % ws.length];
   return {
     seq: r.seq, roman: roman(r.seq), title: r.title, status: r.status, bg,
+    coverUrl: r.coverUrl, wordCount: r.wordCount, publisher: r.publisher, rating: r.rating,
     fg: luminance(bg) > 0.42 ? "#1D1A14" : null,
     h: Math.min(330, hs[(r.seq - 1) % hs.length] + Math.max(0, len - 7) * 6),
-    w: ws[(r.seq - 1) % ws.length],
+    w: wFromWords,
     year: r.plannedStart.slice(2, 7).replace("-", "."),
   };
 }

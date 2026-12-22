@@ -121,6 +121,10 @@ export interface ShelfBook {
   roman: string;
   title: string;
   author?: string | null;
+  coverUrl?: string | null;
+  wordCount?: number | null;
+  publisher?: string | null;
+  rating?: number | null;
   plannedStart?: string;
   plannedEnd?: string | null;
   discussDay?: string | null;
