@@ -27,21 +27,21 @@ async function ensureUser(
 }
 
 async function main() {
-  const aPw = process.env.SEED_A_PASSWORD || "reading2026";
-  const bPw = process.env.SEED_B_PASSWORD || "reading2026";
+  const aPw = process.env.SEED_A_PASSWORD || "change-me";
+  const bPw = process.env.SEED_B_PASSWORD || "change-me";
   const uA = await ensureUser(
-    process.env.SEED_A_USERNAME || "fifteen",
+    process.env.SEED_A_USERNAME || "reader-a",
     aPw,
-    process.env.SEED_A_NAME || "十五",
-    process.env.SEED_A_INITIAL || "十",
+    process.env.SEED_A_NAME || "读者甲",
+    process.env.SEED_A_INITIAL || "甲",
     "maple",
     "红枫那一盏",
   );
   const uB = await ensureUser(
-    process.env.SEED_B_USERNAME || "ayao",
+    process.env.SEED_B_USERNAME || "reader-b",
     bPw,
-    process.env.SEED_B_NAME || "阿遥",
-    process.env.SEED_B_INITIAL || "遥",
+    process.env.SEED_B_NAME || "读者乙",
+    process.env.SEED_B_INITIAL || "乙",
     "lamp",
     "河对岸那一盏",
   );

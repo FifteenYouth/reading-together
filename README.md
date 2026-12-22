@@ -24,8 +24,8 @@ npm run dev
 
 默认演示账号（可通过 `.env` 修改）：
 
-- `fifteen` / `reading2026`（十五 · 枫红）
-- `ayao` / `reading2026`（阿遥 · 灯黄）
+- `reader-a` / `change-me`（读者甲 · 枫红）
+- `reader-b` / `change-me`（读者乙 · 灯黄）
 
 ## 常用命令
 
