@@ -36,8 +36,21 @@ export function spineOf(r: Pick<Round, "seq" | "title" | "spineColor" | "status"
   };
 }
 
-export function listShelf(): ShelfBook[] {
-  return db.select().from(rounds).orderBy(asc(rounds.seq)).all().map(spineOf);
+export function listShelf(viewerId?: number): ShelfBook[] {
+  const rs = db.select().from(rounds).orderBy(asc(rounds.seq)).all();
+  const parts = db.select({ roundId: roundParticipants.roundId, userId: roundParticipants.userId }).from(roundParticipants).all();
+  return rs.map((r) => {
+    const rp = parts.filter((p) => p.roundId === r.id);
+    return {
+      ...spineOf(r),
+      author: r.author,
+      plannedStart: dotted(r.plannedStart),
+      plannedEnd: r.plannedEnd ? dotted(r.plannedEnd) : null,
+      discussDay: r.discussDay ? dotted(r.discussDay) : null,
+      participantCount: rp.length,
+      joined: viewerId != null ? rp.some((p) => p.userId === viewerId) : false,
+    };
+  });
 }
 
 export function getRoundBySeq(seq: number) {
@@ -164,6 +177,7 @@ export function buildRoundView(r: Round, viewerId: number): RoundView {
   if ((byDay.get(d) ?? 0) < need) d = addDays(d, -1); // 今天还没读完不打断
   while (d >= start && (byDay.get(d) ?? 0) >= need) { streak++; d = addDays(d, -1); }
 
+  const viewerJoined = readers.some((x) => x.userId === viewerId);
   const allFinished = readers.length > 0 && readers.every((x) => x.finished);
   return {
     id: r.id, seq: r.seq, roman: roman(r.seq), cnSeq: cnNum(r.seq), title: r.title, author: r.author,
@@ -173,6 +187,7 @@ export function buildRoundView(r: Round, viewerId: number): RoundView {
     endLabel: r.plannedEnd ? dotted(r.plannedEnd) : r.finishedAt ? dotted(toDay(r.finishedAt)) : "未完待续",
     dayN, totalDays, ratio, readers, ticks, chapterOptions: options,
     stats: { days: dayN, hours: Math.round((totalSec / 3600) * 10) / 10, highlights: hlCount, marginalia: hlCount + thCount + cmCount, streak },
+    viewerJoined,
     suggestFinish: r.status === "active" && allFinished,
     canComment: r.status === "active" || (r.status === "finished" && allowArchiveComments()),
   };

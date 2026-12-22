@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, max } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { roundParticipants, rounds, users, wereadConnections } from "@/lib/db/schema";
+import { roundParticipants, rounds, wereadConnections } from "@/lib/db/schema";
 import { decryptSecret } from "@/lib/crypto/keyVault";
 import { WereadClient } from "@/lib/weread/client";
 import { WereadError, friendlyMessage } from "@/lib/weread/errors";
@@ -49,19 +49,14 @@ export interface CreateRoundInput {
 }
 
 export async function createRound(input: CreateRoundInput, creatorId: number) {
-  const all = db.select().from(users).all();
-  const maple = all.find((u) => u.color === "maple");
-  const lamp = all.find((u) => u.color === "lamp");
   const bookA = input.bookIdA?.trim() || null;
-  const bookB = input.bookIdB?.trim() || bookA;
 
   // 拉取书目信息与章节目录（用创建者自己的 Key）
-  let metaA: BookMeta | null = null, metaB: BookMeta | null = null;
+  let metaA: BookMeta | null = null;
   const c = clientFor(creatorId);
   if (c && bookA) {
     try {
       metaA = await fetchBookMeta(c, bookA);
-      if (bookB && bookB !== bookA) metaB = await fetchBookMeta(c, bookB);
     } catch (e) {
       if (!input.title) throw new ApiError(502, "weread", e instanceof WereadError ? friendlyMessage(e.kind) : "暂时无法获取书籍信息，请稍后再试");
     }
@@ -83,13 +78,11 @@ export async function createRound(input: CreateRoundInput, creatorId: number) {
       startedAt: !active && input.plannedStart <= td ? nowIso() : null,
       createdBy: creatorId, createdAt: nowIso(),
     }).returning().get();
-    for (const [u, book, meta] of [[maple, bookA, metaA], [lamp, bookB, metaB ?? metaA]] as const) {
-      if (!u) continue;
-      tx.insert(roundParticipants).values({
-        roundId: r.id, userId: u.id, bookId: book, readerLink: meta?.readerLink ?? null,
-        chaptersJson: meta?.chapters ? JSON.stringify(meta.chapters) : null, chaptersSynckey: meta?.synckey ?? null,
-      }).run();
-    }
+    // 发起者默认参与；其他成员需自行点击「参与本轮」后才记录
+    tx.insert(roundParticipants).values({
+      roundId: r.id, userId: creatorId, bookId: bookA, readerLink: metaA?.readerLink ?? null,
+      chaptersJson: metaA?.chapters ? JSON.stringify(metaA.chapters) : null, chaptersSynckey: metaA?.synckey ?? null,
+    }).run();
     return r;
   });
   return created;

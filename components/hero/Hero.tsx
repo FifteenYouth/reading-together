@@ -40,6 +40,21 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
     return () => window.removeEventListener("pointermove", onMove);
   }, []);
 
+  const [joining, setJoining] = useState(false);
+
+  async function joinRound() {
+    setJoining(true);
+    try {
+      const res = await fetch(`/api/rounds/${round.seq}/join`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { onToast(data?.error?.message || "加入失败"); return; }
+      onToast("已加入本轮共读，正在同步你的记录");
+      router.refresh();
+    } finally {
+      setJoining(false);
+    }
+  }
+
   async function doAction(action: "start" | "finish") {
     const label = action === "finish" ? "完结这一轮并放回书架吗？之后会执行一次最终同步并冻结数据。" : "现在开始这一轮共读吗？";
     if (!window.confirm(label)) return;
@@ -128,10 +143,15 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
           )}
           {(live || planned) && (
             <div className="hero-actions">
-              {planned && (
+              {!round.viewerJoined && (
+                <button type="button" className="btn btn-paper btn-sm" onClick={joinRound} disabled={joining}>
+                  {joining ? "加入中…" : "参与本轮"}
+                </button>
+              )}
+              {planned && round.viewerJoined && (
                 <button type="button" className="btn btn-paper btn-sm" onClick={() => doAction("start")}>开始本轮</button>
               )}
-              {live && (
+              {live && round.viewerJoined && (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => doAction("finish")}>完结本轮</button>
               )}
             </div>

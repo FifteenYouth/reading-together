@@ -48,6 +48,7 @@ export interface RoundView {
   ticks: { label: string; pos: number }[];
   chapterOptions: string[];
   stats: { days: number; hours: number; highlights: number; marginalia: number; streak: number };
+  viewerJoined: boolean;
   suggestFinish: boolean;
   canComment: boolean;
 }
@@ -119,6 +120,12 @@ export interface ShelfBook {
   seq: number;
   roman: string;
   title: string;
+  author?: string | null;
+  plannedStart?: string;
+  plannedEnd?: string | null;
+  discussDay?: string | null;
+  participantCount?: number;
+  joined?: boolean;
   status: "planned" | "active" | "finished";
   bg: string;
   fg: string | null;

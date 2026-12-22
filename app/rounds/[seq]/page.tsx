@@ -15,7 +15,7 @@ export default async function RoundPage({ params }: { params: Promise<{ seq: str
   maybeStaleSync(r);
   const round = buildRoundView(r, user.id);
   const days = loadDays(r, user.id, { limit: 14 });
-  const shelf = listShelf();
+  const shelf = listShelf(user.id);
   const sync = syncStatus(r.status === "active" ? r.id : null, user.id);
   const names = allUsers().map((u) => u.displayName).join(" & ") || user.displayName;
 
