@@ -26,11 +26,21 @@ export interface ProfileNote {
   tag: string;
 }
 
+export interface FriendLite {
+  username: string;
+  name: string;
+  initial: string;
+  color: "maple" | "lamp";
+  accentColor: string | null;
+  avatarUrl: string | null;
+  motto: string | null;
+}
+
 export interface ProfileView {
   user: { id: number; username: string; name: string; initial: string; color: "maple" | "lamp"; accentColor: string | null; motto: string | null; avatarUrl: string | null; since: string };
   isMe: boolean;
   connection: { status: "active" | "invalid" | "none"; wereadName: string | null };
-  partner: { username: string; name: string; initial: string; color: "maple" | "lamp"; avatarUrl: string | null } | null;
+  friends: FriendLite[];
   totals: { rounds: number; finished: number; hours: number; highlights: number; thoughts: number; comments: number; longestStreak: number; readDays: number };
   rounds: ProfileRound[];
   heat: { day: string; sec: number }[];
@@ -43,7 +53,10 @@ const HEAT_WEEKS = 26;
 export function getProfile(username: string, viewerId: number): ProfileView | null {
   const u = db.select().from(users).where(eq(users.username, username)).get();
   if (!u) return null;
-  const partner = db.select().from(users).where(sql`${users.id} != ${u.id}`).orderBy(asc(users.id)).get();
+  const friends: FriendLite[] = db.select().from(users).where(sql`${users.id} != ${u.id}`).orderBy(asc(users.id)).all().map((f) => ({
+    username: f.username, name: f.displayName, initial: f.initial, color: f.color,
+    accentColor: f.accentColor, avatarUrl: f.avatarUrl, motto: f.motto,
+  }));
   const conn = db.select().from(wereadConnections).where(eq(wereadConnections.userId, u.id)).get();
 
   const parts = db.select({ p: roundParticipants, r: rounds }).from(roundParticipants)
@@ -102,7 +115,7 @@ export function getProfile(username: string, viewerId: number): ProfileView | nu
     user: { id: u.id, username: u.username, name: u.displayName, initial: u.initial, color: u.color, accentColor: u.accentColor, motto: u.motto, avatarUrl: u.avatarUrl, since: u.createdAt },
     isMe: u.id === viewerId,
     connection: { status: !conn || conn.status === "disconnected" ? "none" : conn.status, wereadName: conn?.status === "disconnected" ? null : conn?.wereadName ?? null },
-    partner: partner ? { username: partner.username, name: partner.displayName, initial: partner.initial, color: partner.color, avatarUrl: partner.avatarUrl } : null,
+    friends,
     totals: {
       rounds: rs.filter((x) => x.status !== "planned").length, finished,
       hours: Math.round((rs.reduce((s, x) => s + x.readSeconds, 0) / 3600) * 10) / 10,

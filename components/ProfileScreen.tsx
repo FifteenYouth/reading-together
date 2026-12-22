@@ -34,7 +34,7 @@ export function ProfileScreen({
 }) {
   const router = useRouter();
   const { msg, show } = useToast();
-  const { user, totals, rounds, heat, heatStart, notes, partner, connection, isMe } = profile;
+  const { user, totals, rounds, heat, heatStart, notes, friends, connection, isMe } = profile;
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user.avatarUrl);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -114,13 +114,8 @@ export function ProfileScreen({
               </div>
             </div>
             <div className="profile-actions">
-              {partner && (
-                <VTLink className="btn btn-ghost btn-sm" href={`/u/${partner.username}`}>
-                  去 {partner.name} 的主页 →
-                </VTLink>
-              )}
               {isMe && (
-                <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
                     {uploading ? "上传中…" : "上传头像"}
                   </button>
@@ -139,6 +134,41 @@ export function ProfileScreen({
             <div><span className="num">{totals.hours}</span><small>合计小时</small></div>
             <div><span className="num">{totals.highlights + totals.thoughts + totals.comments}</span><small>划线与边注</small></div>
           </div>
+        </section>
+
+        <section className="wrap">
+          <div className="sec-head" style={{ paddingTop: 28, marginBottom: 20 }}>
+            <h3>
+              <span className="eyebrow">I. Reading friends</span>
+              书友
+            </h3>
+            <p>所有成员默认互为书友，点开任意一位查看 TA 的灯火与笔记。</p>
+          </div>
+          {friends.length === 0 ? (
+            <p className="quiet" style={{ padding: "8px 0 12px" }}>— 还没有其他书友加入 —</p>
+          ) : (
+            <div className="friends-grid">
+              {friends.map((f) => {
+                const fc = resolveColorHex(f.color, f.accentColor);
+                return (
+                  <VTLink
+                    key={f.username}
+                    href={`/u/${f.username}`}
+                    className="friend-card"
+                    style={{ "--c": fc } as React.CSSProperties}
+                  >
+                    <span className="avatar">
+                      {f.avatarUrl ? <img src={f.avatarUrl} alt={f.name} /> : f.initial}
+                    </span>
+                    <div className="fc-info">
+                      <b>{f.name}</b>
+                      <small>{f.motto || `@${f.username}`}</small>
+                    </div>
+                  </VTLink>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         <section className="wrap">

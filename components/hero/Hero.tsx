@@ -9,8 +9,11 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
   const router = useRouter();
   const initialIdx = Math.max(0, HERO_SCENES.findIndex((s) => s.url === round.heroImage));
   const [sceneIdx, setSceneIdx] = useState(initialIdx);
+  const [introOpen, setIntroOpen] = useState(false);
   const live = round.status === "active";
   const planned = round.status === "planned";
+  const introText = round.intro || "两个人，一本书，隔着一条河读同一页";
+  const hasLongIntro = introText.length > 72;
 
   useEffect(() => {
     const found = HERO_SCENES.findIndex((s) => s.url === round.heroImage);
@@ -98,10 +101,21 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
               {planned && <span className="badge-planned">待开始</span>}
             </span>
           </div>
-          <h2>
-            {round.intro || "两个人，一本书，隔着一条河读同一页"}
-            {round.titleOriginal && <em>{round.titleOriginal}</em>}
-          </h2>
+          <div className={`hero-intro${introOpen ? " expanded" : ""}`}>
+            <h2>
+              {introText}
+              {round.titleOriginal && <em>{round.titleOriginal}</em>}
+            </h2>
+            {hasLongIntro && (
+              <button
+                type="button"
+                className="intro-toggle"
+                onClick={() => setIntroOpen((v) => !v)}
+              >
+                {introOpen ? "收起简介" : "展开简介"}
+              </button>
+            )}
+          </div>
           <div className="dates">
             <span className="num">{round.plannedStart}</span>
             <span className="dash" style={{ "--t": `calc(${round.ratio}% - 4px)` } as React.CSSProperties} />
