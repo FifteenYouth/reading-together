@@ -1,28 +1,20 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { HERO_SCENES } from "@/lib/heroScenes";
 import type { RoundView } from "@/lib/views";
-
-const SCENES = [
-  { url: "/hero/victorian-oxford.jpg", label: "维多利亚 · 学院" },
-  { url: "/hero/two-lamps.webp", label: "水墨 · 两岸双灯" },
-  { url: "/hero/misty-pavilion.jpg", label: "水墨 · 湖畔雾亭" },
-  { url: "/hero/boat-lantern.jpg", label: "水墨 · 夜航灯舟" },
-];
 
 export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string) => void }) {
   const ref = useRef<HTMLElement>(null);
   const router = useRouter();
-  const initialIdx = Math.max(0, SCENES.findIndex((s) => s.url === round.heroImage));
-  const [sceneIdx, setSceneIdx] = useState(round.heroImage ? initialIdx : 1);
+  const initialIdx = Math.max(0, HERO_SCENES.findIndex((s) => s.url === round.heroImage));
+  const [sceneIdx, setSceneIdx] = useState(initialIdx);
   const live = round.status === "active";
   const planned = round.status === "planned";
 
   useEffect(() => {
-    if (round.heroImage) {
-      const found = SCENES.findIndex((s) => s.url === round.heroImage);
-      if (found >= 0) setSceneIdx(found);
-    }
+    const found = HERO_SCENES.findIndex((s) => s.url === round.heroImage);
+    if (found >= 0) setSceneIdx(found);
   }, [round.heroImage]);
 
   async function pickScene(i: number) {
@@ -30,9 +22,9 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
     const res = await fetch(`/api/rounds/${round.seq}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ heroImage: SCENES[i].url }),
+      body: JSON.stringify({ heroImage: HERO_SCENES[i].url }),
     });
-    if (res.ok) onToast(`已切换背景：${SCENES[i].label}`);
+    if (res.ok) onToast(`已切换背景：${HERO_SCENES[i].label}`);
   }
 
   useEffect(() => {
@@ -61,18 +53,21 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
 
   return (
     <section className="hero" id="top" ref={ref}>
-      {SCENES.map((s, i) => (
+      {HERO_SCENES.map((s, i) => (
         <div
           key={s.url}
           className={`hero-img${i === sceneIdx ? " active" : ""}`}
           style={{ backgroundImage: `url("${s.url}")` }}
           role={i === sceneIdx ? "img" : undefined}
-          aria-label={i === sceneIdx ? `水墨夜景：${s.label}` : undefined}
+          aria-label={i === sceneIdx ? `首屏背景：${s.label}` : undefined}
           aria-hidden={i !== sceneIdx}
         />
       ))}
       <div className="hero-dots" role="tablist" aria-label="切换背景意境">
-        {SCENES.map((s, i) => (
+        <span style={{ fontSize: 12, color: "rgba(246, 239, 226, .68)", marginRight: 6, letterSpacing: ".08em" }}>
+          {HERO_SCENES[sceneIdx]?.label}
+        </span>
+        {HERO_SCENES.map((s, i) => (
           <button
             key={s.url}
             type="button"

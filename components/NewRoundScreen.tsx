@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { TopBar, type TopBarUser } from "@/components/chrome/TopBar";
 import { Toast, useToast } from "@/components/chrome/Toast";
+import { HERO_SCENES } from "@/lib/heroScenes";
 
 const SWATCHES = ["#1F3247", "#4A3A2C", "#2F4A47", "#6B2F25", "#2A2E3B", "#7A6A45", "#3B2B3F", "#4B2E2A", "#33402F"];
 
@@ -43,6 +44,7 @@ export function NewRoundScreen({
   const [plannedEnd, setPlannedEnd] = useState("");
   const [discussDay, setDiscussDay] = useState("");
   const [spineColor, setSpineColor] = useState(SWATCHES[0]);
+  const [heroImage, setHeroImage] = useState(HERO_SCENES[0].url);
 
   // 备用手动输入
   const [manualTitle, setManualTitle] = useState("");
@@ -108,6 +110,7 @@ export function NewRoundScreen({
           plannedEnd: plannedEnd || null,
           discussDay: discussDay || null,
           spineColor,
+          heroImage,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -253,6 +256,24 @@ export function NewRoundScreen({
               <label htmlFor="nr-discuss">Discuss Day · 讨论日（可选）</label>
               <input id="nr-discuss" type="date" value={discussDay} onChange={(e) => setDiscussDay(e.target.value)} />
               <span className="hint">约定一起聊这本书的日子，会标在轮次页首屏。</span>
+            </div>
+
+            <div className="field">
+              <label>首屏背景风格</label>
+              <div className="scene-grid">
+                {HERO_SCENES.map((s) => (
+                  <button
+                    type="button"
+                    key={s.url}
+                    className={`scene-card${heroImage === s.url ? " picked" : ""}`}
+                    aria-pressed={heroImage === s.url}
+                    onClick={() => setHeroImage(s.url)}
+                  >
+                    <img src={s.url} alt={s.label} />
+                    <span>{s.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="field">
