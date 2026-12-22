@@ -753,9 +753,22 @@ footer small { font-size: 12px; letter-spacing: .2em; }
 main { view-transition-name: main; }
 
 /* ---------- responsive ---------- */
+@media (max-width: 1080px) {
+  .wrap { padding: 0 28px; }
+  .bar { padding: 16px 28px; }
+  .hero-inner { gap: 32px; padding-bottom: 112px; }
+  .daycount .big { font-size: clamp(68px, 9vw, 112px); }
+  .day { grid-template-columns: 1fr 92px 1fr; gap: 0 18px; }
+  .stamp .d { font-size: 38px; }
+  .reader { padding: 26px 24px 22px; }
+  .login-art { padding: 40px; }
+  .login-pane { padding: 40px; }
+  .hero-dots { right: 28px; }
+}
+
 @media (max-width: 860px) {
   .wrap { padding: 0 20px; }
-  .bar { padding: 14px 20px; }
+  .bar { padding: calc(14px + env(safe-area-inset-top)) 20px 14px; }
   .brand b { display: none; }
   .sync .lbl { display: none; }
   .bar-link .txt { display: none; }
@@ -789,9 +802,11 @@ main { view-transition-name: main; }
   .side.a .note.hl .meta { justify-content: flex-start; }
   .note .acts { opacity: 1; }
   .legend { display: none; }
-  .composer { bottom: 12px; flex-wrap: wrap; padding: 10px; }
+  .composer-wrap { bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .composer { flex-wrap: wrap; padding: 10px; }
   .composer textarea { flex-basis: 100%; order: -1; }
-  .composer select { flex: 1; }
+  .composer select{flex:1}
+  footer { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .river { padding: 22px 16px; }
   .reader { padding: 24px 20px; }
   .login-shell { grid-template-columns: 1fr; }
