@@ -164,7 +164,7 @@ export function buildRoundView(r: Round, viewerId: number): RoundView {
   if ((byDay.get(d) ?? 0) < need) d = addDays(d, -1); // 今天还没读完不打断
   while (d >= start && (byDay.get(d) ?? 0) >= need) { streak++; d = addDays(d, -1); }
 
-  const both100 = readers.length === 2 && readers.every((x) => x.finished);
+  const allFinished = readers.length > 0 && readers.every((x) => x.finished);
   return {
     id: r.id, seq: r.seq, roman: roman(r.seq), cnSeq: cnNum(r.seq), title: r.title, author: r.author,
     translator: r.translator, titleOriginal: r.titleOriginal, intro: r.intro, heroImage: r.heroImage, status: r.status,
@@ -173,7 +173,7 @@ export function buildRoundView(r: Round, viewerId: number): RoundView {
     endLabel: r.plannedEnd ? dotted(r.plannedEnd) : r.finishedAt ? dotted(toDay(r.finishedAt)) : "未完待续",
     dayN, totalDays, ratio, readers, ticks, chapterOptions: options,
     stats: { days: dayN, hours: Math.round((totalSec / 3600) * 10) / 10, highlights: hlCount, marginalia: hlCount + thCount + cmCount, streak },
-    suggestFinish: r.status === "active" && both100,
+    suggestFinish: r.status === "active" && allFinished,
     canComment: r.status === "active" || (r.status === "finished" && allowArchiveComments()),
   };
 }

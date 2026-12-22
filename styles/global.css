@@ -211,7 +211,8 @@ section { position: relative; }
 .sec-head p { color: var(--paper-3); font-size: 14px; max-width: 360px; text-align: right; }
 
 /* ---------- two lamps ---------- */
-.lamps { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.lamps { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
+.lamps.single { max-width: 560px; }
 .reader {
   --c: var(--maple); position: relative; padding: 32px 32px 28px;
   border: 1px solid var(--line); border-radius: 12px;
@@ -291,15 +292,23 @@ section { position: relative; }
 .stats .num { display: block; font-size: 40px; font-weight: 300; line-height: 1.1; color: var(--paper); }
 .stats small { color: var(--paper-3); font-size: 13px; letter-spacing: .12em; }
 
-.legend { display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 13px; color: var(--paper-3); letter-spacing: .12em; }
+.legend { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; color: var(--paper-3); letter-spacing: .12em; }
 .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--maple); vertical-align: 1px; }
-.legend span:last-child::before { background: var(--lamp); }
+.legend span.is-lamp::before { background: var(--lamp); }
 
 .days { position: relative; }
 .days::before {
   content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
   background: linear-gradient(transparent, var(--line-2) 4%, var(--line-2) 96%, transparent);
 }
+.days.single::before { left: 60px; }
+.day.single { grid-template-columns: 120px 1fr; gap: 0 28px; }
+.day.single .stamp { grid-column: 1; }
+.day.single .side.a, .day.single .side.b { grid-column: 2; align-items: flex-start; }
+.day.single .side.a .delta { flex-direction: row; }
+.day.single .side.a .delta .barx i { right: auto; left: 0; }
+.day.single .side.a .note.hl { padding: 6px 4px 6px 22px; border-right: 0; border-left: 2px solid var(--c); text-align: left; }
+.day.single .side.a .note.hl .meta { justify-content: flex-start; }
 .day { position: relative; display: grid; grid-template-columns: 1fr 120px 1fr; gap: 0 28px; padding: 28px 0; }
 .stamp { grid-column: 2; grid-row: 1 / span 3; align-self: start; position: sticky; top: 96px; text-align: center; padding: 12px 0; background: var(--ink); z-index: 2; }
 .stamp .d { font-family: var(--latin); font-size: 44px; font-weight: 300; line-height: 1; }

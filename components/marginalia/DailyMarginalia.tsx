@@ -168,8 +168,12 @@ function DayBlock({
   onToast: (m: string) => void;
 }) {
   const maxD = 8;
+  const activeSides = (["a", "b"] as ReaderKey[]).filter((k) =>
+    round.readers.some((r) => r.key === k) || d.sides[k].items.length > 0,
+  );
+  const single = activeSides.length <= 1;
   return (
-    <div className="day reveal" data-date={d.day}>
+    <div className={`day reveal${single ? " single" : ""}`} data-date={d.day}>
       <div className="stamp">
         <div className="d num">{d.stamp.d}</div>
         <div className="m">{d.stamp.m}</div>
@@ -178,7 +182,7 @@ function DayBlock({
           <button type="button" className="add-day" onClick={() => onAddDay(d.day)}>＋ 补一句</button>
         )}
       </div>
-      {(["a", "b"] as ReaderKey[]).map((k) => {
+      {activeSides.map((k) => {
         const s = d.sides[k];
         const reader = round.readers.find((r) => r.key === k);
         const w = s.progressDelta > 0 ? Math.min(100, (s.progressDelta / maxD) * 100) : s.readSeconds > 0 ? 18 : 0;
@@ -197,7 +201,7 @@ function DayBlock({
         return (
           <div className={`side ${k}`} key={k}>
             <div className="delta">
-              <span>{reader?.name ?? (k === "a" ? "A" : "B")}</span>
+              <span>{reader?.name ?? ""}</span>
               <div className="barx"><i style={{ "--w": `${w}%` } as React.CSSProperties} /></div>
               <span>{deltaText}</span>
             </div>
@@ -244,8 +248,8 @@ export function DailyMarginalia({
   const [target, setTarget] = useState<ComposerTarget>({ mode: "new" });
   const [sending, setSending] = useState(false);
 
-  const a = round.readers.find((r) => r.key === "a");
-  const b = round.readers.find((r) => r.key === "b");
+  const activeKeys = (["a", "b"] as ReaderKey[]).filter((k) => round.readers.some((r) => r.key === k));
+  const singleMode = activeKeys.length <= 1;
 
   async function reloadTop() {
     const res = await fetch(`/api/rounds/${round.seq}/days?limit=14`, { cache: "no-store" });
@@ -308,7 +312,7 @@ export function DailyMarginalia({
           <span className="eyebrow">II. Daily marginalia</span>
           日日边注
         </h3>
-        <p>每天两人各读了多少、划了什么、想到什么。留言可以随时写，也可以回复对方。</p>
+        <p>每天各自读了多少、划了什么、想到什么。留言可以随时写，也可以互相回复。</p>
       </div>
 
       <div className="stats reveal">
@@ -319,11 +323,12 @@ export function DailyMarginalia({
       </div>
 
       <div className="legend">
-        <span>{a?.name ?? "读者 A"}</span>
-        <span>{b?.name ?? "读者 B"}</span>
+        {round.readers.map((r) => (
+          <span key={r.userId} className={r.color === "lamp" ? "is-lamp" : ""}>{r.name}</span>
+        ))}
       </div>
 
-      <div className="days" id="days">
+      <div className={`days${singleMode ? " single" : ""}`} id="days">
         {entries.length === 0 && (
           <p className="quiet" style={{ textAlign: "center", padding: "48px 0" }}>
             — 这一轮还没翻开第一页 —

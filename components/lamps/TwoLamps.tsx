@@ -46,27 +46,22 @@ function ProgressRing({ p }: { p: number }) {
 
 function PageRiver({ round }: { round: RoundView }) {
   const pathRef = useRef<SVGPathElement>(null);
-  const faRef = useRef<SVGPathElement>(null);
-  const fbRef = useRef<SVGPathElement>(null);
-  const daRef = useRef<SVGGElement>(null);
-  const dbRef = useRef<SVGGElement>(null);
-  const a = round.readers.find((r) => r.key === "a");
-  const b = round.readers.find((r) => r.key === "b");
-  const pa = a?.progress ?? 0;
-  const pb = b?.progress ?? 0;
+  const flowRefs = useRef<(SVGPathElement | null)[]>([]);
+  const dotRefs = useRef<(SVGGElement | null)[]>([]);
+  const readers = round.readers;
 
   useEffect(() => {
     const p = pathRef.current;
-    if (!p) return;
+    if (!p || !readers.length) return;
     const L = p.getTotalLength();
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const items: [SVGPathElement | null, SVGGElement | null, number, number][] = [
-      [faRef.current, daRef.current, pa, 0],
-      [fbRef.current, dbRef.current, pb, 6],
-    ];
-    let rafs: number[] = [];
+    const rafs: number[] = [];
     const timer = setTimeout(() => {
-      items.forEach(([fl, dt, pc, oy]) => {
+      readers.forEach((rd, idx) => {
+        const fl = flowRefs.current[idx];
+        const dt = dotRefs.current[idx];
+        const pc = rd.progress;
+        const oy = (idx - (readers.length - 1) / 2) * 6;
         if (!fl || !dt) return;
         fl.style.strokeDasharray = String(L);
         if (reduced) {
@@ -93,13 +88,18 @@ function PageRiver({ round }: { round: RoundView }) {
       clearTimeout(timer);
       rafs.forEach(cancelAnimationFrame);
     };
-  }, [pa, pb, round.seq]);
+  }, [readers, round.seq]);
 
+  const sorted = [...readers].sort((x, y) => y.progress - x.progress);
+  const top = sorted[0];
+  const second = sorted[1];
+  const allSame = readers.length > 1 && readers.every((r) => r.progress === top.progress);
   const lead =
-    pa === pb
-      ? pa === 0 ? "两盏灯都还没启程，等第一页翻开" : "两盏灯并肩走到了同一页"
-      : `${(pb > pa ? b?.name : a?.name) || "对方"} 先行 `;
-  const diff = Math.abs(pb - pa);
+    readers.length === 0 ? "等待第一位读者启程"
+    : readers.length === 1 ? `${top.name} 已走到 `
+    : allSame ? (top.progress === 0 ? "大家都还没启程，等第一页翻开" : "大家并肩走到了同一页")
+    : `${top.name} 先行 `;
+  const diff = second ? top.progress - second.progress : top?.progress ?? 0;
 
   const dStr = "M10,90 C120,40 220,130 340,86 S560,40 660,88 S860,130 990,70";
 
@@ -108,9 +108,10 @@ function PageRiver({ round }: { round: RoundView }) {
       <div className="river-top">
         <b>
           {lead}
-          {pa !== pb && (
+          {readers.length === 1 && <em>{diff}%</em>}
+          {readers.length > 1 && !allSame && (
             <>
-              <em>{diff}%</em>，在前面的城里等你
+              <em>{diff}%</em>，在前面的章节里等你
             </>
           )}
         </b>
@@ -118,22 +119,35 @@ function PageRiver({ round }: { round: RoundView }) {
       </div>
       <svg
         viewBox="0 0 1000 150"
-        aria-label={`两人进度示意：${a?.name ?? "读者A"} ${pa}%，${b?.name ?? "读者B"} ${pb}%`}
+        aria-label={`进度示意：${readers.map((r) => `${r.name} ${r.progress}%`).join("，")}`}
       >
         <path ref={pathRef} className="base" d={dStr} />
-        <path ref={faRef} className="flow" stroke="var(--maple)" d={dStr} />
-        <path ref={fbRef} className="flow" stroke="var(--lamp)" transform="translate(0,6)" d={dStr} />
+        {readers.map((rd, idx) => {
+          const stroke = rd.color === "lamp" ? "var(--lamp)" : "var(--maple)";
+          const oy = (idx - (readers.length - 1) / 2) * 6;
+          return (
+            <path
+              key={`flow-${rd.userId}`}
+              ref={(el) => { flowRefs.current[idx] = el; }}
+              className="flow"
+              stroke={stroke}
+              transform={`translate(0,${oy})`}
+              d={dStr}
+            />
+          );
+        })}
         <RiverTicks pathD={dStr} ticks={round.ticks} />
-        <g ref={daRef}>
-          <circle r="16" fill="var(--maple)" opacity=".18" className="glow" />
-          <circle r="5" fill="var(--maple)" />
-          <text className="nm" y="-22" textAnchor="middle" fill="var(--maple)">{a?.name ?? "A"}</text>
-        </g>
-        <g ref={dbRef}>
-          <circle r="16" fill="var(--lamp)" opacity=".18" className="glow" />
-          <circle r="5" fill="var(--lamp)" />
-          <text className="nm" y="34" textAnchor="middle" fill="var(--lamp)">{b?.name ?? "B"}</text>
-        </g>
+        {readers.map((rd, idx) => {
+          const color = rd.color === "lamp" ? "var(--lamp)" : "var(--maple)";
+          const labelY = idx % 2 === 0 ? -22 : 34;
+          return (
+            <g key={`dot-${rd.userId}`} ref={(el) => { dotRefs.current[idx] = el; }}>
+              <circle r="16" fill={color} opacity=".18" className="glow" />
+              <circle r="5" fill={color} />
+              <text className="nm" y={labelY} textAnchor="middle" fill={color}>{rd.name}</text>
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -237,19 +251,19 @@ export function TwoLamps({ round, onToast }: { round: RoundView; onToast: (m: st
     <section className="wrap" id="progress">
       <div className="sec-head reveal">
         <h3>
-          <span className="eyebrow">I. Two lamps</span>
-          两盏灯
+          <span className="eyebrow">I. Reading lamps</span>
+          {round.readers.length === 2 ? "两盏灯" : "共读灯火"}
         </h3>
         <p>进度、时长与划线由微信读书自动同步，每日 04:00、12:00、18:00 与 22:30 各抓取一次。</p>
       </div>
-      <div className="lamps">
+      <div className={`lamps${round.readers.length === 1 ? " single" : ""}`}>
         {round.readers.map((r) => (
           <LampCard key={r.userId} r={r} />
         ))}
       </div>
       {round.suggestFinish && (
         <div className="finish-prompt reveal">
-          <span>两盏灯都到了终点，要把这一轮放回书架吗？</span>
+          <span>大家都到了终点，要把这一轮放回书架吗？</span>
           <button type="button" className="btn btn-paper btn-sm" onClick={finishRound}>完结并归档</button>
         </div>
       )}
