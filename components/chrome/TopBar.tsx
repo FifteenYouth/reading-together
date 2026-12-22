@@ -6,6 +6,7 @@ import { VTLink } from "./VTLink";
 import { LogoMark } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { fmtTime } from "@/components/lib/clientTime";
+import { resolveColorHex } from "@/lib/colors";
 import type { SyncStatus } from "@/lib/sync/SyncService";
 
 export interface TopBarUser {
@@ -13,6 +14,7 @@ export interface TopBarUser {
   displayName: string;
   initial: string;
   color: "maple" | "lamp";
+  accentColor?: string | null;
   avatarUrl?: string | null;
 }
 
@@ -111,7 +113,10 @@ export function TopBar({
         )}
         <nav className="bar-nav" aria-label="导航">
           <VTLink className={`bar-link${onProfile ? " active" : ""}`} href={`/u/${user.username}`} aria-label="我的主页">
-            <span className={`bar-avatar${user.color === "lamp" ? " lamp" : ""}`}>
+            <span
+              className={`bar-avatar${user.color === "lamp" ? " lamp" : ""}`}
+              style={{ background: resolveColorHex(user.color, user.accentColor), boxShadow: `0 0 0 2px color-mix(in srgb, ${resolveColorHex(user.color, user.accentColor)} 28%, transparent)` }}
+            >
               {user.avatarUrl ? <img src={user.avatarUrl} alt={user.displayName} /> : user.initial}
             </span>
             <span className="txt">{user.displayName}</span>

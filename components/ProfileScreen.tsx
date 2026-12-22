@@ -6,6 +6,7 @@ import { TopBar, type TopBarUser } from "@/components/chrome/TopBar";
 import { Toast, useToast } from "@/components/chrome/Toast";
 import { VTLink } from "@/components/chrome/VTLink";
 import { fmtDuration, fmtTime } from "@/components/lib/clientTime";
+import { resolveColorHex } from "@/lib/colors";
 import type { ProfileView } from "@/lib/db/queries/profile";
 
 function buildHeatCells(heatStart: string, heat: { day: string; sec: number }[]) {
@@ -38,7 +39,7 @@ export function ProfileScreen({
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const cells = buildHeatCells(heatStart, heat);
-  const colorVar = user.color === "lamp" ? "var(--lamp)" : "var(--maple)";
+  const colorVar = resolveColorHex(user.color, user.accentColor);
 
   async function onPickAvatar(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

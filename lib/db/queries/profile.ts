@@ -27,7 +27,7 @@ export interface ProfileNote {
 }
 
 export interface ProfileView {
-  user: { id: number; username: string; name: string; initial: string; color: "maple" | "lamp"; motto: string | null; avatarUrl: string | null; since: string };
+  user: { id: number; username: string; name: string; initial: string; color: "maple" | "lamp"; accentColor: string | null; motto: string | null; avatarUrl: string | null; since: string };
   isMe: boolean;
   connection: { status: "active" | "invalid" | "none"; wereadName: string | null };
   partner: { username: string; name: string; initial: string; color: "maple" | "lamp"; avatarUrl: string | null } | null;
@@ -99,7 +99,7 @@ export function getProfile(username: string, viewerId: number): ProfileView | nu
 
   const finished = rs.filter((x) => x.status === "finished" && x.progress === 100).length;
   return {
-    user: { id: u.id, username: u.username, name: u.displayName, initial: u.initial, color: u.color, motto: u.motto, avatarUrl: u.avatarUrl, since: u.createdAt },
+    user: { id: u.id, username: u.username, name: u.displayName, initial: u.initial, color: u.color, accentColor: u.accentColor, motto: u.motto, avatarUrl: u.avatarUrl, since: u.createdAt },
     isMe: u.id === viewerId,
     connection: { status: !conn || conn.status === "disconnected" ? "none" : conn.status, wereadName: conn?.status === "disconnected" ? null : conn?.wereadName ?? null },
     partner: partner ? { username: partner.username, name: partner.displayName, initial: partner.initial, color: partner.color, avatarUrl: partner.avatarUrl } : null,

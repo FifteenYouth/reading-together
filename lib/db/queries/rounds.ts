@@ -95,7 +95,7 @@ export function buildReaders(r: Round, viewerId: number): ReaderView[] {
     const progress = frozen ? p.finalProgress! : snap?.progress ?? 0;
     return {
       key: readerKeyOf(u.color),
-      userId: u.id, username: u.username, name: u.displayName, initial: u.initial, color: u.color, motto: u.motto,
+      userId: u.id, username: u.username, name: u.displayName, initial: u.initial, color: u.color, accentColor: u.accentColor, motto: u.motto,
       avatarUrl: u.avatarUrl,
       isMe: u.id === viewerId,
       connection: !conn || conn.status === "disconnected" ? "none" : conn.status === "invalid" ? "invalid" : "active",
@@ -185,6 +185,8 @@ type Ctx = {
   viewerId: number;
   keyOf: Map<number, ReaderKey>;
   initialOf: Map<number, string>;
+  avatarOf: Map<number, string | null>;
+  accentOf: Map<number, string | null>;
   nameOf: Map<number, string>;
   viewerProgress: number;
   overlap: Set<string>;
@@ -195,6 +197,8 @@ function makeCtx(r: Round, viewerId: number): Ctx {
   const parts = participantsOf(r.id);
   const keyOf = new Map(parts.map(({ u }) => [u.id, readerKeyOf(u.color)] as const));
   const initialOf = new Map(parts.map(({ u }) => [u.id, u.initial] as const));
+  const avatarOf = new Map(parts.map(({ u }) => [u.id, u.avatarUrl] as const));
+  const accentOf = new Map(parts.map(({ u }) => [u.id, u.accentColor] as const));
   const nameOf = new Map(parts.map(({ u }) => [u.id, u.displayName] as const));
   const viewerProgress = latestSnapshot(r.id, viewerId)?.progress ?? 0;
 
@@ -207,12 +211,13 @@ function makeCtx(r: Round, viewerId: number): Ctx {
     hls.map((h) => ({ id: h.bookmarkId, userId: h.userId, chapterUid: h.chapterUid, range: h.range, markText: h.markText })),
     ths.map((t) => ({ id: t.reviewId, userId: t.userId, chapterUid: t.chapterUid, range: t.range, abstract: t.abstract })),
   );
-  return { round: r, viewerId, keyOf, initialOf, nameOf, viewerProgress, overlap, dupHidden };
+  return { round: r, viewerId, keyOf, initialOf, avatarOf, accentOf, nameOf, viewerProgress, overlap, dupHidden };
 }
 
 function replyView(c: Comment, ctx: Ctx): ReplyView {
   return {
     id: c.id, userId: c.userId, side: ctx.keyOf.get(c.userId) ?? "a", initial: ctx.initialOf.get(c.userId) ?? "?",
+    avatarUrl: ctx.avatarOf.get(c.userId) ?? null, accentColor: ctx.accentOf.get(c.userId) ?? null,
     text: c.deletedAt ? "" : c.body, at: c.createdAt, mine: c.userId === ctx.viewerId, deleted: !!c.deletedAt, edited: !!c.editedAt,
   };
 }

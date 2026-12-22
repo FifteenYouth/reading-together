@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { VTLink } from "@/components/chrome/VTLink";
 import { fmtDuration, fmtTime } from "@/components/lib/clientTime";
+import { resolveColorHex } from "@/lib/colors";
 import type { ReaderView, RoundView } from "@/lib/views";
 
 function ProgressRing({ p }: { p: number }) {
@@ -123,7 +124,7 @@ function PageRiver({ round }: { round: RoundView }) {
       >
         <path ref={pathRef} className="base" d={dStr} />
         {readers.map((rd, idx) => {
-          const stroke = rd.color === "lamp" ? "var(--lamp)" : "var(--maple)";
+          const stroke = resolveColorHex(rd.color, rd.accentColor);
           const oy = (idx - (readers.length - 1) / 2) * 6;
           return (
             <path
@@ -138,7 +139,7 @@ function PageRiver({ round }: { round: RoundView }) {
         })}
         <RiverTicks pathD={dStr} ticks={round.ticks} />
         {readers.map((rd, idx) => {
-          const color = rd.color === "lamp" ? "var(--lamp)" : "var(--maple)";
+          const color = resolveColorHex(rd.color, rd.accentColor);
           const labelY = idx % 2 === 0 ? -22 : 34;
           return (
             <g key={`dot-${rd.userId}`} ref={(el) => { dotRefs.current[idx] = el; }}>
@@ -176,8 +177,9 @@ function RiverTicks({ pathD, ticks }: { pathD: string; ticks: { label: string; p
 
 function LampCard({ r }: { r: ReaderView }) {
   const dim = r.connection === "none" && !r.hasSnapshot;
+  const cHex = resolveColorHex(r.color, r.accentColor);
   return (
-    <div className={`reader ${r.key}${dim ? " dim" : ""} reveal`}>
+    <div className={`reader ${r.key}${dim ? " dim" : ""} reveal`} style={dim ? undefined : ({ "--c": cHex } as React.CSSProperties)}>
       <div className="who">
         <VTLink className="who-main" href={`/u/${r.username}`}>
           <span className="avatar">

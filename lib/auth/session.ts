@@ -12,7 +12,7 @@ const PERMANENT_DB_DAYS = 3650;
 const COOKIE_MAX_DAYS = 400;
 const SHORT_HOURS = 12;
 
-export type SessionUser = Pick<User, "id" | "username" | "displayName" | "initial" | "color" | "motto" | "avatarUrl">;
+export type SessionUser = Pick<User, "id" | "username" | "displayName" | "initial" | "color" | "accentColor" | "motto" | "avatarUrl">;
 
 export async function createSession(userId: number, remember: boolean) {
   const token = randomToken(32);
@@ -59,8 +59,8 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     db.delete(sessions).where(eq(sessions.id, row.s.id)).run();
     return null;
   }
-  const { id, username, displayName, initial, color, motto, avatarUrl } = row.u;
-  return { id, username, displayName, initial, color, motto, avatarUrl };
+  const { id, username, displayName, initial, color, accentColor, motto, avatarUrl } = row.u;
+  return { id, username, displayName, initial, color, accentColor, motto, avatarUrl };
 }
 
 /** 页面用：未登录跳转登录页 */

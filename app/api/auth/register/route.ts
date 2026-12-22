@@ -7,13 +7,14 @@ import { hashPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { jsonError } from "@/lib/api";
 import { nowIso } from "@/lib/time";
+import { LAMP_COLORS, resolveColorHex } from "@/lib/colors";
 
 const Body = z.object({
   username: z.string().trim().min(2, "账号至少 2 个字符").max(32, "账号最长 32 个字符").regex(/^[a-zA-Z0-9_-]+$/, "账号只能包含字母、数字、下划线或短横线"),
   displayName: z.string().trim().min(1, "请填写昵称").max(20, "昵称最长 20 个字"),
   initial: z.string().trim().max(2).optional(),
   password: z.string().min(6, "密码至少 6 位").max(200),
-  color: z.enum(["maple", "lamp"]).optional(),
+  color: z.string().optional(),
   remember: z.boolean().optional().default(true),
 });
 
@@ -39,7 +40,9 @@ export async function POST(req: NextRequest) {
   if (dup) return jsonError(409, "exists", "这个账号已经有人用了");
 
   const takenMaple = all.some((u) => u.color === "maple");
-  const color: "maple" | "lamp" = body.color ?? (takenMaple ? "lamp" : "maple");
+  const pickedPreset = LAMP_COLORS.find((c) => c.id === body.color || c.hex.toLowerCase() === (body.color || "").toLowerCase());
+  const color: "maple" | "lamp" = pickedPreset?.id === "lamp" ? "lamp" : pickedPreset?.id === "maple" ? "maple" : (takenMaple ? "lamp" : "maple");
+  const accentColor = pickedPreset ? pickedPreset.hex : resolveColorHex(color);
   const initial = body.initial?.trim() || [...body.displayName][0] || "读";
   const passwordHash = await hashPassword(body.password);
 
@@ -49,7 +52,8 @@ export async function POST(req: NextRequest) {
     displayName: body.displayName,
     initial,
     color,
-    motto: color === "maple" ? "红枫那一盏" : "河对岸那一盏",
+    accentColor,
+    motto: pickedPreset ? `${pickedPreset.label}那一盏` : (color === "maple" ? "红枫那一盏" : "河对岸那一盏"),
     createdAt: nowIso(),
   }).returning().get();
 

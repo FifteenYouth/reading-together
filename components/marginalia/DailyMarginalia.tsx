@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { fmtClock, fmtDuration } from "@/components/lib/clientTime";
+import { resolveColorHex } from "@/lib/colors";
 import type { DayView, DaysPage, GapView, ItemView, ReaderKey, RoundView } from "@/lib/views";
 
 interface ComposerTarget {
@@ -142,7 +143,9 @@ function NoteCard({
 
       {item.replies.map((rp) => (
         <div className="reply" key={rp.id}>
-          <i className={rp.side}>{rp.initial}</i>
+          <i className={rp.side} style={{ background: resolveColorHex(rp.side === "b" ? "lamp" : "maple", rp.accentColor), overflow: "hidden" }}>
+            {rp.avatarUrl ? <img src={rp.avatarUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }} /> : rp.initial}
+          </i>
           <span className="reply-body">{rp.deleted ? <em style={{ color: "var(--paper-3)" }}>这条回复被收回了</em> : rp.text}</span>
         </div>
       ))}
@@ -199,7 +202,7 @@ function DayBlock({
               )
               : "今日未读";
         return (
-          <div className={`side ${k}`} key={k}>
+          <div className={`side ${k}`} key={k} style={reader ? ({ "--c": resolveColorHex(reader.color, reader.accentColor) } as React.CSSProperties) : undefined}>
             <div className="delta">
               <span>{reader?.name ?? ""}</span>
               <div className="barx"><i style={{ "--w": `${w}%` } as React.CSSProperties} /></div>
@@ -234,7 +237,7 @@ export function DailyMarginalia({
 }: {
   round: RoundView;
   initialPage: DaysPage;
-  me: { initial: string; color: "maple" | "lamp" };
+  me: { initial: string; color: "maple" | "lamp"; accentColor?: string | null; avatarUrl?: string | null };
   onToast: (m: string) => void;
 }) {
   const router = useRouter();
@@ -324,7 +327,7 @@ export function DailyMarginalia({
 
       <div className="legend">
         {round.readers.map((r) => (
-          <span key={r.userId} className={r.color === "lamp" ? "is-lamp" : ""}>{r.name}</span>
+          <span key={r.userId} style={{ "--dot-c": resolveColorHex(r.color, r.accentColor) } as React.CSSProperties}>{r.name}</span>
         ))}
       </div>
 
@@ -415,7 +418,12 @@ export function DailyMarginalia({
           )}
           <form className="composer" onSubmit={submit}>
             <div className="me" aria-hidden="true">
-              <span className={me.color === "lamp" ? "lamp" : ""}>{me.initial}</span>
+              <span
+                className={me.color === "lamp" ? "lamp" : ""}
+                style={{ background: resolveColorHex(me.color, me.accentColor), overflow: "hidden" }}
+              >
+                {me.avatarUrl ? <img src={me.avatarUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%", display: "block" }} /> : me.initial}
+              </span>
             </div>
             <textarea
               id="composer-txt"

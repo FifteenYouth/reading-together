@@ -7,6 +7,7 @@ export const users = sqliteTable("users", {
   displayName: text("display_name").notNull(),
   initial: text("initial").notNull(),
   color: text("color", { enum: ["maple", "lamp"] }).notNull(),
+  accentColor: text("accent_color"),
   motto: text("motto"),
   avatarUrl: text("avatar_url"),
   failedLogins: integer("failed_logins").notNull().default(0),

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LogoMark } from "@/components/chrome/Logo";
 import { ThemeToggle } from "@/components/chrome/ThemeToggle";
+import { LAMP_COLORS } from "@/lib/colors";
 
 export function LoginScreen({ initialMode = "login" }: { initialMode?: "login" | "register" }) {
   const router = useRouter();
@@ -14,7 +15,7 @@ export function LoginScreen({ initialMode = "login" }: { initialMode?: "login" |
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
-  const [color, setColor] = useState<"maple" | "lamp">("maple");
+  const [color, setColor] = useState<string>("maple");
   const [remember, setRemember] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -146,15 +147,19 @@ export function LoginScreen({ initialMode = "login" }: { initialMode?: "login" |
                 </div>
                 <div className="field">
                   <label>挑一盏灯</label>
-                  <div className="color-pick">
-                    <button type="button" className="color-opt" aria-pressed={color === "maple"} onClick={() => setColor("maple")}>
-                      <i style={{ background: "var(--maple)" }} />
-                      <span>枫红</span>
-                    </button>
-                    <button type="button" className="color-opt" aria-pressed={color === "lamp"} onClick={() => setColor("lamp")}>
-                      <i style={{ background: "var(--lamp)" }} />
-                      <span>灯黄</span>
-                    </button>
+                  <div className="color-pick-grid">
+                    {LAMP_COLORS.map((c) => (
+                      <button
+                        type="button"
+                        key={c.id}
+                        className="color-opt"
+                        aria-pressed={color === c.id}
+                        onClick={() => setColor(c.id)}
+                      >
+                        <i style={{ background: c.hex }} />
+                        <span>{c.label}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               </>

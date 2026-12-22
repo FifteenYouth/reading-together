@@ -31,7 +31,7 @@ export function RoundScreen({
       <main>
         <Hero round={round} onToast={show} />
         <TwoLamps round={round} onToast={show} />
-        <DailyMarginalia round={round} initialPage={days} me={{ initial: user.initial, color: user.color }} onToast={show} />
+        <DailyMarginalia round={round} initialPage={days} me={{ initial: user.initial, color: user.color, accentColor: user.accentColor, avatarUrl: user.avatarUrl }} onToast={show} />
         <Shelf books={shelf} currentSeq={round.seq} />
         <footer className="wrap">
           <p>同一页纸，两处灯火。</p>

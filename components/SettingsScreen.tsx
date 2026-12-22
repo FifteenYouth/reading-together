@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { TopBar, type TopBarUser } from "@/components/chrome/TopBar";
 import { Toast, useToast } from "@/components/chrome/Toast";
 import { fmtTime } from "@/components/lib/clientTime";
+import { LAMP_COLORS, resolveColorHex, resolveColorId } from "@/lib/colors";
 
 export interface SettingsInitial {
   user: TopBarUser & { motto: string | null };
@@ -33,7 +34,7 @@ export function SettingsScreen({ initial }: { initial: SettingsInitial }) {
   const [displayName, setDisplayName] = useState(initial.user.displayName);
   const [initialChar, setInitialChar] = useState(initial.user.initial);
   const [motto, setMotto] = useState(initial.user.motto || "");
-  const [color, setColor] = useState<"maple" | "lamp">(initial.user.color);
+  const [color, setColor] = useState<string>(resolveColorId(initial.user.accentColor, initial.user.color));
   const [autoThoughts, setAutoThoughts] = useState(initial.autoImportThoughts);
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -120,7 +121,14 @@ export function SettingsScreen({ initial }: { initial: SettingsInitial }) {
   return (
     <>
       <TopBar
-        user={{ username: initial.user.username, displayName, initial: initialChar, color, avatarUrl: initial.user.avatarUrl }}
+        user={{
+          username: initial.user.username,
+          displayName,
+          initial: initialChar,
+          color: color === "lamp" ? "lamp" : "maple",
+          accentColor: resolveColorHex(color),
+          avatarUrl: initial.user.avatarUrl,
+        }}
         showSync={false}
         onToast={show}
       />
@@ -155,15 +163,19 @@ export function SettingsScreen({ initial }: { initial: SettingsInitial }) {
               </div>
               <div className="field">
                 <label>代表色</label>
-                <div className="color-pick">
-                  <button type="button" className="color-opt" aria-pressed={color === "maple"} onClick={() => setColor("maple")}>
-                    <i style={{ background: "var(--maple)" }} />
-                    <span>枫红（左岸）</span>
-                  </button>
-                  <button type="button" className="color-opt" aria-pressed={color === "lamp"} onClick={() => setColor("lamp")}>
-                    <i style={{ background: "var(--lamp)" }} />
-                    <span>灯黄（右岸）</span>
-                  </button>
+                <div className="color-pick-grid">
+                  {LAMP_COLORS.map((c) => (
+                    <button
+                      type="button"
+                      key={c.id}
+                      className="color-opt"
+                      aria-pressed={color === c.id}
+                      onClick={() => setColor(c.id)}
+                    >
+                      <i style={{ background: c.hex }} />
+                      <span>{c.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="check-row" style={{ marginBottom: 20 }}>

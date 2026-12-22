@@ -28,6 +28,7 @@ export default async function SettingsPage() {
       displayName: user.displayName,
       initial: user.initial,
       color: user.color,
+      accentColor: user.accentColor,
       motto: user.motto,
       avatarUrl: user.avatarUrl,
     },

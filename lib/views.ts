@@ -8,6 +8,7 @@ export interface ReaderView {
   name: string;
   initial: string;
   color: "maple" | "lamp";
+  accentColor: string | null;
   motto: string | null;
   avatarUrl: string | null;
   isMe: boolean;
@@ -56,6 +57,8 @@ export interface ReplyView {
   userId: number;
   side: ReaderKey;
   initial: string;
+  avatarUrl: string | null;
+  accentColor: string | null;
   text: string;
   at: string;
   mine: boolean;

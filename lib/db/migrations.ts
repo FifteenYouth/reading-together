@@ -116,4 +116,8 @@ CREATE TABLE sync_runs (
     id: 2,
     sql: `ALTER TABLE rounds ADD COLUMN discuss_day TEXT;`,
   },
+  {
+    id: 3,
+    sql: `ALTER TABLE users ADD COLUMN accent_color TEXT;`,
+  },
 ];
