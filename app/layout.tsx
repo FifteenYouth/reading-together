@@ -9,8 +9,11 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0E0F12",
-  colorScheme: "dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F5EFE2" },
+    { media: "(prefers-color-scheme: dark)", color: "#0E0F12" },
+  ],
+  colorScheme: "light dark",
   viewportFit: "cover",
 };
 
@@ -20,7 +23,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{var t=localStorage.getItem('rt_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}`,
+            __html: `try{var m=localStorage.getItem('rt_theme');if(m!=='light'&&m!=='dark'&&m!=='system')m='system';var t=m==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):m;document.documentElement.dataset.theme=t;document.documentElement.dataset.themeMode=m;document.documentElement.style.colorScheme=t;}catch(e){}`,
           }}
         />
         <link rel="preconnect" href="https://fonts.googleapis.com" />

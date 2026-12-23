@@ -5,6 +5,7 @@
 }
 
 :root {
+  color-scheme: dark;
   --ink: #0E0F12;
   --ink-2: #15171B;
   --ink-3: #1D2026;
@@ -18,6 +19,7 @@
   --seal: #B8442E;
   --serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
   --latin: "Cormorant Garamond", "Cormorant", Georgia, "Noto Serif CJK SC", serif;
+  --kai: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", "Noto Serif SC", "Songti SC", "STSong", serif;
   --ease: cubic-bezier(.2, .7, .1, 1);
   --bar-bg: rgba(14, 15, 18, .68);
   --sync-bg: rgba(14, 15, 18, .35);

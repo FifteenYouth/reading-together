@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { TopBar, type TopBarUser } from "@/components/chrome/TopBar";
 import { Toast, useToast } from "@/components/chrome/Toast";
+import { ThemeOptionGroup } from "@/components/chrome/ThemeToggle";
 import { fmtTime } from "@/components/lib/clientTime";
 import { LAMP_COLORS, resolveColorHex, resolveColorId } from "@/lib/colors";
 
@@ -143,6 +144,12 @@ export function SettingsScreen({ initial }: { initial: SettingsInitial }) {
         </div>
 
         <div className="stack">
+          <section className="panel">
+            <h2>外观模式</h2>
+            <p className="desc">默认跟随设备系统的深浅色设置，也可以手动固定为宣纸浅色或墨夜深色。</p>
+            <ThemeOptionGroup />
+          </section>
+
           <section className="panel">
             <h2>个人资料</h2>
             <p className="desc">显示在共读页的两盏灯与时间线上。切换代表色会与对方自动互换，保持两岸分明。</p>

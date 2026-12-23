@@ -7,28 +7,13 @@ import type { RoundView } from "@/lib/views";
 export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string) => void }) {
   const ref = useRef<HTMLElement>(null);
   const router = useRouter();
-  const initialIdx = Math.max(0, HERO_SCENES.findIndex((s) => s.url === round.heroImage));
-  const [sceneIdx, setSceneIdx] = useState(initialIdx);
   const [introOpen, setIntroOpen] = useState(false);
   const live = round.status === "active";
   const planned = round.status === "planned";
   const introText = round.intro || "两个人，一本书，隔着一条河读同一页";
   const hasLongIntro = introText.length > 72;
-
-  useEffect(() => {
-    const found = HERO_SCENES.findIndex((s) => s.url === round.heroImage);
-    if (found >= 0) setSceneIdx(found);
-  }, [round.heroImage]);
-
-  async function pickScene(i: number) {
-    setSceneIdx(i);
-    const res = await fetch(`/api/rounds/${round.seq}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ heroImage: HERO_SCENES[i].url }),
-    });
-    if (res.ok) onToast(`已切换背景：${HERO_SCENES[i].label}`);
-  }
+  const heroUrl = round.heroImage || HERO_SCENES[0].url;
+  const heroLabel = HERO_SCENES.find((s) => s.url === heroUrl)?.label || "首屏背景";
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -71,33 +56,12 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
 
   return (
     <section className="hero" id="top" ref={ref}>
-      {HERO_SCENES.map((s, i) => (
-        <div
-          key={s.url}
-          className={`hero-img${i === sceneIdx ? " active" : ""}`}
-          style={{ backgroundImage: `url("${s.url}")` }}
-          role={i === sceneIdx ? "img" : undefined}
-          aria-label={i === sceneIdx ? `首屏背景：${s.label}` : undefined}
-          aria-hidden={i !== sceneIdx}
-        />
-      ))}
-      <div className="hero-dots" role="tablist" aria-label="切换背景意境">
-        <span style={{ fontSize: 12, color: "rgba(246, 239, 226, .68)", marginRight: 6, letterSpacing: ".08em" }}>
-          {HERO_SCENES[sceneIdx]?.label}
-        </span>
-        {HERO_SCENES.map((s, i) => (
-          <button
-            key={s.url}
-            type="button"
-            role="tab"
-            aria-selected={i === sceneIdx}
-            aria-label={s.label}
-            title={s.label}
-            className={i === sceneIdx ? "active" : ""}
-            onClick={() => pickScene(i)}
-          />
-        ))}
-      </div>
+      <div
+        className="hero-img"
+        style={{ backgroundImage: `url("${heroUrl}")` }}
+        role="img"
+        aria-label={`首屏背景：${heroLabel}`}
+      />
       <div className="wrap hero-inner">
         <h1 className="vtitle" aria-label={round.title}>
           {[...round.title].map((c, i) => (
@@ -118,13 +82,14 @@ export function Hero({ round, onToast }: { round: RoundView; onToast: (m: string
           </div>
           <div className={`hero-intro${introOpen ? " expanded" : ""}`}>
             <h2>
-              {introText}
+              <span className="hero-intro-clip">{introText}</span>
               {round.titleOriginal && <em>{round.titleOriginal}</em>}
             </h2>
             {hasLongIntro && (
               <button
                 type="button"
                 className="intro-toggle"
+                aria-expanded={introOpen}
                 onClick={() => setIntroOpen((v) => !v)}
               >
                 {introOpen ? "收起简介" : "展开简介"}
