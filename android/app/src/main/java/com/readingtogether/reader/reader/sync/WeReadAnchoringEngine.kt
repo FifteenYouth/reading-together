@@ -247,6 +247,47 @@ object WeReadAnchoringEngine {
         return doc.chapters.last().index to 0
     }
 
+    fun rankWeReadShelfMatches(
+        localTitle: String,
+        localAuthor: String,
+        shelf: List<WeReadShelfBook>,
+        filterQuery: String = ""
+    ): List<WeReadShelfBook> {
+        if (shelf.isEmpty()) return emptyList()
+        val q = filterQuery.trim()
+        val tTarget = normalizeBookTitle(if (q.isNotEmpty()) q else localTitle)
+        val aLocal = normalizeSimple(localAuthor)
+
+        fun scoreItem(item: WeReadShelfBook): Double {
+            val tItem = normalizeBookTitle(item.title)
+            val fullItem = normalizeSimple(item.title)
+            var score = when {
+                tTarget.isEmpty() -> 0.5
+                tItem == tTarget || fullItem == tTarget -> 1.0
+                tTarget.length >= 2 && (tItem.contains(tTarget) || fullItem.contains(tTarget)) -> 0.88
+                tItem.length >= 2 && tTarget.contains(tItem) -> 0.84
+                else -> maxOf(bigramSimilarity(tTarget, tItem), bigramSimilarity(tTarget, fullItem))
+            }
+            val aItem = normalizeSimple(item.author)
+            if (q.isNotEmpty() && aItem.contains(normalizeSimple(q))) {
+                score = maxOf(score, 0.72)
+            }
+            if (aLocal.isNotEmpty() && aItem.isNotEmpty() &&
+                (aItem.contains(aLocal) || aLocal.contains(aItem) || bigramSimilarity(aLocal, aItem) >= 0.5)
+            ) {
+                score += 0.12
+            }
+            if (item.finishReading != 0) score += 0.03
+            return score
+        }
+
+        val scored = shelf.map { it to scoreItem(it) }
+        val filtered = if (q.isNotEmpty()) scored.filter { it.second >= 0.25 } else scored
+        return filtered
+            .sortedWith(compareByDescending<Pair<WeReadShelfBook, Double>> { it.second }.thenByDescending { it.first.readUpdateTime })
+            .map { it.first }
+    }
+
     fun findBestWeReadShelfMatch(
         localTitle: String,
         localAuthor: String,
@@ -418,12 +459,16 @@ object WeReadAnchoringEngine {
     }
 
     private fun normalizeBookTitle(raw: String): String {
-        val cut = raw.trim()
-            .substringBefore('（')
-            .substringBefore('(')
+        val stripped = raw.trim()
+            .replace(Regex("[《》「」『』]"), "")
+            .replace(Regex("（[^）]*）"), "")
+            .replace(Regex("\\([^)]*\\)"), "")
+            .replace(Regex("【[^】]*】"), "")
+            .replace(Regex("\\[[^\\]]*\\]"), "")
             .substringBefore('：')
             .substringBefore(':')
-        return normalizeSimple(cut)
+            .substringBefore("——")
+        return normalizeSimple(stripped)
     }
 
     private fun normalizeTitle(raw: String): String {

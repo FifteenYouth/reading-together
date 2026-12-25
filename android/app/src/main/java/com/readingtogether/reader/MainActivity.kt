@@ -1,5 +1,7 @@
 package com.readingtogether.reader
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -59,7 +61,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ChapterPreview
 import com.readingtogether.reader.data.ReaderViewModel
-import com.readingtogether.reader.data.SeedData
 import com.readingtogether.reader.ui.components.AmbientBackdrop
 import com.readingtogether.reader.ui.components.DengyeSplashOverlay
 import com.readingtogether.reader.ui.components.FloatingGlassHeader
@@ -71,20 +72,29 @@ import com.readingtogether.reader.ui.components.PlusIcon
 import com.readingtogether.reader.ui.components.SettingsIcon
 import com.readingtogether.reader.ui.components.SunIcon
 import com.readingtogether.reader.ui.components.tapScale
+import com.readingtogether.reader.ui.screens.AdminBookManageSheet
 import com.readingtogether.reader.ui.screens.AuthScreen
 import com.readingtogether.reader.ui.screens.AvatarCropperOverlay
+import androidx.compose.runtime.CompositionLocalProvider
 import com.readingtogether.reader.ui.screens.BookDetailScreen
+import com.readingtogether.reader.ui.screens.CoReadRoundDetailDrawer
+import com.readingtogether.reader.ui.screens.ProfileEditScreen
+import com.readingtogether.reader.ui.theme.DengyeAvatarAuth
+import com.readingtogether.reader.ui.theme.LocalDengyeAvatarAuth
 import com.readingtogether.reader.ui.screens.BookMetadataScraperSheet
 import com.readingtogether.reader.ui.screens.LibraryScreen
+import com.readingtogether.reader.ui.screens.MoveToShelfGroupSheet
 import com.readingtogether.reader.ui.screens.ProfileScreen
 import com.readingtogether.reader.ui.screens.ReaderScreen
 import com.readingtogether.reader.ui.screens.RolesManageSheet
 import com.readingtogether.reader.ui.screens.SettingsScreen
 import com.readingtogether.reader.ui.screens.ShelfCustomizeSheet
+import com.readingtogether.reader.ui.screens.ShelfManageBottomBar
 import com.readingtogether.reader.ui.screens.ShelfScreen
 import com.readingtogether.reader.ui.screens.StartCoReadSheet
 import com.readingtogether.reader.ui.screens.UploadBookSheet
 import com.readingtogether.reader.ui.screens.WeReadConfigSheet
+import com.readingtogether.reader.ui.screens.WeReadRecordImportSheet
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import dev.chrisbanes.haze.HazeState
@@ -210,6 +220,13 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             viewModel.startAvatarCrop(uri)
         }
     }
+    val pickManageCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.stageManageCoverUri(uri)
+        }
+    }
 
     // 全应用唯一 HazeState（0 嵌套模糊，极速丝滑 + 极透采样）
     val rootHazeState = remember { HazeState() }
@@ -237,6 +254,9 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
         enabled = !isReaderOpen && (
             state.pendingAvatarCropUri != null ||
                 state.showAuthScreen ||
+                state.showMoveToGroupSheet ||
+                state.manageTargetBookId != null ||
+                state.showWeReadImportSheet ||
                 state.showWeReadConfigSheet ||
                 state.showScraperSheet ||
                 state.showStartCoReadSheet ||
@@ -244,30 +264,46 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                 state.showUploadSheet ||
                 state.showRolesSheet ||
                 state.showSettingsScreen ||
+                state.showProfileEditScreen ||
+                state.isManagingShelf ||
                 isDetailOpen
             )
     ) {
         when {
             state.pendingAvatarCropUri != null -> viewModel.cancelAvatarCrop()
             state.showAuthScreen -> viewModel.closeAuthScreen()
+            state.showMoveToGroupSheet -> viewModel.closeMoveToGroupSheet()
+            state.manageTargetBookId != null -> viewModel.closeAdminBookManage()
+            state.showWeReadImportSheet -> viewModel.closeWeReadRecordImport()
             state.showWeReadConfigSheet -> viewModel.closeWeReadConfigSheet()
             state.showScraperSheet -> viewModel.closeMetadataScraper()
             state.showStartCoReadSheet -> viewModel.setShowStartCoReadSheet(false)
             state.showShelfCustomizeSheet -> viewModel.setShowShelfCustomizeSheet(false)
             state.showUploadSheet -> viewModel.setShowUploadSheet(false)
             state.showRolesSheet -> viewModel.setShowRolesSheet(false)
+            state.showProfileEditScreen -> viewModel.closeProfileEditScreen()
             state.showSettingsScreen -> viewModel.closeSettingsScreen()
+            state.isManagingShelf -> viewModel.exitShelfManageMode()
             isDetailOpen -> viewModel.closeDetail()
         }
     }
 
-    // 动态读取详情页真实章节列表与各章批注/共读数量
-    var detailChaptersRaw by remember(state.detailBookId) { mutableStateOf(SeedData.chapters) }
+    // 全屏共读轮次侧栏选中 ID
+    var selectedCoReadRoundId by remember(state.detailBookId) { mutableStateOf<String?>(null) }
+
+    // 动态读取详情页真实多级目录树与各章批注/共读数量
+    var detailChaptersRaw by remember(state.detailBookId) { mutableStateOf<List<ChapterPreview>>(emptyList()) }
     LaunchedEffect(state.detailBookId) {
         val book = state.detailBook ?: return@LaunchedEffect
         val doc = viewModel.bookRepository.loadDocument(book)
-        detailChaptersRaw = doc.chapters.take(40).map { ch ->
-            ChapterPreview(title = ch.title, noteCount = 0)
+        detailChaptersRaw = doc.resolvedTocNodes().map { node ->
+            ChapterPreview(
+                title = node.title,
+                noteCount = 0,
+                depth = node.depth,
+                chapterIndex = node.chapterIndex,
+                isSectionOnly = node.isSectionOnly
+            )
         }
     }
     val detailChapters = remember(detailChaptersRaw, state.activeBookAnnotations, state.activeBookCoReadAnnotations, state.detailBookId) {
@@ -278,9 +314,17 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
         state.activeBookCoReadAnnotations.filter { it.bookId == state.detailBookId && it.isAnchored }.forEach {
             counts[it.chapterIndex] = (counts[it.chapterIndex] ?: 0) + 1
         }
-        detailChaptersRaw.mapIndexed { idx, ch -> ch.copy(noteCount = counts[idx] ?: 0) }
+        detailChaptersRaw.map { ch ->
+            ch.copy(noteCount = if (ch.isSectionOnly) 0 else (counts[ch.chapterIndex] ?: 0))
+        }
     }
 
+    CompositionLocalProvider(
+        LocalDengyeAvatarAuth provides DengyeAvatarAuth(
+            serverBaseUrl = state.serverBaseUrl,
+            authToken = state.authToken
+        )
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -324,7 +368,11 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                             directImportLauncher.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
                         },
                         onOpenCustomize = { viewModel.setShowShelfCustomizeSheet(true) },
-                        onToggleHideBook = viewModel::toggleHideBook
+                        onEnterManage = viewModel::enterShelfManageMode,
+                        onExitManage = viewModel::exitShelfManageMode,
+                        onToggleSelectBook = viewModel::toggleShelfBookSelection,
+                        onToggleSelectAll = viewModel::toggleSelectAllShelfBooks,
+                        onOpenAuth = viewModel::openAuthScreen
                     )
                     AppTab.LIBRARY -> LibraryScreen(
                         state = state,
@@ -332,13 +380,16 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         onSelectCategory = viewModel::setLibCategory,
                         onOpenDetail = viewModel::openDetail,
                         onToggleShelf = viewModel::toggleBookInShelf,
-                        onJoinCoReadRound = viewModel::joinCoReadRound
+                        onJoinCoReadRound = viewModel::joinCoReadRound,
+                        onOpenAuth = viewModel::openAuthScreen,
+                        onOpenUpload = { viewModel.setShowUploadSheet(true) },
+                        onManageBook = viewModel::openAdminBookManage
                     )
                     AppTab.PROFILE -> ProfileScreen(
                         state = state,
                         onOpenAuth = viewModel::openAuthScreen,
                         onOpenSettings = viewModel::openSettingsScreen,
-                        onPickAvatar = { pickAvatarLauncher.launch(arrayOf("image/*")) },
+                        onPickAvatar = viewModel::openProfileEditScreen,
                         onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
                         onSyncWeRead = viewModel::syncWeReadFromProfile,
                         onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
@@ -353,7 +404,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
         // ===== 悬浮顶部超通透毛玻璃导航条（现代主义等宽索引） =====
         AnimatedVisibility(
-            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showAuthScreen,
+            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showProfileEditScreen && !state.showAuthScreen,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -369,23 +420,24 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         Text(
                             text = tab.label,
                             color = colors.text,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Serif,
-                            letterSpacing = 0.8.sp
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = VresoSans,
+                            letterSpacing = (-0.4).sp
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Text(
                             text = when (tab) {
-                                AppTab.SHELF -> "01 / SHELF"
-                                AppTab.LIBRARY -> "02 / LIBRARY"
-                                AppTab.PROFILE -> "03 / PROFILE"
+                                AppTab.SHELF -> "SHELF"
+                                AppTab.LIBRARY -> "LIBRARY"
+                                AppTab.PROFILE -> "PROFILE"
                             },
                             color = colors.text3,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.2.sp,
-                            modifier = Modifier.padding(bottom = 3.dp)
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = VresoSans,
+                            letterSpacing = 0.8.sp,
+                            modifier = Modifier.padding(bottom = 4.dp)
                         )
                     }
                 }
@@ -395,16 +447,16 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         options = listOf("封面", "书脊"),
                         selectedIndex = if (state.shelfViewMode == "grid") 0 else 1,
                         onSelect = { viewModel.setShelfMode(if (it == 0) "grid" else "spine") },
-                        modifier = Modifier.width(104.dp)
+                        modifier = Modifier.width(110.dp)
                     )
                     AppTab.LIBRARY -> if (state.isCurrentUserAdmin) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.glass)
-                                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(6.dp))
+                                .clip(CircleShape)
+                                .background(colors.glassPill)
+                                .border(0.8.dp, colors.glassBorder, CircleShape)
                                 .tapScale { viewModel.setShowUploadSheet(true) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 14.dp, vertical = 7.5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             PlusIcon(tint = colors.text, size = 14.dp)
@@ -422,10 +474,10 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     AppTab.PROFILE -> Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.glass)
-                                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.glassPill)
+                                .border(0.8.dp, colors.glassBorder, CircleShape)
                                 .tapScale(viewModel::toggleDark),
                             contentAlignment = Alignment.Center
                         ) {
@@ -434,10 +486,10 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.glass)
-                                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.glassPill)
+                                .border(0.8.dp, colors.glassBorder, CircleShape)
                                 .tapScale(viewModel::openSettingsScreen),
                             contentAlignment = Alignment.Center
                         ) {
@@ -450,7 +502,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
         // ===== 悬浮底部水晶胶囊 Tab Bar =====
         AnimatedVisibility(
-            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showAuthScreen,
+            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showProfileEditScreen && !state.showAuthScreen && !state.isManagingShelf,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -469,6 +521,24 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         )
                     }
                 }
+            )
+        }
+
+        // ===== 书架多选管理底部操作栏 =====
+        AnimatedVisibility(
+            visible = state.isManagingShelf && !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showAuthScreen,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            ShelfManageBottomBar(
+                selectedCount = state.selectedShelfBookIds.size,
+                isHiddenView = state.shelfFilter == "hidden",
+                hazeState = rootHazeState,
+                onMoveToGroup = viewModel::openMoveToGroupSheet,
+                onToggleHide = { viewModel.hideSelectedShelfBooks(hide = state.shelfFilter != "hidden") },
+                onRemoveFromShelf = viewModel::removeSelectedFromShelf,
+                onDeleteSelected = viewModel::deleteSelectedShelfBooks
             )
         }
 
@@ -493,6 +563,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     coReadAnnotations = state.activeBookCoReadAnnotations.filter { it.bookId == book.id },
                     personalAnnotations = state.activeBookAnnotations.filter { it.bookId == book.id },
                     coReadRounds = state.allCoReadRounds.filter { it.bookId == book.id },
+                    bookStatSummary = state.activeBookStatSummary,
+                    isAdmin = state.isCurrentUserAdmin,
                     isHiddenFromShelf = book.id in state.hiddenBookIds,
                     onBack = viewModel::closeDetail,
                     onToggleIntro = viewModel::toggleDetailIntro,
@@ -500,11 +572,14 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     onToggleHideBook = { viewModel.toggleHideBook(book.id) },
                     onToggleBookCoRead = { viewModel.toggleBookCoRead(book.id) },
                     onOpenStartCoRead = { viewModel.setShowStartCoReadSheet(true) },
+                    onOpenRoundDetail = { rid -> selectedCoReadRoundId = rid },
                     onJoinCoReadRound = viewModel::joinCoReadRound,
                     onLeaveCoReadRound = viewModel::leaveCoReadRound,
                     onFinishCoReadRound = viewModel::finishCoReadRound,
                     onSyncWeRead = { viewModel.syncWeReadFromDetail(book.id) },
+                    onOpenWeReadImport = { viewModel.openWeReadRecordImport(book.id) },
                     onOpenScraper = { viewModel.openMetadataScraper(book.id, book.title) },
+                    onOpenAdminManage = { viewModel.openAdminBookManage(book.id) },
                     onStartRead = { chapterIdx -> viewModel.openReader(book.id, chapterIdx) },
                     onMore = viewModel::showToast
                 )
@@ -547,9 +622,93 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                 onOpenRoles = { viewModel.setShowRolesSheet(true) },
                 onLoadInviteCode = viewModel::loadAdminInviteCode,
                 onSaveInviteCode = viewModel::saveAdminInviteCode,
-                onClearCache = viewModel::clearLocalMediaCache
+                onClearCache = viewModel::clearLocalMediaCache,
+                onSetShelfViewMode = viewModel::setShelfMode,
+                onSetShelfColumns = { col ->
+                    viewModel.updateShelfCustomization(
+                        columns = col,
+                        visibleRows = state.shelfVisibleRows,
+                        sortBy = state.shelfSortBy,
+                        hideHero = state.shelfHideHero,
+                        hideCoreadBanner = state.shelfHideCoreadBanner,
+                        hideCoverMeta = state.shelfHideCoverMeta
+                    )
+                },
+                onSetShelfVisibleRows = { rows ->
+                    viewModel.updateShelfCustomization(
+                        columns = state.shelfColumns,
+                        visibleRows = rows,
+                        sortBy = state.shelfSortBy,
+                        hideHero = state.shelfHideHero,
+                        hideCoreadBanner = state.shelfHideCoreadBanner,
+                        hideCoverMeta = state.shelfHideCoverMeta
+                    )
+                },
+                onToggleShelfHideFocusCard = {
+                    viewModel.updateShelfCustomization(
+                        columns = state.shelfColumns,
+                        visibleRows = state.shelfVisibleRows,
+                        sortBy = state.shelfSortBy,
+                        hideHero = !state.shelfHideHero,
+                        hideCoreadBanner = state.shelfHideCoreadBanner,
+                        hideCoverMeta = state.shelfHideCoverMeta
+                    )
+                },
+                onToggleShelfHideCoverMeta = {
+                    viewModel.updateShelfCustomization(
+                        columns = state.shelfColumns,
+                        visibleRows = state.shelfVisibleRows,
+                        sortBy = state.shelfSortBy,
+                        hideHero = state.shelfHideHero,
+                        hideCoreadBanner = state.shelfHideCoreadBanner,
+                        hideCoverMeta = !state.shelfHideCoverMeta
+                    )
+                },
+                onToggleShelfHideCoreadBanner = {
+                    viewModel.updateShelfCustomization(
+                        columns = state.shelfColumns,
+                        visibleRows = state.shelfVisibleRows,
+                        sortBy = state.shelfSortBy,
+                        hideHero = state.shelfHideHero,
+                        hideCoreadBanner = !state.shelfHideCoreadBanner,
+                        hideCoverMeta = state.shelfHideCoverMeta
+                    )
+                }
             )
         }
+
+        // ===== 全屏共读轮次详情侧栏（自书籍详情页右侧滑出） =====
+        CoReadRoundDetailDrawer(
+            visible = selectedCoReadRoundId != null && isDetailOpen && !isReaderOpen,
+            book = state.detailBook,
+            allRounds = state.detailBook?.let { b -> state.allCoReadRounds.filter { it.bookId == b.id } }.orEmpty(),
+            selectedRoundId = selectedCoReadRoundId,
+            coReadAnnotations = state.detailBook?.let { b -> state.activeBookCoReadAnnotations.filter { it.bookId == b.id } }.orEmpty(),
+            personalAnnotations = state.detailBook?.let { b -> state.activeBookAnnotations.filter { it.bookId == b.id } }.orEmpty(),
+            onSelectRound = { rid -> selectedCoReadRoundId = rid },
+            onJoinRound = viewModel::joinCoReadRound,
+            onLeaveRound = viewModel::leaveCoReadRound,
+            onFinishRound = viewModel::finishCoReadRound,
+            onStartRead = { chapterIdx ->
+                val book = state.detailBook
+                selectedCoReadRoundId = null
+                if (book != null) viewModel.openReader(book.id, chapterIdx)
+            },
+            onDismiss = { selectedCoReadRoundId = null }
+        )
+
+        // ===== 个人信息与账号设置独立页（点击头像进入） =====
+        ProfileEditScreen(
+            visible = state.showProfileEditScreen && !isReaderOpen && !state.showAuthScreen,
+            state = state,
+            onDismiss = viewModel::closeProfileEditScreen,
+            onPickAvatar = { pickAvatarLauncher.launch(arrayOf("image/*")) },
+            onClearAvatar = viewModel::removeAvatar,
+            onSaveProfile = viewModel::updateUserProfile,
+            onChangePassword = viewModel::changePassword,
+            onOpenAuth = viewModel::openAuthScreen,
+            onSignOut = viewModel::logoutFromServer
+        )
 
         // ===== 登录 / 注册页 =====
         AnimatedVisibility(
@@ -592,10 +751,25 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             onToggleAdmin = viewModel::toggleMemberAdmin
         )
 
+        val scraperHasCover = if (state.scraperTargetBookId == null) {
+            state.stagedUploadMeta?.coverBytes != null
+        } else {
+            state.books.firstOrNull { it.id == state.scraperTargetBookId }?.coverImagePath != null
+        }
+        val scraperHasIntro = if (state.scraperTargetBookId == null) {
+            val raw = state.stagedUploadMeta?.intro.orEmpty()
+            raw.length >= 15 && !raw.startsWith("从本地导入")
+        } else {
+            val raw = state.books.firstOrNull { it.id == state.scraperTargetBookId }?.intro.orEmpty()
+            raw.length >= 15 && !raw.startsWith("从本地导入") && !raw.startsWith("由管理员新近上传")
+        }
+
         BookMetadataScraperSheet(
             visible = state.showScraperSheet && !isReaderOpen,
             initialQuery = state.scraperQuery,
             isWeReadConnected = state.isWeReadConnected,
+            hasExistingCover = scraperHasCover,
+            hasExistingIntro = scraperHasIntro,
             results = state.scraperResults,
             isSearching = state.isScraping,
             applyingBookId = state.applyingScrapeBookId,
@@ -607,6 +781,39 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             onOpenWeReadConfig = {
                 viewModel.openWeReadConfigSheet()
             }
+        )
+
+        AdminBookManageSheet(
+            visible = state.manageTargetBookId != null && !isReaderOpen,
+            book = state.manageTargetBookId?.let { id -> state.books.firstOrNull { it.id == id } },
+            stagedCoverBytes = state.stagedManageCoverBytes,
+            isBusy = state.isManagingBook,
+            hazeState = rootHazeState,
+            onPickCover = { pickManageCoverLauncher.launch(arrayOf("image/*")) },
+            onDismiss = viewModel::closeAdminBookManage,
+            onSave = { title, author, translator, publisher, category, intro, coread ->
+                state.manageTargetBookId?.let { id ->
+                    viewModel.saveAdminBookChanges(id, title, author, translator, publisher, category, intro, coread)
+                }
+            },
+            onDelete = viewModel::deleteBookAsAdmin
+        )
+
+        WeReadRecordImportSheet(
+            visible = state.showWeReadImportSheet && !isReaderOpen,
+            initialQuery = state.wereadImportQuery,
+            isWeReadConnected = state.isWeReadConnected,
+            isLoading = state.isLoadingWeReadImport,
+            importingId = state.importingWeReadId,
+            shelfCandidates = state.wereadShelfCandidates,
+            storeCandidates = state.wereadStoreCandidates,
+            errorMessage = state.wereadImportError,
+            hazeState = rootHazeState,
+            onDismiss = viewModel::closeWeReadRecordImport,
+            onFilterQuery = viewModel::filterWeReadImportCandidates,
+            onSearchStore = viewModel::searchWeReadStoreForImport,
+            onImport = viewModel::importWeReadRecordForBook,
+            onOpenWeReadConfig = viewModel::openWeReadConfigSheet
         )
 
         WeReadConfigSheet(
@@ -635,6 +842,20 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             onDismiss = { viewModel.setShowShelfCustomizeSheet(false) },
             onChangeLayout = viewModel::updateShelfCustomization,
             onRestoreBook = viewModel::toggleHideBook
+        )
+
+        MoveToShelfGroupSheet(
+            visible = state.showMoveToGroupSheet && !isReaderOpen,
+            selectedCount = state.selectedShelfBookIds.size,
+            groups = state.shelfGroups,
+            groupCounts = state.shelfGroups.associateWith { grp ->
+                state.books.count { it.inShelf && it.id !in state.hiddenBookIds && state.bookShelfGroupMap[it.id] == grp }
+            },
+            hazeState = rootHazeState,
+            onDismiss = viewModel::closeMoveToGroupSheet,
+            onCreateAndMove = viewModel::createShelfGroupAndMoveSelected,
+            onMoveToGroup = viewModel::moveSelectedBooksToGroup,
+            onDeleteGroup = viewModel::deleteShelfGroup
         )
 
         state.detailBook?.let { detailBook ->
@@ -698,6 +919,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             onCancel = viewModel::cancelAvatarCrop,
             onConfirm = viewModel::saveCroppedAvatar
         )
+    }
     }
 
     if (showSplash) {

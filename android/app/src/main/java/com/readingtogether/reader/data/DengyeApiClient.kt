@@ -117,7 +117,8 @@ data class ServerCoReadReplyDto(
     val authorAccentLamp: String,
     val isMe: Boolean,
     val content: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val authorAvatarUrl: String? = null
 )
 
 data class ServerCoReadItemDto(
@@ -135,7 +136,8 @@ data class ServerCoReadItemDto(
     val thoughtText: String,
     val isSpoiler: Boolean,
     val createdAt: Long,
-    val replies: List<ServerCoReadReplyDto>
+    val replies: List<ServerCoReadReplyDto>,
+    val authorAvatarUrl: String? = null
 )
 
 data class ServerProfileStatsDto(
@@ -390,6 +392,18 @@ class DengyeApiClient(
         return parseBook(json.getJSONObject("book"))
     }
 
+    suspend fun updateBookMultipart(
+        bookId: String,
+        fields: Map<String, String>,
+        coverBytes: ByteArray? = null
+    ): ServerBookDto {
+        val files = if (coverBytes != null && coverBytes.isNotEmpty()) {
+            listOf(MultipartFile("cover", "cover.jpg", "image/jpeg", coverBytes))
+        } else emptyList()
+        val json = requestMultipart("PATCH", "/api/books/${encodeSegment(bookId)}", fields, files)
+        return parseBook(json.getJSONObject("book"))
+    }
+
     suspend fun deleteBook(bookId: String) {
         requestJson("DELETE", "/api/books/${encodeSegment(bookId)}", null, authRequired = true)
     }
@@ -617,7 +631,8 @@ class DengyeApiClient(
                                 authorAccentLamp = r.optString("authorAccentLamp", "maple"),
                                 isMe = r.optBoolean("isMe", false),
                                 content = r.optString("content", ""),
-                                createdAt = r.optLong("createdAt", 0L)
+                                createdAt = r.optLong("createdAt", 0L),
+                                authorAvatarUrl = r.optNullableString("authorAvatarUrl")
                             )
                         )
                     }
@@ -638,7 +653,8 @@ class DengyeApiClient(
                         thoughtText = o.optString("thoughtText", ""),
                         isSpoiler = o.optBoolean("isSpoiler", false),
                         createdAt = o.optLong("createdAt", 0L),
-                        replies = replies
+                        replies = replies,
+                        authorAvatarUrl = o.optNullableString("authorAvatarUrl")
                     )
                 )
             }
@@ -683,7 +699,8 @@ class DengyeApiClient(
             authorAccentLamp = r.optString("authorAccentLamp", "maple"),
             isMe = r.optBoolean("isMe", true),
             content = r.optString("content", content),
-            createdAt = r.optLong("createdAt", System.currentTimeMillis())
+            createdAt = r.optLong("createdAt", System.currentTimeMillis()),
+            authorAvatarUrl = r.optNullableString("authorAvatarUrl")
         )
     }
 

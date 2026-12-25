@@ -96,7 +96,9 @@ data class CoReadReply(
     val authorColorArgb: Long,
     val isMe: Boolean,
     val content: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val authorAvatarUrl: String? = null,
+    val authorLocalAvatarPath: String? = null
 )
 
 @Immutable
@@ -116,7 +118,9 @@ data class CoReadAnnotation(
     val isSpoiler: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val replies: List<CoReadReply> = emptyList(),
-    val roundId: String? = null
+    val roundId: String? = null,
+    val authorAvatarUrl: String? = null,
+    val authorLocalAvatarPath: String? = null
 ) {
     val isAnchored: Boolean
         get() = chapterIndex >= 0 && startOffset >= 0 && endOffset > startOffset
@@ -129,7 +133,9 @@ data class CoReadRoundParticipant(
     val initial: String,
     val colorArgb: Long,
     val progress: Float,
-    val isMe: Boolean
+    val isMe: Boolean,
+    val avatarUrl: String? = null,
+    val localAvatarPath: String? = null
 )
 
 @Immutable
@@ -144,7 +150,9 @@ data class CoReadRound(
     val startedAt: Long,
     val finishedAt: Long? = null,
     val noteCount: Int = 0,
-    val participants: List<CoReadRoundParticipant> = emptyList()
+    val participants: List<CoReadRoundParticipant> = emptyList(),
+    val initiatorAvatarUrl: String? = null,
+    val initiatorLocalAvatarPath: String? = null
 ) {
     val isActive: Boolean get() = status.equals("ACTIVE", ignoreCase = true)
     val hasMeJoined: Boolean get() = participants.any { it.isMe }

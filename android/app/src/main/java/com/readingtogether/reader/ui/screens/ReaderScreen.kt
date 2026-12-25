@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -363,7 +365,7 @@ fun ReaderScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                Text("正在排版《${book.title}》…", color = paper.mutedColor, fontSize = 13.5.sp, fontFamily = FontFamily.Serif)
+                Text("正在排版《${book.title}》…", color = paper.mutedColor, fontSize = 14.sp, fontFamily = VresoSans)
             }
             return@Box
         }
@@ -1202,7 +1204,7 @@ fun ReaderScreen(
                                                 .tapScale { chapterIndex = safeChapterIdx - 1; pageIndexInChapter = 0; anchorCharOffset = 0 }
                                                 .padding(vertical = 12.dp),
                                             contentAlignment = Alignment.Center
-                                        ) { Text("上一章", color = paper.textColor, fontSize = 13.sp, fontFamily = FontFamily.Serif) }
+                                        ) { Text("上一章", color = paper.textColor, fontSize = 13.sp, fontFamily = VresoSans) }
                                     }
                                     if (safeChapterIdx < doc.chapters.lastIndex) {
                                         Box(
@@ -1210,7 +1212,7 @@ fun ReaderScreen(
                                                 .tapScale { chapterIndex = safeChapterIdx + 1; pageIndexInChapter = 0; anchorCharOffset = 0 }
                                                 .padding(vertical = 12.dp),
                                             contentAlignment = Alignment.Center
-                                        ) { Text("下一章", color = Color(0xFFFFFBF5), fontSize = 13.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium) }
+                                        ) { Text("下一章", color = Color(0xFFFFFBF5), fontSize = 13.sp, fontFamily = VresoSans, fontWeight = FontWeight.Medium) }
                                     }
                                 }
                             }
@@ -2209,8 +2211,8 @@ private fun ReaderMetaTopRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom
     ) {
-        Text(leftStr, color = muted, fontSize = 11.5.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Text(rightStr, color = muted.copy(alpha = muted.alpha * 0.85f), fontSize = 11.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(leftStr, color = muted, fontSize = 12.sp, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Text(rightStr, color = muted.copy(alpha = muted.alpha * 0.85f), fontSize = 11.sp, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2457,7 +2459,7 @@ private fun FootnoteGlassPopover(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 18.dp, end = 18.dp, top = if (placeBelow) 14.dp + beakHdp else 14.dp, bottom = if (placeBelow) 14.dp else 14.dp + beakHdp)
         ) {
-            Text(badge.content, color = if (paper.isDark) Color(0xFFF2ECE0) else Color(0xFF211C17), fontSize = 14.sp, lineHeight = 22.5.sp, fontFamily = FontFamily.Serif)
+            Text(badge.content, color = if (paper.isDark) Color(0xFFF2ECE0) else Color(0xFF211C17), fontSize = 14.sp, lineHeight = 22.5.sp, fontFamily = VresoSans)
         }
     }
 }
@@ -2497,7 +2499,7 @@ private fun ReaderGlassTopBar(
             Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onBack), contentAlignment = Alignment.Center) {
                 BackIcon(tint = paper.textColor, size = 19.dp)
             }
-            Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+            Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
             Box(
                 Modifier
                     .size(34.dp)

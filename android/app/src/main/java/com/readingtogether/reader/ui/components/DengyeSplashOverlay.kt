@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.components
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -22,12 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,13 +39,17 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
 
 /**
- * 现代主义「断层折页 / Deconstructed Folio」双模式开屏动画（与 App 图标 1:1 同源）：
- * 1. 0–260ms：垂直中轴细线由中心切开，上下角十字对位准星干脆显现
- * 2. 120–620ms：左右分解页块自中轴向外展开并反向错位剪切；国际橙色标落入中缝
- * 3. 420–840ms：遮罩上浮揭示「灯 页」与 Monospace 宽字距副标
- * 4. 1040–1380ms：整幕利落抬升溶散，平滑承接主界面
+ * Vreso「三层等距折光」双模式开屏动画（与新 App 图标 1:1 几何同源）：
+ * 1. 0–340ms：中央透光狭缝自棉纸暗场中点亮，柔和散射光晕浮现
+ * 2. 100–680ms：中间磨砂玻璃立面升起展开，边缘凝出锐利高光切边
+ * 3. 180–820ms：后层哑光墨纸背板向左上退入景深，前层墨纸面板向右下错位滑出并投下斜影
+ * 4. 440–980ms：一道微光沿磨砂玻璃折射缝轻扫；底部遮罩揭示「Vreso」与等宽副标
+ * 5. 1180–1560ms：整幕呼吸抬升溶散，平滑切入主界面
  */
 @Composable
 fun DengyeSplashOverlay(
@@ -50,45 +57,66 @@ fun DengyeSplashOverlay(
     onProgressChanged: (exitProgress: Float) -> Unit,
     onFinished: () -> Unit
 ) {
-    val easeSharp = remember { CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f) }
+    val easeSilk = remember { CubicBezierEasing(0.16f, 1.0f, 0.28f, 1.0f) }
+    val easeExit = remember { CubicBezierEasing(0.42f, 0.0f, 0.2f, 1.0f) }
 
-    val axisCut = remember { Animatable(0f) }
-    val folioSplit = remember { Animatable(0f) }
-    val markDrop = remember { Animatable(0f) }
+    val lightSlit = remember { Animatable(0f) }
+    val glassRise = remember { Animatable(0f) }
+    val platesOpen = remember { Animatable(0f) }
+    val shimmer = remember { Animatable(0f) }
     val wordmark = remember { Animatable(0f) }
     val exitLift = remember { Animatable(0f) }
 
-    // 双套现代主义配色：浅色（美术馆素白）/ 深色（黑曜暗房）
-    val bgColor = if (isDark) Color(0xFF0B0C0E) else Color(0xFFF4F4F1)
-    val gridColor = if (isDark) Color(0x1EFFFFFF) else Color(0x1A111214)
-    val tickColor = if (isDark) Color(0x45FFFFFF) else Color(0x3D111214)
-    val leftPageTop = if (isDark) Color(0xFFF4F3EE) else Color(0xFF1A1C21)
-    val leftPageBot = if (isDark) Color(0xFFE2E0D8) else Color(0xFF0E0F12)
-    val rightPageTop = if (isDark) Color(0xFF9EA3AE) else Color(0xFF8C9099)
-    val rightPageBot = if (isDark) Color(0xFF727782) else Color(0xFF686C75)
-    val foldEdgeColor = if (isDark) Color(0xFF565B66) else Color(0xFF4D5159)
-    val accentBar = if (isDark) Color(0xFFF05A40) else Color(0xFFD63E26)
-    val titleColor = if (isDark) Color(0xFFF2F1EC) else Color(0xFF111214)
-    val subColor = if (isDark) Color(0x88F2F1EC) else Color(0x7A111214)
+    // 轻量确定性纸纤维微粒（一次生成，120Hz 零额外分配）
+    val paperGrains = remember {
+        val rng = Random(20261225)
+        List(220) {
+            Triple(rng.nextFloat(), rng.nextFloat(), rng.nextFloat())
+        }
+    }
+
+    // 双模式画廊配色：浅色精确锚定新图标棉纸底 #F0EFED
+    val bgTop = if (isDark) Color(0xFF141518) else Color(0xFFF3F2F0)
+    val bgMid = if (isDark) Color(0xFF101114) else Color(0xFFF0EFED)
+    val bgBot = if (isDark) Color(0xFF0C0D10) else Color(0xFFE9E7E4)
+    val grainDark = if (isDark) Color(0x10FFFFFF) else Color(0x1222201E)
+    val grainLight = if (isDark) Color(0x06FFFFFF) else Color(0x18FFFFFF)
+
+    val plateDarkA = if (isDark) Color(0xFFEAE8E3) else Color(0xFF28282A)
+    val plateDarkB = if (isDark) Color(0xFFCFCBC2) else Color(0xFF1B1B1D)
+    val frontPlateA = if (isDark) Color(0xFF34363C) else Color(0xFF2B2B2D)
+    val frontPlateB = if (isDark) Color(0xFF202227) else Color(0xFF19191B)
+    val shadowColor = if (isDark) Color(0x55000000) else Color(0x1E1A1815)
+    val glassBase = if (isDark) Color(0x66D5D9E0) else Color(0xB8C6C8CC)
+    val glassDeep = if (isDark) Color(0x387B808A) else Color(0x9E9EA1A6)
+    val glassEdge = if (isDark) Color(0xD9FFFFFF) else Color(0xE6FFFFFF)
+    val slitGlow = if (isDark) Color(0xFFF4F6FA) else Color(0xFFFFFFFF)
+    val titleColor = if (isDark) Color(0xFFF2F1ED) else Color(0xFF1A1A1C)
+    val subColor = if (isDark) Color(0x88F2F1ED) else Color(0x781A1A1C)
+    val ruleColor = if (isDark) Color(0x55F2F1ED) else Color(0x451A1A1C)
 
     LaunchedEffect(Unit) {
         coroutineScope {
-            launch { axisCut.animateTo(1f, tween(260, easing = easeSharp)) }
+            launch { lightSlit.animateTo(1f, tween(340, easing = easeSilk)) }
             launch {
-                delay(120)
-                folioSplit.animateTo(1f, tween(500, easing = easeSharp))
+                delay(90)
+                glassRise.animateTo(1f, tween(580, easing = easeSilk))
             }
             launch {
-                delay(280)
-                markDrop.animateTo(1f, tween(340, easing = easeSharp))
+                delay(170)
+                platesOpen.animateTo(1f, tween(650, easing = easeSilk))
             }
             launch {
                 delay(420)
-                wordmark.animateTo(1f, tween(420, easing = easeSharp))
+                shimmer.animateTo(1f, tween(620, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)))
+            }
+            launch {
+                delay(480)
+                wordmark.animateTo(1f, tween(460, easing = easeSilk))
             }
         }
-        delay(200)
-        exitLift.animateTo(1f, tween(340, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))) {
+        delay(230)
+        exitLift.animateTo(1f, tween(360, easing = easeExit)) {
             onProgressChanged(value)
         }
         onFinished()
@@ -98,10 +126,13 @@ fun DengyeSplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = 1f - exitLift.value
-                translationY = -exitLift.value * 24.dp.toPx()
+                val ex = exitLift.value
+                alpha = 1f - ex
+                translationY = -ex * 20.dp.toPx()
+                scaleX = 1f + ex * 0.025f
+                scaleY = 1f + ex * 0.025f
             }
-            .background(bgColor)
+            .background(Brush.verticalGradient(listOf(bgTop, bgMid, bgBot)))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -111,34 +142,31 @@ fun DengyeSplashOverlay(
             },
         contentAlignment = Alignment.Center
     ) {
-        // 建筑对位中轴细线与四角十字准星
+        // 棉纸肌理 + 柔和中心散射光晕
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cut = axisCut.value
-            if (cut > 0.001f) {
-                val cx = size.width * 0.5f
-                val cy = size.height * 0.5f
-                val halfH = cy * cut
-                drawLine(
-                    color = gridColor,
-                    start = Offset(cx, cy - halfH),
-                    end = Offset(cx, cy + halfH),
-                    strokeWidth = 0.75.dp.toPx()
+            val glow = lightSlit.value
+            if (glow > 0.01f) {
+                val center = Offset(size.width * 0.5f, size.height * 0.44f)
+                val radius = size.minDimension * (0.34f + 0.22f * glow)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            slitGlow.copy(alpha = (if (isDark) 0.10f else 0.46f) * glow),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = center
                 )
-
-                val tickLen = 9.dp.toPx() * cut
-                val padX = 28.dp.toPx()
-                val padTop = 58.dp.toPx()
-                val padBot = size.height - 58.dp.toPx()
-                val tw = 0.8.dp.toPx()
-                listOf(
-                    Offset(padX, padTop),
-                    Offset(size.width - padX, padTop),
-                    Offset(padX, padBot),
-                    Offset(size.width - padX, padBot)
-                ).forEach { pt ->
-                    drawLine(tickColor, Offset(pt.x - tickLen, pt.y), Offset(pt.x + tickLen, pt.y), tw)
-                    drawLine(tickColor, Offset(pt.x, pt.y - tickLen), Offset(pt.x, pt.y + tickLen), tw)
-                }
+            }
+            paperGrains.forEachIndexed { idx, (fx, fy, fs) ->
+                drawCircle(
+                    color = if (idx % 3 == 0) grainLight else grainDark,
+                    radius = (0.55f + fs * 1.1f).dp.toPx(),
+                    center = Offset(fx * size.width, fy * size.height)
+                )
             }
         }
 
@@ -146,94 +174,234 @@ fun DengyeSplashOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // 与图标 1:1 对应的断层折页几何标记
-            Canvas(modifier = Modifier.size(148.dp)) {
-                val u = size.width / 108f
-                val split = folioSplit.value
-                val mark = markDrop.value
+            // 与新图标 1:1 对应的三层等距折光雕塑
+            Canvas(modifier = Modifier.size(216.dp)) {
+                // 基于源图 1024x1024 实测坐标归一化，并居中放大至画布
+                val s = size.width / 820f
+                val ox = (size.width - 1024f * s) * 0.5f - 8f * s
+                val oy = (size.height - 1024f * s) * 0.5f + 16f * s
+                fun pt(x: Float, y: Float) = Offset(ox + x * s, oy + y * s)
 
-                if (split > 0.005f) {
-                    val leftW = 23f * split
-                    val rightW = 23f * split
-                    val shearY = 5f * split
+                val open = platesOpen.value
+                val rise = glassRise.value
+                val slit = lightSlit.value
+                val sweep = shimmer.value
 
-                    // 左块（从 x=51 向左展开并上移）
-                    val leftRight = 51f
-                    val leftLeft = leftRight - leftW
-                    val leftTop = 29f - shearY
-                    val leftBot = leftTop + 50f
-                    drawRoundRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(leftPageTop, leftPageBot),
-                            start = Offset(leftLeft * u, leftTop * u),
-                            end = Offset(leftRight * u, leftBot * u)
-                        ),
-                        topLeft = Offset(leftLeft * u, leftTop * u),
-                        size = Size((leftRight - leftLeft) * u, (leftBot - leftTop) * u),
-                        cornerRadius = CornerRadius(2f * u)
-                    )
-
-                    // 右块（从 x=57 向右展开并下移，带斜切折角）
-                    val rLeft = 57f
-                    val rRight = rLeft + rightW
-                    val rTop = 29f + shearY
-                    val rBot = rTop + 50f
-                    val bevel = 7.5f * split
-                    val rightPath = Path().apply {
-                        moveTo((rLeft + 2f) * u, rTop * u)
-                        lineTo((rRight - bevel) * u, rTop * u)
-                        lineTo(rRight * u, (rTop + bevel) * u)
-                        lineTo(rRight * u, (rBot - 2f) * u)
-                        quadraticTo(rRight * u, rBot * u, (rRight - 2f) * u, rBot * u)
-                        lineTo((rLeft + 2f) * u, rBot * u)
-                        quadraticTo(rLeft * u, rBot * u, rLeft * u, (rBot - 2f) * u)
-                        lineTo(rLeft * u, (rTop + 2f) * u)
-                        quadraticTo(rLeft * u, rTop * u, (rLeft + 2f) * u, rTop * u)
+                // ===== 1. 地面柔和投影（等距斜向左下） =====
+                if (open > 0.02f) {
+                    val backShadow = Path().apply {
+                        moveTo(pt(307f - open * 16f, 728f).x, pt(307f, 728f + 10f).y)
+                        lineTo(pt(500f, 636f + 12f).x, pt(500f, 636f + 12f).y)
+                        lineTo(pt(455f, 765f).x, pt(455f, 765f).y)
+                        lineTo(pt(246f, 812f).x, pt(246f, 812f).y)
                         close()
                     }
                     drawPath(
-                        path = rightPath,
+                        path = backShadow,
                         brush = Brush.linearGradient(
-                            colors = listOf(rightPageTop, rightPageBot),
-                            start = Offset(rLeft * u, rTop * u),
-                            end = Offset(rRight * u, rBot * u)
+                            colors = listOf(shadowColor.copy(alpha = shadowColor.alpha * open), Color.Transparent),
+                            start = pt(410f, 690f),
+                            end = pt(270f, 795f)
                         )
                     )
-
-                    if (bevel > 1.2f) {
-                        val foldTri = Path().apply {
-                            moveTo((rRight - bevel) * u, rTop * u)
-                            lineTo((rRight - bevel) * u, (rTop + bevel) * u)
-                            lineTo(rRight * u, (rTop + bevel) * u)
-                            close()
-                        }
-                        drawPath(foldTri, color = foldEdgeColor, alpha = split)
+                }
+                if (rise > 0.02f) {
+                    val midShadow = Path().apply {
+                        moveTo(pt(412f, 822f + 4f).x, pt(412f, 822f + 4f).y)
+                        lineTo(pt(583f, 744f + 4f).x, pt(583f, 744f + 4f).y)
+                        lineTo(pt(532f, 872f).x, pt(532f, 872f).y)
+                        lineTo(pt(354f, 902f).x, pt(354f, 902f).y)
+                        close()
                     }
+                    drawPath(
+                        path = midShadow,
+                        brush = Brush.linearGradient(
+                            colors = listOf(shadowColor.copy(alpha = shadowColor.alpha * 0.55f * rise), Color.Transparent),
+                            start = pt(485f, 795f),
+                            end = pt(390f, 888f)
+                        )
+                    )
+                }
+                if (open > 0.02f) {
+                    val frontShadow = Path().apply {
+                        moveTo(pt(583f, 853f + 4f).x, pt(583f, 853f + 4f).y)
+                        lineTo(pt(714f, 791f + 4f).x, pt(714f, 791f + 4f).y)
+                        lineTo(pt(654f, 912f).x, pt(654f, 912f).y)
+                        lineTo(pt(520f, 938f).x, pt(520f, 938f).y)
+                        close()
+                    }
+                    drawPath(
+                        path = frontShadow,
+                        brush = Brush.linearGradient(
+                            colors = listOf(shadowColor.copy(alpha = shadowColor.alpha * open), Color.Transparent),
+                            start = pt(625f, 835f),
+                            end = pt(545f, 922f)
+                        )
+                    )
                 }
 
-                // 中缝国际橙矩形色标（干脆落位）
-                if (mark > 0.005f) {
-                    val mTop = 42f - (1f - mark) * 14f
-                    val mH = 14f * (0.4f + 0.6f * mark)
-                    drawRect(
-                        color = accentBar.copy(alpha = mark),
-                        topLeft = Offset(51f * u, mTop * u),
-                        size = Size(6f * u, mH * u)
+                // ===== 2. 后层哑光墨纸背板（向左上退入景深） =====
+                if (open > 0.005f) {
+                    val dx = -74f * (1f - open)
+                    val dy = 38f * (1f - open)
+                    val backPath = Path().apply {
+                        val p1 = pt(307f - dx, 226f + dy)
+                        val p2 = pt(500f - dx, 134f + dy)
+                        val p3 = pt(500f - dx, 636f + dy)
+                        val p4 = pt(307f - dx, 728f + dy)
+                        moveTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        lineTo(p3.x, p3.y)
+                        lineTo(p4.x, p4.y)
+                        close()
+                    }
+                    drawPath(
+                        path = backPath,
+                        brush = Brush.linearGradient(
+                            colors = listOf(plateDarkA.copy(alpha = open), plateDarkB.copy(alpha = open)),
+                            start = pt(320f - dx, 210f + dy),
+                            end = pt(495f - dx, 670f + dy)
+                        )
                     )
+                    drawPlateFiber(backPath, if (isDark) Color(0x14000000) else Color(0x14FFFFFF), pt(307f - dx, 134f + dy), pt(500f - dx, 728f + dy), open)
+                }
+
+                // ===== 3. 中层磨砂玻璃立面（核心折射与竖向光缝） =====
+                if (rise > 0.005f || slit > 0.005f) {
+                    val gAlpha = rise.coerceIn(0f, 1f)
+                    val gyShift = (1f - rise) * 42f
+                    val gLeftX = 412f + (1f - rise) * 76f
+                    val gRightX = 714f - (1f - rise) * 140f
+                    val slope = -0.468f
+                    val gLeftTopY = 340f + (gLeftX - 412f) * slope + gyShift
+                    val gRightTopY = 340f + (gRightX - 412f) * slope + gyShift
+                    val gHeight = 482f * (0.62f + 0.38f * rise)
+
+                    val glassPath = Path().apply {
+                        val p1 = pt(gLeftX, gLeftTopY)
+                        val p2 = pt(gRightX, gRightTopY)
+                        val p3 = pt(gRightX, gRightTopY + gHeight)
+                        val p4 = pt(gLeftX, gLeftTopY + gHeight)
+                        moveTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        lineTo(p3.x, p3.y)
+                        lineTo(p4.x, p4.y)
+                        close()
+                    }
+
+                    if (gAlpha > 0.01f) {
+                        // 半透磨砂底
+                        drawPath(
+                            path = glassPath,
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.00f to glassDeep.copy(alpha = (if (isDark) 0.42f else 0.72f) * gAlpha),
+                                    0.22f to glassBase.copy(alpha = (if (isDark) 0.56f else 0.80f) * gAlpha),
+                                    0.35f to slitGlow.copy(alpha = (if (isDark) 0.92f else 0.96f) * gAlpha),
+                                    0.50f to glassBase.copy(alpha = (if (isDark) 0.48f else 0.76f) * gAlpha),
+                                    1.00f to glassDeep.copy(alpha = (if (isDark) 0.36f else 0.68f) * gAlpha)
+                                ),
+                                startX = pt(gLeftX, 0f).x,
+                                endX = pt(gRightX, 0f).x
+                            )
+                        )
+
+                        // 玻璃内部柔光扫掠
+                        if (sweep in 0.01f..0.99f) {
+                            clipPath(glassPath) {
+                                val sx = gLeftX + (gRightX - gLeftX) * sweep
+                                val bandW = 58f * s
+                                val waveAlpha = sin(sweep * PI).toFloat() * (if (isDark) 0.45f else 0.55f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, Color.White.copy(alpha = waveAlpha), Color.Transparent),
+                                        startX = pt(sx, 0f).x - bandW,
+                                        endX = pt(sx, 0f).x + bandW
+                                    ),
+                                    topLeft = Offset(pt(sx, 0f).x - bandW, pt(0f, 160f).y),
+                                    size = androidx.compose.ui.geometry.Size(bandW * 2f, 700f * s)
+                                )
+                            }
+                        }
+
+                        // 垂直高光切边（标志性玻璃厚度质感）
+                        drawLine(
+                            color = glassEdge.copy(alpha = gAlpha),
+                            start = pt(gLeftX, gLeftTopY),
+                            end = pt(gLeftX, gLeftTopY + gHeight),
+                            strokeWidth = 1.6.dp.toPx()
+                        )
+                        drawPath(
+                            path = glassPath,
+                            color = glassEdge.copy(alpha = 0.55f * gAlpha),
+                            style = Stroke(width = 0.75.dp.toPx())
+                        )
+                    }
+
+                    // 标志性中央竖向光缝（0ms 最先点亮）
+                    val slitTop = pt(514f, 290f + gyShift * 0.5f)
+                    val slitBot = pt(514f, 760f + gyShift * 0.35f)
+                    val beamW = (14f + 16f * slit) * s
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                slitGlow.copy(alpha = 0.88f * slit),
+                                Color.Transparent
+                            ),
+                            startX = slitTop.x - beamW,
+                            endX = slitTop.x + beamW
+                        ),
+                        topLeft = Offset(slitTop.x - beamW, slitTop.y),
+                        size = androidx.compose.ui.geometry.Size(beamW * 2f, slitBot.y - slitTop.y)
+                    )
+                }
+
+                // ===== 4. 前层哑光墨纸面板（向右下推进锁位） =====
+                if (open > 0.005f) {
+                    val dx = 66f * (1f - open)
+                    val dy = -34f * (1f - open)
+                    val frontPath = Path().apply {
+                        val p1 = pt(583f - dx, 401f + dy)
+                        val p2 = pt(714f - dx, 341f + dy)
+                        val p3 = pt(714f - dx, 791f + dy)
+                        val p4 = pt(583f - dx, 853f + dy)
+                        moveTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        lineTo(p3.x, p3.y)
+                        lineTo(p4.x, p4.y)
+                        close()
+                    }
+                    // 面板投影落在玻璃上，增强景深
+                    drawLine(
+                        color = Color(0x38000000).copy(alpha = open * 0.25f),
+                        start = pt(581f - dx, 403f + dy),
+                        end = pt(581f - dx, 853f + dy),
+                        strokeWidth = 3.5.dp.toPx()
+                    )
+                    drawPath(
+                        path = frontPath,
+                        brush = Brush.linearGradient(
+                            colors = listOf(frontPlateA.copy(alpha = open), frontPlateB.copy(alpha = open)),
+                            start = pt(583f - dx, 341f + dy),
+                            end = pt(714f - dx, 853f + dy)
+                        )
+                    )
+                    drawPlateFiber(frontPath, Color(0x12FFFFFF), pt(583f - dx, 341f + dy), pt(714f - dx, 853f + dy), open)
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 遮罩上浮排印揭示
+            // 遮罩上浮揭示：Vreso 衬线字标
             Box(modifier = Modifier.clipToBounds()) {
                 Text(
-                    text = "灯 页",
+                    text = "Vreso",
                     color = titleColor,
-                    fontSize = 26.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Serif,
-                    letterSpacing = 9.sp,
+                    fontFamily = VresoSans,
+                    letterSpacing = 5.5.sp,
                     modifier = Modifier.graphicsLayer {
                         val w = wordmark.value
                         translationY = (1f - w) * 32.dp.toPx()
@@ -246,23 +414,48 @@ fun DengyeSplashOverlay(
 
             Box(
                 modifier = Modifier
-                    .width(28.dp * wordmark.value)
-                    .height(1.2.dp)
-                    .background(accentBar)
+                    .width(34.dp * wordmark.value)
+                    .height(0.85.dp)
+                    .background(ruleColor)
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "DENGYE  /  MODERN READING",
+                text = "READING TOGETHER",
                 color = subColor,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 2.2.sp,
+                fontSize = 11.sp,
+                fontFamily = VresoSans,
+                letterSpacing = 3.2.sp,
                 modifier = Modifier.graphicsLayer {
                     alpha = wordmark.value
                     translationY = (1f - wordmark.value) * 8.dp.toPx()
                 }
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawPlateFiber(
+    clip: Path,
+    color: Color,
+    topLeft: Offset,
+    bottomRight: Offset,
+    alpha: Float
+) {
+    if (alpha <= 0.05f) return
+    clipPath(clip) {
+        val w = bottomRight.x - topLeft.x
+        val h = bottomRight.y - topLeft.y
+        val rng = Random(42)
+        repeat(36) {
+            val px = topLeft.x + rng.nextFloat() * w
+            val py = topLeft.y + rng.nextFloat() * h
+            drawLine(
+                color = color.copy(alpha = color.alpha * alpha * (0.4f + rng.nextFloat() * 0.6f)),
+                start = Offset(px, py),
+                end = Offset(px + rng.nextFloat() * 6.dp.toPx(), py - rng.nextFloat() * 2.dp.toPx()),
+                strokeWidth = 0.6.dp.toPx()
             )
         }
     }

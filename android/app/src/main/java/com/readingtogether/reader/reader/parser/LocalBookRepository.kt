@@ -69,12 +69,12 @@ class LocalBookRepository(private val context: Context) {
     private val indexFile = File(rootDir, "index.json")
 
     private val palettes = listOf(
-        CoverPalette(Color(0xFF2D4540), Color(0xFF1C2E2B), Color(0xFF2B423D), Color(0xFF4B8275), CoverMotif.RIVER),
-        CoverPalette(Color(0xFF6E3B30), Color(0xFF44231C), Color(0xFF67362B), Color(0xFFC06850), CoverMotif.ARCH),
-        CoverPalette(Color(0xFF273348), Color(0xFF151D2B), Color(0xFF273348), Color(0xFF4B6B9B), CoverMotif.ORBIT),
-        CoverPalette(Color(0xFF543B4B), Color(0xFF31202B), Color(0xFF513747), Color(0xFF9C6888), CoverMotif.MOON),
-        CoverPalette(Color(0xFF3D5258), Color(0xFF233237), Color(0xFF3D5258), Color(0xFF648E99), CoverMotif.SUN),
-        CoverPalette(Color(0xFF5C4B3B), Color(0xFF352A21), Color(0xFF554535), Color(0xFF9E8262), CoverMotif.WINDOW)
+        CoverPalette(Color(0xFF1D40A8), Color(0xFF122668), Color(0xFF1A3894), Color(0xFF4C7BFF), CoverMotif.RIVER),
+        CoverPalette(Color(0xFF9C3022), Color(0xFF621B12), Color(0xFF8C2A1E), Color(0xFFE85A3F), CoverMotif.ARCH),
+        CoverPalette(Color(0xFF16181E), Color(0xFF0A0B0E), Color(0xFF181B22), Color(0xFF5B87FF), CoverMotif.ORBIT),
+        CoverPalette(Color(0xFF1F332C), Color(0xFF111C18), Color(0xFF1E3029), Color(0xFF45A17D), CoverMotif.SUN),
+        CoverPalette(Color(0xFF343842), Color(0xFF1E2128), Color(0xFF2D313A), Color(0xFF8C96AA), CoverMotif.MOON),
+        CoverPalette(Color(0xFF48443C), Color(0xFF25231E), Color(0xFF3F3B34), Color(0xFFD99A3B), CoverMotif.WINDOW)
     )
 
     suspend fun loadState(): LoadedRepoState = withContext(Dispatchers.IO) {
@@ -119,7 +119,10 @@ class LocalBookRepository(private val context: Context) {
                         chapterCount = obj.optInt("chapterCount", 1),
                         currentCharOffset = obj.optInt("currentCharOffset", 0),
                         wereadBookId = obj.optString("wereadBookId").takeIf { it.isNotBlank() },
-                        wereadChapterTitle = obj.optString("wereadChapterTitle").takeIf { it.isNotBlank() }
+                        wereadChapterTitle = obj.optString("wereadChapterTitle").takeIf { it.isNotBlank() },
+                        isRemoteBook = obj.optBoolean("isRemoteBook", false),
+                        remoteCoverUrl = obj.optString("remoteCoverUrl").takeIf { it.isNotBlank() },
+                        remoteFileUrl = obj.optString("remoteFileUrl").takeIf { it.isNotBlank() }
                     )
                 )
             }
@@ -127,6 +130,7 @@ class LocalBookRepository(private val context: Context) {
             val progObj = json.optJSONObject("progress") ?: JSONObject()
             val progMap = mutableMapOf<String, SavedBookProgress>()
             progObj.keys().forEach { key ->
+                if (key in com.readingtogether.reader.data.LEGACY_DEMO_BOOK_IDS) return@forEach
                 val p = progObj.optJSONObject(key) ?: return@forEach
                 progMap[key] = SavedBookProgress(
                     chapterIndex = p.optInt("chapterIndex", 0),
@@ -139,6 +143,7 @@ class LocalBookRepository(private val context: Context) {
             val ovObj = json.optJSONObject("metaOverrides") ?: JSONObject()
             val ovMap = mutableMapOf<String, BookMetaOverride>()
             ovObj.keys().forEach { key ->
+                if (key in com.readingtogether.reader.data.LEGACY_DEMO_BOOK_IDS) return@forEach
                 val o = ovObj.optJSONObject(key) ?: return@forEach
                 val cover = o.optString("coverImagePath").takeIf { it.isNotBlank() && File(it).exists() }
                 ovMap[key] = BookMetaOverride(
@@ -199,6 +204,9 @@ class LocalBookRepository(private val context: Context) {
                     put("format", b.format)
                     put("chapterCount", b.chapterCount)
                     put("currentCharOffset", b.currentCharOffset)
+                    put("isRemoteBook", b.isRemoteBook)
+                    put("remoteCoverUrl", b.remoteCoverUrl ?: "")
+                    put("remoteFileUrl", b.remoteFileUrl ?: "")
                 }
             )
         }
@@ -365,7 +373,18 @@ class LocalBookRepository(private val context: Context) {
                 if (res.isSuccess) return@withContext res.getOrThrow()
             }
         }
-        BuiltinDemoBooks.documentFor(book)
+        val missingText = "当前书籍尚未下载到本地，或原文件已被移除。请联网从云端书房重新下载，或通过书架「导入」重新选取 EPUB / TXT 文件。"
+        val blocks = listOf<ReaderBlock>(
+            ReaderBlock.ChapterTitle("暂无本地正文"),
+            ReaderBlock.Paragraph(missingText, emptyList())
+        )
+        ReaderDocument(
+            bookId = book.id,
+            title = book.title,
+            author = book.author,
+            chapters = listOf(ParsedChapter(0, "暂无本地正文", blocks, missingText.length + 6)),
+            epubFilePath = null
+        )
     }
 
     suspend fun loadBitmapFromEpub(epubPath: String, entryPath: String, maxWidthPx: Int): Bitmap? =
@@ -445,6 +464,42 @@ class LocalBookRepository(private val context: Context) {
         val sdf = SimpleDateFormat("今天 HH:mm", Locale.CHINA)
         return sdf.format(Date())
     }
+
+    suspend fun deleteLocalBookFiles(bookId: String) = withContext(Dispatchers.IO) {
+        val dir = File(rootDir, bookId)
+        if (dir.exists()) dir.deleteRecursively()
+        val coverDir = File(context.cacheDir, "dengye_covers")
+        if (coverDir.exists()) {
+            coverDir.listFiles()?.filter { it.name.startsWith(bookId) }?.forEach { it.delete() }
+        }
+    }
+
+    /**
+     * 将刚上传成功的本地书籍目录迁移到服务端正式 ID（彻底避免 local-* 与 bk_* 并存双份）
+     */
+    suspend fun migrateLocalBookId(oldId: String, newId: String): Pair<String?, String?> =
+        withContext(Dispatchers.IO) {
+            if (oldId == newId) return@withContext null to null
+            val safeNew = newId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val oldDir = File(rootDir, oldId)
+            val newDir = File(rootDir, safeNew)
+            if (!oldDir.exists()) return@withContext null to null
+            if (newDir.exists()) {
+                oldDir.listFiles()?.forEach { f ->
+                    val target = File(newDir, f.name)
+                    if (!target.exists()) f.copyTo(target, overwrite = true)
+                }
+                oldDir.deleteRecursively()
+            } else {
+                if (!oldDir.renameTo(newDir)) {
+                    oldDir.copyRecursively(newDir, overwrite = true)
+                    oldDir.deleteRecursively()
+                }
+            }
+            val bookFile = listOf("epub", "txt").map { File(newDir, "book.$it") }.firstOrNull { it.exists() }
+            val coverFile = newDir.listFiles()?.firstOrNull { it.name.startsWith("cover_") && it.isFile }
+            bookFile?.absolutePath to coverFile?.absolutePath
+        }
 
     private fun copyUriToFile(uri: Uri, dest: File) {
         val input = context.contentResolver.openInputStream(uri)

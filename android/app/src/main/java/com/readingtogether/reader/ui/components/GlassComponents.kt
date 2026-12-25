@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.components
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.graphics.BitmapFactory
 import android.graphics.RenderEffect
 import android.graphics.Shader
@@ -51,7 +53,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +93,7 @@ import kotlin.math.sin
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.BookItem
 import com.readingtogether.reader.data.CoverMotif
+import com.readingtogether.reader.ui.theme.LocalDengyeAvatarAuth
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.dengyeGlassHazeStyle
 import dev.chrisbanes.haze.HazeState
@@ -125,12 +136,15 @@ fun AmbientBackdrop(modifier: Modifier = Modifier) {
                 center = Offset(size.width * 0.45f, size.height * 0.90f),
                 radius = size.width * 0.85f
             )
-            // 极淡建筑斜向切线，提供现代主义空间秩序感
-            drawLine(
-                color = if (colors.isDark) Color.White.copy(alpha = 0.035f) else Color.Black.copy(alpha = 0.035f),
-                start = Offset(size.width * 0.78f, 0f),
-                end = Offset(size.width * 0.22f, size.height),
-                strokeWidth = 0.7.dp.toPx()
+            // 柔润液态底光补色，增强毛玻璃透视景深
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.orb1.copy(alpha = colors.orb1.alpha * 0.65f), Color.Transparent),
+                    center = Offset(size.width * 0.82f, size.height * 0.76f),
+                    radius = size.width * 0.78f
+                ),
+                center = Offset(size.width * 0.82f, size.height * 0.76f),
+                radius = size.width * 0.78f
             )
         }
     }
@@ -167,7 +181,7 @@ fun rememberGlassRimBrush(): Brush {
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(18.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     hazeState: HazeState? = null,
     strong: Boolean = false,
     onClick: (() -> Unit)? = null,
@@ -220,12 +234,16 @@ fun GlassCard(
             )
             .clip(shape)
             .then(blurMod)
-            .border(0.75.dp, rimBrush, shape)
+            .border(0.85.dp, rimBrush, shape)
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(colors.glassHighlight.copy(alpha = if (colors.isDark) 0.14f else 0.38f), Color.Transparent),
+                    colors = listOf(
+                        colors.glassHighlight.copy(alpha = if (colors.isDark) 0.16f else 0.46f),
+                        colors.glassHighlight.copy(alpha = if (colors.isDark) 0.03f else 0.08f),
+                        Color.Transparent
+                    ),
                     startY = 0f,
-                    endY = 26f
+                    endY = 48f
                 )
             )
             .then(clickMod),
@@ -326,8 +344,8 @@ fun FloatingGlassTabBar(
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .width(244.dp)
-                .height(58.dp)
+                .width(258.dp)
+                .height(60.dp)
                 .shadow(
                     elevation = if (colors.isDark) 18.dp else 10.dp,
                     shape = CircleShape,
@@ -393,14 +411,14 @@ fun FloatingGlassTabBar(
                         verticalArrangement = Arrangement.Center
                     ) {
                         when (tab) {
-                            AppTab.SHELF -> ShelfIcon(tint = tint, size = 18.dp)
-                            AppTab.LIBRARY -> LibraryIcon(tint = tint, size = 18.dp)
-                            AppTab.PROFILE -> ProfileIcon(tint = tint, size = 18.dp)
+                            AppTab.SHELF -> ShelfIcon(tint = tint, size = 19.dp)
+                            AppTab.LIBRARY -> LibraryIcon(tint = tint, size = 19.dp)
+                            AppTab.PROFILE -> ProfileIcon(tint = tint, size = 19.dp)
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = tab.label,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             lineHeight = 12.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = tint
@@ -427,7 +445,7 @@ fun MacSegmentedControl(
     val density = LocalDensity.current
     BoxWithConstraints(
         modifier = modifier
-            .height(34.dp)
+            .height(36.dp)
             .clip(CircleShape)
             .background(colors.chipBg)
             .border(0.8.dp, colors.glassBorder, CircleShape)
@@ -545,7 +563,7 @@ fun LiteraryBookCover(
 ) {
     val ink = if (book.lightInk) Color(0xFF141518) else Color(0xFFF4F3EE)
     val ruleColor = if (book.lightInk) Color(0x28141518) else Color(0x2EFFFFFF)
-    val coverShape = RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)
+    val coverShape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
 
     val coverBitmap = remember(book.coverImagePath) {
         book.coverImagePath?.let { path ->
@@ -586,22 +604,6 @@ fun LiteraryBookCover(
                         )
                     )
             )
-            if (showCoreadBadge && book.coread) {
-                val colors = LocalDengyeColors.current
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 6.dp, end = 6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xA60B0C0F))
-                        .padding(horizontal = 5.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(Modifier.size(4.5.dp).background(colors.accent))
-                    Box(Modifier.size(4.5.dp).background(colors.friend))
-                }
-            }
             return@Box
         }
 
@@ -693,24 +695,6 @@ fun LiteraryBookCover(
             )
         }
 
-        // 右上角现代主义方块共读标识
-        if (showCoreadBadge && book.coread) {
-            val colors = LocalDengyeColors.current
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xA60B0C0F))
-                    .padding(horizontal = 5.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(4.5.dp).background(colors.accent))
-                Box(Modifier.size(4.5.dp).background(colors.friend))
-            }
-        }
-
         // 排印层：Monospace 副标 / 高对比 Serif 书名 / 细线分隔 Sans 作者
         Column(
             modifier = Modifier
@@ -725,10 +709,10 @@ fun LiteraryBookCover(
                     fontSize = 6.5.sp,
                     lineHeight = 8.5.sp,
                     letterSpacing = 1.1.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = VresoSans,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (showCoreadBadge && book.coread) Modifier.padding(end = 22.dp) else Modifier
+                    modifier = Modifier
                 )
             } else {
                 Spacer(modifier = Modifier.height(2.dp))
@@ -740,7 +724,7 @@ fun LiteraryBookCover(
                 fontSize = titleSize,
                 lineHeight = titleSize * 1.28f,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Serif,
+                fontFamily = VresoSans,
                 letterSpacing = 0.4.sp
             )
 
@@ -750,7 +734,7 @@ fun LiteraryBookCover(
                     Text(
                         text = book.author,
                         color = ink.copy(alpha = 0.80f),
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         lineHeight = 11.5.sp,
                         fontFamily = FontFamily.SansSerif,
                         fontWeight = FontWeight.Medium,
@@ -810,7 +794,7 @@ fun GlassOverlaySheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
-            val shape = RoundedCornerShape(22.dp)
+            val shape = RoundedCornerShape(28.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -851,7 +835,7 @@ fun GlassOverlaySheet(
                         color = colors.text,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Serif
+                        fontFamily = VresoSans
                     )
                     Box(
                         modifier = Modifier
@@ -912,10 +896,118 @@ fun GlassToast(
             Text(
                 text = message.orEmpty(),
                 color = colors.text,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * 统一圆形用户头像（支持本地文件路径、云端 avatarUrl 自动磁盘缓存拉取、以及首字母柔和徽章兜底）
+ */
+@Composable
+fun DengyeUserAvatar(
+    initial: String,
+    fallbackColor: Color,
+    localPath: String? = null,
+    avatarUrl: String? = null,
+    size: Dp = 32.dp,
+    borderColor: Color? = null,
+    borderWidth: Dp = 1.dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val auth = LocalDengyeAvatarAuth.current
+    val colors = LocalDengyeColors.current
+    val effectiveBorder = borderColor ?: Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.72f)
+
+    var resolvedFilePath by remember(localPath, avatarUrl) {
+        mutableStateOf(localPath?.takeIf { it.isNotBlank() && File(it).exists() })
+    }
+
+    LaunchedEffect(localPath, avatarUrl, auth.serverBaseUrl, auth.authToken) {
+        if (!localPath.isNullOrBlank() && File(localPath).exists()) {
+            resolvedFilePath = localPath
+            return@LaunchedEffect
+        }
+        if (avatarUrl.isNullOrBlank() || auth.serverBaseUrl.isBlank()) {
+            resolvedFilePath = null
+            return@LaunchedEffect
+        }
+        val path = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(context.filesDir, "dengye_avatar").apply { mkdirs() }
+                val safeName = "cloud_" + avatarUrl.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val cached = File(dir, safeName)
+                if (cached.exists() && cached.length() > 0L) return@runCatching cached.absolutePath
+
+                val fullUrl = if (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) {
+                    avatarUrl
+                } else {
+                    auth.serverBaseUrl.trimEnd('/') + if (avatarUrl.startsWith("/")) avatarUrl else "/$avatarUrl"
+                }
+                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    if (auth.authToken.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer ${auth.authToken}")
+                    }
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        if (bytes.isNotEmpty()) {
+                            cached.writeBytes(bytes)
+                            cached.absolutePath
+                        } else null
+                    } else null
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+        if (path != null) resolvedFilePath = path
+    }
+
+    val bitmap = remember(resolvedFilePath) {
+        resolvedFilePath?.let { p ->
+            runCatching {
+                val f = File(p)
+                if (f.exists() && f.length() > 0L) BitmapFactory.decodeFile(p)?.asImageBitmap() else null
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(fallbackColor, fallbackColor.copy(alpha = 0.80f))
+                )
+            )
+            .border(borderWidth, effectiveBorder, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = initial,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = initial.ifBlank { "灯" }.take(1),
+                color = Color(0xFFFFFDF9),
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = VresoSans
             )
         }
     }

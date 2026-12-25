@@ -14,7 +14,7 @@ import java.nio.charset.CodingErrorAction
 object TxtParser {
 
     private val CHAPTER_HEADING_REGEX = Regex(
-        "^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}[章节回卷部篇集](?:\\s+.*|[:：·、].*|$)|Chapter\\s+\\d+(?:[\\s.:：-].*|$)|序[言章幕]?|楔子|引子|尾声|后记|番外.*)\\s*$",
+        "^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}[章节回卷部篇集幕](?:\\s+.*|[:：·、].*|$)|(?:Chapter|Part|Section|Book)\\s+[0-9IVXLCDM]+(?:[\\s.:：-].*|$)|(?:Prologue|Epilogue|Preface|Introduction)(?:\\s.*|$)|[一二三四五六七八九十百]{1,4}[、.．\\s]\\s*\\S{1,24}|\\d{1,3}[、.．]\\s*\\S{1,24}|(?:序[言章幕]?|前言|引子|楔子|尾声|后记|译后记|附录|番外).*)$",
         RegexOption.IGNORE_CASE
     )
     private val INLINE_NOTE_REGEX = Regex("[【\\[]\\s*注\\s*[:：]\\s*([^】\\]]{1,400})[】\\]]|〔\\s*注\\s*[:：]\\s*([^〕]{1,400})〕")
@@ -49,7 +49,8 @@ object TxtParser {
             title = title.ifBlank { file.nameWithoutExtension },
             author = "本地文档",
             chapters = chapters,
-            epubFilePath = null
+            epubFilePath = null,
+            tocNodes = chapters.map { TocNode(title = it.title, chapterIndex = it.index, depth = it.depth) }
         )
     }
 
@@ -127,7 +128,7 @@ object TxtParser {
             rawChapters
         }
 
-        return finalRaw.mapIndexed { idx, (title, bodyLines) ->
+        val built = finalRaw.map { (title, bodyLines) ->
             val blocks = buildBlocks(title, bodyLines)
             val totalChars = blocks.sumOf { b ->
                 when (b) {
@@ -138,9 +139,21 @@ object TxtParser {
                     else -> 0
                 }
             }
-            ParsedChapter(index = idx, title = title, blocks = blocks, totalChars = totalChars)
-        }.filter { it.totalChars > 0 || it.blocks.size > 1 }
-            .ifEmpty {
+            Triple(title, blocks, totalChars)
+        }.filter { (_, blocks, totalChars) -> totalChars > 0 || blocks.size > 1 }
+
+        val inferredDepths = EpubParser.normalizeTocDepths(
+            EpubParser.inferSemanticHeadingDepths(built.map { it.first })
+        )
+        return built.mapIndexed { idx, (title, blocks, totalChars) ->
+            ParsedChapter(
+                index = idx,
+                title = title,
+                blocks = blocks,
+                totalChars = totalChars,
+                depth = inferredDepths.getOrElse(idx) { 0 }
+            )
+        }.ifEmpty {
                 listOf(
                     ParsedChapter(
                         index = 0,

@@ -48,6 +48,11 @@
   - `ANDROID_USER_HOME` = `E:\AndroidDev\.android`
   - `GRADLE_USER_HOME` = `E:\AndroidDev\gradle-home`
   - 全部编译与装机统一调用 `android/run-android.ps1`（默认直连 `settings.gradle.kts` 中的阿里云/腾讯云国内镜像；如需本地代理加 `-UseProxy`；安装并启动真机加 `-Install`）。
+- **版本交付与真机测试铁律（必做）**：
+  - 用户每次测试版本时，习惯直接双击 [`android/双击安装到手机.bat`](./android/双击安装到手机.bat)（调用 [`android/install-only.ps1`](./android/install-only.ps1)）推送 APK 到真机。
+  - **每次完成 Android 代码改动后，交付前必须执行 `android/run-android.ps1 -Task assemblePreview` 刷新 `app-preview.apk`**，确保用户双击推送脚本即可直接测试最新版本（勿只编 `assembleDebug` 而把 `app-preview.apk` 留在旧版本）。
+  - 若用户需要直接一键重编并推送，对应脚本为 [`android/双击编译并安装.bat`](./android/双击编译并安装.bat)（`run-android.ps1 -Task assemblePreview -Install`）。
+  - `install-only.ps1` 应自动比较 `app-preview.apk` 与 `app-debug.apk` 的修改时间并推送**最新**构建产物，防止误推旧包。
 - 优先使用**实体安卓手机 USB 调试**，不安装重型 Android 模拟器（既省 15–20 GB 空间，也能验证真实 120Hz 手感）。
   - **基准测试真机（已跑通阶段 0 直装启动）**：vivo S15 Pro（`vivo V2207A` / `PD2207`）· Android 14（API 34）· OriginOS 4 · `1080×2376` / `480 dpi`（**逻辑视口 `360 × 792 dp`**，120Hz E5 3D 曲面 AMOLED）——阶段 1/2 排版与 3 列封面需按 **`360 dp` 宽度**精细适配，阅读正文左右留白默认 ≥ `22 dp` 以避开曲边反光。
 

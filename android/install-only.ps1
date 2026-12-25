@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 # 强制读取 E 盘 adb 授权密钥与工具路径
 $env:ANDROID_USER_HOME = "E:\AndroidDev\.android"
@@ -11,7 +11,9 @@ if (-not (Test-Path -LiteralPath $adb)) {
 $scriptDir = $PSScriptRoot
 $previewApk = Join-Path $scriptDir "app\build\outputs\apk\preview\app-preview.apk"
 $debugApk = Join-Path $scriptDir "app\build\outputs\apk\debug\app-debug.apk"
-$apk = if (Test-Path -LiteralPath $previewApk) { $previewApk } elseif (Test-Path -LiteralPath $debugApk) { $debugApk } else { $null }
+$candidates = @($previewApk, $debugApk) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTime -Descending
+$apkItem = $candidates | Select-Object -First 1
+$apk = if ($apkItem) { $apkItem.FullName } else { $null }
 
 if (-not $apk) {
     Write-Host "[错误] 未找到已编译的 APK，请先双击「双击编译并安装.bat」。" -ForegroundColor Red
@@ -33,10 +35,10 @@ if (-not $serial) {
 }
 
 Write-Host "[灯页] 已识别真机：$serial" -ForegroundColor Green
-Write-Host "[灯页] 正在推送安装：$apk" -ForegroundColor Cyan
+Write-Host "[灯页] 正在推送最新 APK：$apk（编译于 $($apkItem.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))）" -ForegroundColor Cyan
 Write-Host "       （如手机屏幕弹出确认框，请保持亮屏并点击「继续安装」）" -ForegroundColor Yellow
 
-& $adb -s $serial install -r -t $apk
+& $adb -s $serial install -r -t -d $apk
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[失败] 安装未完成（若提示 User rejected permissions，请亮屏后重新双击）。" -ForegroundColor Red
     exit $LASTEXITCODE

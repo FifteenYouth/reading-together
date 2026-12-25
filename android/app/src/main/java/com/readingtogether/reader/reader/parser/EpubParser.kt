@@ -64,8 +64,9 @@ object EpubParser {
     fun inspectMeta(file: File): Result<ImportedBookMeta> = runCatching {
         ZipFile(file).use { zip ->
             val pkg = parsePackage(zip)
+            val parsed = parseChaptersFromPackage(zip, pkg)
+            val chapters = parsed.chapters
             val coverBytes = pkg.coverPath?.let { readEntryBytes(zip, it) }
-            val chapters = parseChaptersFromPackage(zip, pkg)
             val totalChars = chapters.sumOf { it.totalChars }
             val wordText = formatWordCount(totalChars)
             ImportedBookMeta(
@@ -84,8 +85,8 @@ object EpubParser {
     fun parseDocument(bookId: String, file: File): Result<ReaderDocument> = runCatching {
         ZipFile(file).use { zip ->
             val pkg = parsePackage(zip)
-            val chapters = parseChaptersFromPackage(zip, pkg)
-            val safeChapters = if (chapters.isEmpty()) {
+            val parsed = parseChaptersFromPackage(zip, pkg)
+            val safeChapters = if (parsed.chapters.isEmpty()) {
                 listOf(
                     ParsedChapter(
                         index = 0,
@@ -95,17 +96,36 @@ object EpubParser {
                     )
                 )
             } else {
-                chapters
+                parsed.chapters
+            }
+            val safeToc = if (parsed.tocNodes.isNotEmpty() && parsed.chapters.isNotEmpty()) {
+                parsed.tocNodes
+            } else {
+                safeChapters.map { TocNode(title = it.title, chapterIndex = it.index, depth = it.depth) }
             }
             ReaderDocument(
                 bookId = bookId,
                 title = pkg.title.ifBlank { file.nameWithoutExtension },
                 author = pkg.author.ifBlank { "佚名" },
                 chapters = safeChapters,
-                epubFilePath = file.absolutePath
+                epubFilePath = file.absolutePath,
+                tocNodes = safeToc
             )
         }
     }
+
+    private data class ParsedEpubBody(
+        val chapters: List<ParsedChapter>,
+        val tocNodes: List<TocNode>
+    )
+
+    private data class TocEntry(
+        val title: String,
+        val pathKey: String,
+        val fragment: String?,
+        val depth: Int,
+        val isSectionOnly: Boolean = false
+    )
 
     private data class EpubPackage(
         val title: String,
@@ -115,7 +135,8 @@ object EpubParser {
         val opfDir: String,
         val manifest: Map<String, ManifestItem>,
         val spine: List<ManifestItem>,
-        val tocTitlesByPath: Map<String, String>,
+        val tocEntries: List<TocEntry>,
+        val navPathKey: String?,
         val coverPath: String?,
         val cssSignals: CssSignals
     )
@@ -175,17 +196,26 @@ object EpubParser {
                     (it.id.contains("cover", true) || it.resolvedPath.contains("cover", true))
             }
 
-        // TOC (EPUB3 nav > EPUB2 NCX)
-        val tocMap = linkedMapOf<String, String>()
+        // TOC：优先选取层级更完整（maxDepth > 0）或条目更丰富的目录来源（nav.xhtml / toc.ncx）
         val navItem = manifest.values.firstOrNull { it.properties.contains("nav", true) }
-        if (navItem != null) {
-            parseNavToc(zip, navItem.resolvedPath, tocMap)
-        }
+        val navEntries = if (navItem != null) parseNavToc(zip, navItem.resolvedPath) else emptyList()
         val ncxId = opfDoc.selectFirst("spine")?.attr("toc")?.trim()
         val ncxItem = ncxId?.let { manifest[it] }
             ?: manifest.values.firstOrNull { it.mediaType.contains("dtbncx", true) || it.resolvedPath.endsWith(".ncx", true) }
-        if (tocMap.isEmpty() && ncxItem != null) {
-            parseNcxToc(zip, ncxItem.resolvedPath, tocMap)
+        val navMaxDepth = navEntries.maxOfOrNull { it.depth } ?: 0
+        val ncxEntries = if (ncxItem != null && (navEntries.size < 2 || navMaxDepth == 0)) {
+            parseNcxToc(zip, ncxItem.resolvedPath)
+        } else {
+            emptyList()
+        }
+        val ncxMaxDepth = ncxEntries.maxOfOrNull { it.depth } ?: 0
+        val tocEntries = when {
+            navEntries.isEmpty() -> ncxEntries
+            ncxEntries.isEmpty() -> navEntries
+            ncxMaxDepth > navMaxDepth && ncxEntries.size >= (navEntries.size * 0.7f).toInt() -> ncxEntries
+            navMaxDepth > ncxMaxDepth -> navEntries
+            navEntries.size >= ncxEntries.size -> navEntries
+            else -> ncxEntries
         }
 
         // Parse CSS files for KaiTi / italic / right-align class signals
@@ -201,39 +231,154 @@ object EpubParser {
             opfDir = opfDir,
             manifest = manifest,
             spine = spine,
-            tocTitlesByPath = tocMap,
+            tocEntries = tocEntries,
+            navPathKey = navItem?.resolvedPath?.let { normalizeKey(it) },
             coverPath = coverItem?.resolvedPath,
             cssSignals = cssSignals
         )
     }
 
-    private fun parseNavToc(zip: ZipFile, navPath: String, out: MutableMap<String, String>) {
-        val html = readEntryText(zip, navPath) ?: return
+    private fun parseNavToc(zip: ZipFile, navPath: String): List<TocEntry> {
+        val html = readEntryText(zip, navPath) ?: return emptyList()
         val baseDir = navPath.substringBeforeLast('/', "")
         val doc = Jsoup.parse(html, "", Parser.htmlParser())
-        val navEl = doc.select("nav[epub|type=toc], nav[role=doc-toc], nav").firstOrNull() ?: return
-        navEl.select("a[href]").forEach { a ->
-            val label = a.text().trim()
-            val href = a.attr("href").substringBefore('#').trim()
-            if (label.isNotEmpty() && href.isNotEmpty()) {
-                val resolved = normalizeKey(resolveZipPath(baseDir, href))
-                out.putIfAbsent(resolved, label)
+        val navs = doc.select("nav")
+        val navEl = navs.firstOrNull { el ->
+            el.attr("epub:type").contains("toc", true) ||
+                el.attr("role").equals("doc-toc", true) ||
+                el.id().contains("toc", true) ||
+                el.className().contains("toc", true)
+        } ?: navs.firstOrNull() ?: return emptyList()
+
+        val out = mutableListOf<TocEntry>()
+        val seen = mutableSetOf<String>()
+
+        fun walkList(container: Element, depth: Int) {
+            for (child in container.children()) {
+                val tag = child.tagName().lowercase(Locale.ROOT)
+                if (tag == "ol" || tag == "ul") {
+                    walkList(child, depth)
+                } else if (tag == "li") {
+                    val nestedLists = child.children().filter {
+                        it.tagName().equals("ol", true) || it.tagName().equals("ul", true)
+                    }
+                    // 只查找直接挂在当前 li 下（且不在子 ol/ul 内）的 <a>，防止误抓子项链接覆盖父级
+                    val directAnchor = child.children().firstOrNull { it.tagName().equals("a", true) }
+                        ?: child.children()
+                            .filterNot { it.tagName().equals("ol", true) || it.tagName().equals("ul", true) }
+                            .firstNotNullOfOrNull { it.selectFirst("a[href]") }
+
+                    var emitted = false
+                    if (directAnchor != null) {
+                        val label = directAnchor.text().replace(Regex("\\s+"), " ").trim()
+                        val rawHref = directAnchor.attr("href").trim()
+                        val pathPart = rawHref.substringBefore('#').substringBefore('?').trim()
+                        val fragPart = rawHref.substringAfter('#', "").trim()
+                            .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                            .takeIf { it.isNotEmpty() }
+                        if (label.isNotEmpty() && pathPart.isNotEmpty()) {
+                            val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
+                            val dedupKey = "$pathKey#${fragPart.orEmpty()}"
+                            if (seen.add(dedupKey)) {
+                                out.add(TocEntry(label, pathKey, fragPart, depth, isSectionOnly = false))
+                                emitted = true
+                            }
+                        }
+                    }
+
+                    // 兼容 EPUB3 <span>/<div> 分卷父节点（自身无链接，仅包着子 ol/ul）
+                    if (!emitted && nestedLists.isNotEmpty()) {
+                        val headerText = child.children()
+                            .filterNot { it.tagName().equals("ol", true) || it.tagName().equals("ul", true) }
+                            .joinToString(" ") { it.text() }
+                            .ifBlank { child.ownText() }
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                        if (headerText.isNotEmpty()) {
+                            out.add(TocEntry(headerText, pathKey = "", fragment = null, depth = depth, isSectionOnly = true))
+                            emitted = true
+                        }
+                    }
+
+                    val nextDepth = if (emitted || directAnchor != null) depth + 1 else depth
+                    nestedLists.forEach { walkList(it, nextDepth) }
+                }
             }
         }
+
+        val topList = navEl.children().firstOrNull { it.tagName().equals("ol", true) || it.tagName().equals("ul", true) }
+        if (topList != null) {
+            walkList(topList, 0)
+        } else {
+            navEl.select("a[href]").forEach { a ->
+                val label = a.text().replace(Regex("\\s+"), " ").trim()
+                val rawHref = a.attr("href").trim()
+                val pathPart = rawHref.substringBefore('#').substringBefore('?').trim()
+                val fragPart = rawHref.substringAfter('#', "").trim()
+                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .takeIf { it.isNotEmpty() }
+                if (label.isNotEmpty() && pathPart.isNotEmpty()) {
+                    val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
+                    val dedupKey = "$pathKey#${fragPart.orEmpty()}"
+                    if (seen.add(dedupKey)) {
+                        out.add(TocEntry(label, pathKey, fragPart, 0))
+                    }
+                }
+            }
+        }
+        return out
     }
 
-    private fun parseNcxToc(zip: ZipFile, ncxPath: String, out: MutableMap<String, String>) {
-        val xml = readEntryText(zip, ncxPath) ?: return
+    private fun parseNcxToc(zip: ZipFile, ncxPath: String): List<TocEntry> {
+        val xml = readEntryText(zip, ncxPath) ?: return emptyList()
         val baseDir = ncxPath.substringBeforeLast('/', "")
         val doc = Jsoup.parse(xml, "", Parser.xmlParser())
-        doc.select("navPoint").forEach { np ->
-            val label = np.selectFirst("navLabel > text")?.text()?.trim().orEmpty()
-            val src = np.selectFirst("content")?.attr("src")?.substringBefore('#')?.trim().orEmpty()
-            if (label.isNotEmpty() && src.isNotEmpty()) {
-                val resolved = normalizeKey(resolveZipPath(baseDir, src))
-                out.putIfAbsent(resolved, label)
+        val out = mutableListOf<TocEntry>()
+        val seen = mutableSetOf<String>()
+
+        fun walkNavPoints(container: Element, depth: Int) {
+            for (child in container.children()) {
+                if (!child.tagName().equals("navPoint", true)) continue
+                val label = child.children().firstOrNull { it.tagName().equals("navLabel", true) }
+                    ?.selectFirst("text")?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                val rawSrc = child.children().firstOrNull { it.tagName().equals("content", true) }
+                    ?.attr("src")?.trim().orEmpty()
+                val pathPart = rawSrc.substringBefore('#').substringBefore('?').trim()
+                val fragPart = rawSrc.substringAfter('#', "").trim()
+                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .takeIf { it.isNotEmpty() }
+                if (label.isNotEmpty() && pathPart.isNotEmpty()) {
+                    val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
+                    val dedupKey = "$pathKey#${fragPart.orEmpty()}"
+                    if (seen.add(dedupKey)) {
+                        out.add(TocEntry(label, pathKey, fragPart, depth))
+                    }
+                }
+                walkNavPoints(child, depth + 1)
             }
         }
+
+        val navMap = doc.selectFirst("navMap")
+        if (navMap != null) {
+            walkNavPoints(navMap, 0)
+        } else {
+            doc.select("navPoint").forEach { np ->
+                val label = np.selectFirst("navLabel > text")?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                val rawSrc = np.selectFirst("content")?.attr("src")?.trim().orEmpty()
+                val pathPart = rawSrc.substringBefore('#').substringBefore('?').trim()
+                val fragPart = rawSrc.substringAfter('#', "").trim()
+                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .takeIf { it.isNotEmpty() }
+                if (label.isNotEmpty() && pathPart.isNotEmpty()) {
+                    val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
+                    val dedupKey = "$pathKey#${fragPart.orEmpty()}"
+                    if (seen.add(dedupKey)) {
+                        out.add(TocEntry(label, pathKey, fragPart, 0))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun collectCssSignals(zip: ZipFile, cssItems: List<ManifestItem>): CssSignals {
@@ -268,7 +413,7 @@ object EpubParser {
         }
     }
 
-    private fun parseChaptersFromPackage(zip: ZipFile, pkg: EpubPackage): List<ParsedChapter> {
+    private fun parseChaptersFromPackage(zip: ZipFile, pkg: EpubPackage): ParsedEpubBody {
         // 先收集跨文件注释定义（如独立的 notes.xhtml / footnotes.xhtml），键为 `normalizedPath#id`
         val crossFileFootnotes = linkedMapOf<String, String>()
         val spineDocs = pkg.spine.mapNotNull { item ->
@@ -278,11 +423,28 @@ object EpubParser {
             item to doc
         }
 
+        val tocByPath = pkg.tocEntries.filter { !it.isSectionOnly && it.pathKey.isNotEmpty() }.groupBy { it.pathKey }
+        val entryToChapterIndex = mutableMapOf<String, Int>()
         val chapters = mutableListOf<ParsedChapter>()
         for ((item, doc) in spineDocs) {
             val chapterPath = item.resolvedPath
             val chapterKey = normalizeKey(chapterPath)
             val baseDir = chapterPath.substringBeforeLast('/', "")
+
+            // 跳过 EPUB3 nav 目录页或高链接占比的纯 HTML 目录页
+            if (item.properties.contains("nav", true) || (pkg.navPathKey != null && chapterKey == pkg.navPathKey)) {
+                continue
+            }
+            val bodyEl = doc.body()
+            val allLinks = bodyEl.select("a[href]")
+            val linkTextLen = allLinks.sumOf { it.text().trim().length }
+            val bodyTextLen = bodyEl.text().trim().length
+            if (allLinks.size >= 5 && bodyTextLen > 0 && linkTextLen.toFloat() / bodyTextLen > 0.72f &&
+                (chapterPath.contains("toc", true) || chapterPath.contains("nav", true) || chapterPath.contains("content", true) ||
+                    bodyEl.select("h1, h2").any { it.text().contains("目录") || it.text().equals("contents", true) })
+            ) {
+                continue
+            }
 
             // 合并章节内 <style> 中的楷体 / 右对齐类
             val localKai = pkg.cssSignals.kaiClasses.toMutableSet()
@@ -318,62 +480,270 @@ object EpubParser {
                 }
             }
 
-            // 如果是纯注释页（大部分内容已提取且剩余极少），跳过避免成为空章节
-            val bodyEl = doc.body()
             val rawBlocks = mutableListOf<ReaderBlock>()
+            val anchorBlockIndex = linkedMapOf<String, Int>()
             val ctx = ParseContext(
                 baseDir = baseDir,
                 chapterKey = chapterKey,
                 localFootnotes = localFootnotes,
                 crossFileFootnotes = crossFileFootnotes,
                 css = signals,
-                inQuote = false
+                inQuote = false,
+                anchorBlockIndex = anchorBlockIndex
             )
             walkContainer(bodyEl, ctx, rawBlocks)
 
-            val tocTitle = pkg.tocTitlesByPath[chapterKey]
-            val headingTitle = rawBlocks.filterIsInstance<ReaderBlock.ChapterTitle>().firstOrNull()?.title
-            val resolvedTitle = tocTitle?.takeIf { it.isNotBlank() }
-                ?: headingTitle?.takeIf { it.isNotBlank() }
-                ?: doc.title().trim().takeIf { it.isNotBlank() }
-                ?: "第 ${chapters.size + 1} 节"
+            val fileTocEntries = tocByPath[chapterKey].orEmpty()
+            val fragMatches = fileTocEntries.mapNotNull { entry ->
+                val frag = entry.fragment ?: return@mapNotNull null
+                val blockIdx = anchorBlockIndex[frag] ?: anchorBlockIndex[frag.lowercase(Locale.ROOT)] ?: return@mapNotNull null
+                entry to blockIdx
+            }.distinctBy { it.second }.sortedBy { it.second }
 
-            // 若 TOC 有标题且正文首个块不是标题，则自动补一个优雅的 ChapterTitle
-            val finalBlocks = applyEpigraphHeuristics(rawBlocks, resolvedTitle)
-
-            val totalChars = finalBlocks.sumOf { block ->
-                when (block) {
-                    is ReaderBlock.ChapterTitle -> block.title.length
-                    is ReaderBlock.Paragraph -> block.text.length
-                    is ReaderBlock.QuoteBlock -> block.text.length
-                    is ReaderBlock.AttributionBlock -> block.text.length
-                    is ReaderBlock.ImageBlock -> 1
-                    ReaderBlock.Divider -> 0
+            // 若单个 HTML 文件命中多个 #fragment 目录锚点，按锚点精确切分为多个独立章节，并保留层级深度
+            if (fragMatches.size >= 2 || (fragMatches.size == 1 && fragMatches[0].second > 0 && fileTocEntries.any { it.fragment == null })) {
+                data class FragCut(val title: String, val blockIdx: Int, val depth: Int, val key: String?)
+                val cuts = mutableListOf<FragCut>()
+                val firstFragPos = fragMatches.first().second
+                if (firstFragPos > 0) {
+                    val leadBlocks = rawBlocks.subList(0, firstFragPos)
+                    if (blocksTotalChars(leadBlocks) >= 8) {
+                        val leadEntry = fileTocEntries.firstOrNull { it.fragment == null }
+                        val leadTitle = leadEntry?.title
+                            ?: pickFallbackTitle(leadBlocks, doc.title(), pkg.title, chapterPath, chapters.size + 1)
+                        cuts.add(
+                            FragCut(
+                                title = leadTitle,
+                                blockIdx = 0,
+                                depth = leadEntry?.depth ?: 0,
+                                key = "$chapterKey#"
+                            )
+                        )
+                    }
                 }
+                fragMatches.forEach { (entry, idx) ->
+                    cuts.add(
+                        FragCut(
+                            title = entry.title,
+                            blockIdx = idx,
+                            depth = entry.depth,
+                            key = "$chapterKey#${entry.fragment.orEmpty()}"
+                        )
+                    )
+                }
+
+                for (i in cuts.indices) {
+                    val cut = cuts[i]
+                    val startIdx = cut.blockIdx
+                    val endIdx = if (i + 1 < cuts.size) cuts[i + 1].blockIdx else rawBlocks.size
+                    if (startIdx >= endIdx || startIdx >= rawBlocks.size) continue
+                    val slice = rawBlocks.subList(startIdx, endIdx.coerceAtMost(rawBlocks.size))
+                    val finalSlice = applyEpigraphHeuristics(slice, cut.title)
+                    val secChars = blocksTotalChars(finalSlice)
+                    if (secChars == 0 && finalSlice.none { it is ReaderBlock.ImageBlock }) continue
+                    val newIdx = chapters.size
+                    chapters.add(
+                        ParsedChapter(
+                            index = newIdx,
+                            title = cut.title,
+                            blocks = finalSlice,
+                            totalChars = secChars,
+                            depth = cut.depth
+                        )
+                    )
+                    if (cut.key != null) entryToChapterIndex[cut.key] = newIdx
+                }
+                continue
             }
-            val hasMeaningfulContent = totalChars > 0 || finalBlocks.any { it is ReaderBlock.ImageBlock }
+
+            val totalRawChars = blocksTotalChars(rawBlocks)
+            val hasMeaningfulContent = totalRawChars > 0 || rawBlocks.any { it is ReaderBlock.ImageBlock }
             if (!hasMeaningfulContent) continue
 
             // 跳过单独一张全屏封面页（无文本且仅 1 张 cover 图片）
-            if (chapters.isEmpty() && totalChars <= 2 &&
-                finalBlocks.count { it is ReaderBlock.ImageBlock } == 1 &&
+            if (chapters.isEmpty() && totalRawChars <= 2 &&
+                rawBlocks.count { it is ReaderBlock.ImageBlock } == 1 &&
                 (chapterPath.contains("cover", true) ||
-                    (finalBlocks.firstOrNull { it is ReaderBlock.ImageBlock } as? ReaderBlock.ImageBlock)
+                    (rawBlocks.firstOrNull { it is ReaderBlock.ImageBlock } as? ReaderBlock.ImageBlock)
                         ?.zipEntryPath?.contains("cover", true) == true)
             ) {
                 continue
             }
 
+            // Calibre 拆分续页合并：书有完整 TOC、本文件未命中任何 TOC、且无明确独立主标题时，合并到上一章
+            val headingTitle = rawBlocks.filterIsInstance<ReaderBlock.ChapterTitle>().firstOrNull()?.title
+            val hasExplicitHeading = !headingTitle.isNullOrBlank() && headingTitle != pkg.title && headingTitle.length <= 48
+            if (pkg.tocEntries.isNotEmpty() && fileTocEntries.isEmpty() && chapters.isNotEmpty() && !hasExplicitHeading) {
+                val prev = chapters.removeAt(chapters.lastIndex)
+                val mergedBlocks = prev.blocks + rawBlocks
+                chapters.add(
+                    prev.copy(
+                        blocks = mergedBlocks,
+                        totalChars = blocksTotalChars(mergedBlocks)
+                    )
+                )
+                continue
+            }
+
+            val primaryEntry = fileTocEntries.firstOrNull()
+            val resolvedTitle = primaryEntry?.title?.takeIf { it.isNotBlank() }
+                ?: pickFallbackTitle(rawBlocks, doc.title(), pkg.title, chapterPath, chapters.size + 1)
+            val resolvedDepth = primaryEntry?.depth ?: 0
+
+            val finalBlocks = applyEpigraphHeuristics(rawBlocks, resolvedTitle)
+            val newIdx = chapters.size
             chapters.add(
                 ParsedChapter(
-                    index = chapters.size,
+                    index = newIdx,
                     title = resolvedTitle,
                     blocks = finalBlocks,
-                    totalChars = totalChars
+                    totalChars = blocksTotalChars(finalBlocks),
+                    depth = resolvedDepth
                 )
             )
+            fileTocEntries.forEach { e ->
+                entryToChapterIndex.putIfAbsent("$chapterKey#${e.fragment.orEmpty()}", newIdx)
+            }
+            entryToChapterIndex.putIfAbsent("$chapterKey#", newIdx)
         }
-        return chapters
+
+        val rawTocHasHierarchy = pkg.tocEntries.any { it.depth > 0 }
+        val normalizedChapters = if (!rawTocHasHierarchy && chapters.size >= 2) {
+            val inferred = normalizeTocDepths(inferSemanticHeadingDepths(chapters.map { it.title }))
+            chapters.mapIndexed { idx, ch -> ch.copy(depth = inferred[idx]) }
+        } else {
+            val norm = normalizeTocDepths(chapters.map { it.depth })
+            chapters.mapIndexed { idx, ch -> ch.copy(depth = norm[idx]) }
+        }
+
+        val rawNodes = if (pkg.tocEntries.isNotEmpty() && rawTocHasHierarchy) {
+            val mapped = mutableListOf<TocNode>()
+            val entries = pkg.tocEntries
+            for (i in entries.indices) {
+                val e = entries[i]
+                if (e.isSectionOnly) {
+                    var targetIdx: Int? = null
+                    for (j in (i + 1) until entries.size) {
+                        val cand = entries[j]
+                        if (cand.depth <= e.depth) break
+                        if (!cand.isSectionOnly) {
+                            val k = "${cand.pathKey}#${cand.fragment.orEmpty()}"
+                            targetIdx = entryToChapterIndex[k] ?: entryToChapterIndex["${cand.pathKey}#"]
+                            if (targetIdx != null) break
+                        }
+                    }
+                    if (targetIdx != null) {
+                        mapped.add(TocNode(title = e.title, chapterIndex = targetIdx, depth = e.depth, isSectionOnly = true))
+                    }
+                } else {
+                    val k = "${e.pathKey}#${e.fragment.orEmpty()}"
+                    val targetIdx = entryToChapterIndex[k] ?: entryToChapterIndex["${e.pathKey}#"]
+                    if (targetIdx != null) {
+                        mapped.add(TocNode(title = e.title, chapterIndex = targetIdx, depth = e.depth, isSectionOnly = false))
+                    }
+                }
+            }
+            val normNodeDepths = normalizeTocDepths(mapped.map { it.depth })
+            mapped.mapIndexed { idx, node -> node.copy(depth = normNodeDepths[idx]) }
+        } else {
+            normalizedChapters.map { ch ->
+                TocNode(title = ch.title, chapterIndex = ch.index, depth = ch.depth, isSectionOnly = false)
+            }
+        }
+
+        val finalTocNodes = if (rawNodes.isNotEmpty()) rawNodes else {
+            normalizedChapters.map { TocNode(it.title, it.index, it.depth) }
+        }
+        return ParsedEpubBody(chapters = normalizedChapters, tocNodes = finalTocNodes)
+    }
+
+    internal fun normalizeTocDepths(rawDepths: List<Int>): List<Int> {
+        if (rawDepths.isEmpty()) return emptyList()
+        val minD = rawDepths.minOrNull() ?: 0
+        val out = MutableList(rawDepths.size) { 0 }
+        var prev = 0
+        for (i in rawDepths.indices) {
+            val shifted = (rawDepths[i] - minD).coerceAtLeast(0)
+            val clamped = if (i == 0) 0 else shifted.coerceAtMost(prev + 1).coerceAtMost(4)
+            out[i] = clamped
+            prev = clamped
+        }
+        return out
+    }
+
+    internal fun inferSemanticHeadingDepths(titles: List<String>): List<Int> {
+        if (titles.isEmpty()) return emptyList()
+        val partRegex = Regex("^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}[卷部篇集辑幕]|(?:Part|Book|Volume)\\s+[0-9IVXLCDM]+|(?:上|中|下)[篇卷部编])(?:\\s|[:：·、]|$)", RegexOption.IGNORE_CASE)
+        val chapterRegex = Regex("^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}[章回]|Chapter\\s+[0-9IVXLCDM]+)(?:\\s|[:：·、]|$)", RegexOption.IGNORE_CASE)
+        val sectionRegex = Regex("^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}节|Section\\s+[0-9IVXLCDM]+|\\d+\\.\\d+(?:\\.\\d+)?(?:\\s|[:：·、]|$))", RegexOption.IGNORE_CASE)
+        val subNumberRegex = Regex("^\\s*(?:[一二三四五六七八九十百]{1,3}[、.．]|\\d{1,3}[、.．])\\s*\\S")
+        val frontBackRegex = Regex("^\\s*(?:序[言章幕]?|前言|导读|导言|引子|楔子|尾声|后记|译后记|致谢|附录|番外|注释|版权|作者简介).*$")
+
+        val hasPart = titles.any { partRegex.containsMatchIn(it) }
+        val hasChapter = titles.any { chapterRegex.containsMatchIn(it) }
+        if (!hasPart && !hasChapter) return List(titles.size) { 0 }
+
+        var inPart = false
+        var inChapter = false
+        return titles.map { t ->
+            when {
+                partRegex.containsMatchIn(t) -> { inPart = true; inChapter = false; 0 }
+                frontBackRegex.containsMatchIn(t) -> { inChapter = false; 0 }
+                chapterRegex.containsMatchIn(t) -> { inChapter = true; if (hasPart && inPart) 1 else 0 }
+                sectionRegex.containsMatchIn(t) -> when {
+                    hasPart && hasChapter && inPart && inChapter -> 2
+                    (hasPart && inPart) || (hasChapter && inChapter) -> 1
+                    else -> 0
+                }
+                subNumberRegex.containsMatchIn(t) && (inChapter || inPart) -> {
+                    if (hasPart && hasChapter && inPart && inChapter) 2 else 1
+                }
+                else -> 0
+            }
+        }
+    }
+
+    private fun blocksTotalChars(blocks: List<ReaderBlock>): Int = blocks.sumOf { block ->
+        when (block) {
+            is ReaderBlock.ChapterTitle -> block.title.length
+            is ReaderBlock.Paragraph -> block.text.length
+            is ReaderBlock.QuoteBlock -> block.text.length
+            is ReaderBlock.AttributionBlock -> block.text.length
+            is ReaderBlock.ImageBlock -> 1
+            ReaderBlock.Divider -> 0
+        }
+    }
+
+    private fun pickFallbackTitle(
+        blocks: List<ReaderBlock>,
+        docTitle: String,
+        bookTitle: String,
+        chapterPath: String,
+        fallbackNumber: Int
+    ): String {
+        val heading = blocks.filterIsInstance<ReaderBlock.ChapterTitle>().firstOrNull()?.title?.trim()
+        if (!heading.isNullOrBlank()) return heading
+        val firstPara = blocks.filterIsInstance<ReaderBlock.Paragraph>().firstOrNull()?.text?.trim().orEmpty()
+        if (firstPara.length in 2..34 &&
+            Regex("^(第[零一二三四五六七八九十百千万0-9]+[章节回卷部篇集]|Chapter\\s+[0-9IVXLCDM]+|序[言章幕]?|前言|引子|楔子|尾声|后记|译后记|附录)", RegexOption.IGNORE_CASE)
+                .containsMatchIn(firstPara)
+        ) {
+            return firstPara
+        }
+        val cleanedDocTitle = docTitle.trim()
+        val isJunkTitle = cleanedDocTitle.isBlank() ||
+            cleanedDocTitle.equals(bookTitle.trim(), ignoreCase = true) ||
+            cleanedDocTitle.equals("unknown", ignoreCase = true) ||
+            cleanedDocTitle.equals("无标题", ignoreCase = true) ||
+            cleanedDocTitle.startsWith("index_split", ignoreCase = true) ||
+            cleanedDocTitle.startsWith("part", ignoreCase = true) && cleanedDocTitle.drop(4).all { it.isDigit() || it == '_' }
+        if (!isJunkTitle) return cleanedDocTitle
+        val fileBase = chapterPath.substringAfterLast('/').substringBeforeLast('.')
+        return if (fileBase.length in 2..20 && !fileBase.startsWith("index_split", true) && !fileBase.startsWith("ch", true)) {
+            "第 $fallbackNumber 节"
+        } else {
+            "第 $fallbackNumber 节"
+        }
     }
 
     private data class ParseContext(
@@ -382,7 +752,8 @@ object EpubParser {
         val localFootnotes: Map<String, String>,
         val crossFileFootnotes: Map<String, String>,
         val css: CssSignals,
-        val inQuote: Boolean
+        val inQuote: Boolean,
+        val anchorBlockIndex: MutableMap<String, Int>
     )
 
     private fun extractFootnoteDefinitions(
@@ -444,9 +815,28 @@ object EpubParser {
     }
 
     private fun walkContainer(container: Element, ctx: ParseContext, out: MutableList<ReaderBlock>) {
+        fun recordAnchor(el: Element) {
+            val id = el.id().trim()
+            if (id.isNotEmpty()) {
+                ctx.anchorBlockIndex.putIfAbsent(id, out.size)
+                ctx.anchorBlockIndex.putIfAbsent(id.lowercase(Locale.ROOT), out.size)
+            }
+            val name = el.attr("name").trim()
+            if (name.isNotEmpty()) {
+                ctx.anchorBlockIndex.putIfAbsent(name, out.size)
+                ctx.anchorBlockIndex.putIfAbsent(name.lowercase(Locale.ROOT), out.size)
+            }
+        }
+        recordAnchor(container)
+
         for (child in container.children()) {
             val tag = child.tagName().lowercase(Locale.ROOT)
             if (tag == "script" || tag == "style" || tag == "head") continue
+            recordAnchor(child)
+            // 记录内联锚点（如 <p><a id="ch2"></a>第二章</p>）
+            child.select("[id], a[name]").forEach { nested ->
+                if (nested != child) recordAnchor(nested)
+            }
 
             val childIsQuote = ctx.inQuote || isQuoteElement(child, ctx.css)
             val childIsRight = isRightAlignElement(child, ctx.css)

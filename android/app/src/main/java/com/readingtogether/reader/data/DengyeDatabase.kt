@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 
 class DengyeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "dengye_reader.db", null, 4) {
+    SQLiteOpenHelper(context, "dengye_reader.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -96,6 +96,51 @@ class DengyeDatabaseHelper(context: Context) :
             createCoReadRoundsTables(db)
             runCatching { db.execSQL("ALTER TABLE coread_annotations ADD COLUMN round_id TEXT") }
         }
+        if (oldVersion < 5) {
+            purgeLegacyDemoRows(db)
+        }
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("ALTER TABLE coread_round_participants ADD COLUMN avatar_url TEXT") }
+            runCatching { db.execSQL("ALTER TABLE coread_annotations ADD COLUMN author_avatar_url TEXT") }
+            runCatching { db.execSQL("ALTER TABLE coread_replies ADD COLUMN author_avatar_url TEXT") }
+        }
+    }
+
+    internal fun purgeLegacyDemoRows(db: SQLiteDatabase) {
+        val demoBookIds = LEGACY_DEMO_BOOK_IDS.toTypedArray()
+        val ph = demoBookIds.joinToString(",") { "?" }
+        runCatching { db.delete("annotations", "book_id IN ($ph)", demoBookIds) }
+        runCatching { db.delete("bookmarks", "book_id IN ($ph)", demoBookIds) }
+        runCatching { db.delete("book_reading_stats", "book_id IN ($ph)", demoBookIds) }
+        runCatching { db.delete("weread_book_daily", "book_id IN ($ph)", demoBookIds) }
+        runCatching {
+            db.delete(
+                "coread_replies",
+                "id LIKE 'cr_reply_seed_%' OR annotation_id IN ('cr_sid_1','cr_sid_2','cr_sid_3','cr_sid_4','cr_sid_5','cr_ic_1')",
+                null
+            )
+        }
+        runCatching {
+            db.delete(
+                "coread_annotations",
+                "book_id IN ($ph) OR id LIKE 'cr_sid_%' OR id LIKE 'cr_ic_%'",
+                demoBookIds
+            )
+        }
+        runCatching {
+            db.delete(
+                "coread_round_participants",
+                "round_id IN ('rd_sid_1','rd_sid_2','rd_ic_1')",
+                null
+            )
+        }
+        runCatching {
+            db.delete(
+                "coread_rounds",
+                "book_id IN ($ph) OR id IN ('rd_sid_1','rd_sid_2','rd_ic_1')",
+                demoBookIds
+            )
+        }
     }
 
     private fun createCoReadRoundsTables(db: SQLiteDatabase) {
@@ -128,6 +173,7 @@ class DengyeDatabaseHelper(context: Context) :
                 color_argb INTEGER NOT NULL,
                 progress REAL NOT NULL DEFAULT 0,
                 is_me INTEGER NOT NULL DEFAULT 0,
+                avatar_url TEXT,
                 PRIMARY KEY (round_id, user_id)
             )
             """.trimIndent()
@@ -152,7 +198,8 @@ class DengyeDatabaseHelper(context: Context) :
                 thought_text TEXT NOT NULL,
                 is_spoiler INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                round_id TEXT
+                round_id TEXT,
+                author_avatar_url TEXT
             )
             """.trimIndent()
         )
@@ -169,7 +216,8 @@ class DengyeDatabaseHelper(context: Context) :
                 author_color_argb INTEGER NOT NULL,
                 is_me INTEGER NOT NULL DEFAULT 0,
                 content TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                author_avatar_url TEXT
             )
             """.trimIndent()
         )
@@ -529,177 +577,8 @@ class AnnotationRepository(context: Context) {
 
     // ==================== 阶段 5：共读层与书友回复 ====================
 
-    suspend fun seedInitialCoReadIfNeeded(
-        siddharthaDoc: ReaderDocument,
-        invisibleCitiesDoc: ReaderDocument?
-    ) = withContext(Dispatchers.IO) {
-        val db = dbHelper.writableDatabase
-        val existingCount = db.rawQuery("SELECT COUNT(*) FROM coread_annotations", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
-        }
-        if (existingCount > 0) return@withContext
-
-        val now = System.currentTimeMillis()
-        val hour = 3_600_000L
-
-        fun insertAnchored(
-            id: String,
-            doc: ReaderDocument,
-            chapterIdx: Int,
-            authorId: String,
-            authorName: String,
-            authorInitial: String,
-            authorColorArgb: Long,
-            targetQuote: String,
-            thought: String,
-            isSpoiler: Boolean,
-            createdAt: Long
-        ): Boolean {
-            val ch = doc.chapters.getOrNull(chapterIdx) ?: return false
-            val plain = ch.canonicalPlainText()
-            val idx = plain.indexOf(targetQuote)
-            if (idx < 0) return false
-            val values = ContentValues().apply {
-                put("id", id)
-                put("book_id", doc.bookId)
-                put("author_id", authorId)
-                put("author_name", authorName)
-                put("author_initial", authorInitial)
-                put("author_color_argb", authorColorArgb)
-                put("chapter_index", ch.index)
-                put("chapter_title", ch.title)
-                put("start_offset", idx)
-                put("end_offset", idx + targetQuote.length)
-                put("quote_text", targetQuote)
-                put("thought_text", thought)
-                put("is_spoiler", if (isSpoiler) 1 else 0)
-                put("created_at", createdAt)
-            }
-            db.insertWithOnConflict("coread_annotations", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-            return true
-        }
-
-        db.beginTransaction()
-        try {
-            val insertedFirst = insertAnchored(
-                id = "cr_sid_1",
-                doc = siddharthaDoc,
-                chapterIdx = 0,
-                authorId = "u2",
-                authorName = "林屿",
-                authorInitial = "林",
-                authorColorArgb = 0xFF2F7D63,
-                targetQuote = "知识可以传授，智慧却不能；人们可以找到它，可以奉行它，却无法用言语教会别人。",
-                thought = "读到这句忽然停了很久。大学时候总以为读够书单就能找到答案，后来才明白有些功课只能自己走一遍。",
-                isSpoiler = false,
-                createdAt = now - 26 * hour
-            )
-            if (insertedFirst) {
-                val rv = ContentValues().apply {
-                    put("id", "cr_reply_seed_1")
-                    put("annotation_id", "cr_sid_1")
-                    put("author_name", "沈清")
-                    put("author_initial", "沈")
-                    put("author_color_argb", 0xFF6DA7C9)
-                    put("is_me", 0)
-                    put("content", "同感，黑塞一开篇就把全书的题眼点透了。")
-                    put("created_at", now - 20 * hour)
-                }
-                db.insertWithOnConflict("coread_replies", null, rv, SQLiteDatabase.CONFLICT_IGNORE)
-            }
-
-            insertAnchored(
-                id = "cr_sid_2",
-                doc = siddharthaDoc,
-                chapterIdx = 0,
-                authorId = "u2",
-                authorName = "林屿",
-                authorInitial = "林",
-                authorColorArgb = 0xFF2F7D63,
-                targetQuote = "若我不亲手触碰它，即使读完世间全部经卷，灵魂依然会在黑夜里干渴。",
-                thought = "悉达多最打动人的地方就是这份决绝——哪怕已经站在婆罗门最体面的位置，也拒绝用别人的标准过完一生。",
-                isSpoiler = false,
-                createdAt = now - 18 * hour
-            )
-
-            insertAnchored(
-                id = "cr_sid_3",
-                doc = siddharthaDoc,
-                chapterIdx = 0,
-                authorId = "u3",
-                authorName = "沈清",
-                authorInitial = "沈",
-                authorColorArgb = 0xFF6DA7C9,
-                targetQuote = "夜露沾湿了他的发梢，远处的恒河传来低沉的回响。",
-                thought = "这里其实已经埋下了全书结局的伏笔——后来悉达多真正悟道，正是回到这条恒河边跟摆渡人瓦苏德瓦一起听水声的千种声部。",
-                isSpoiler = true,
-                createdAt = now - 12 * hour
-            )
-
-            insertAnchored(
-                id = "cr_sid_4",
-                doc = siddharthaDoc,
-                chapterIdx = 1,
-                authorId = "u2",
-                authorName = "林屿",
-                authorInitial = "林",
-                authorColorArgb = 0xFF2F7D63,
-                targetQuote = "对它而言，只有当下，没有曾经，也没有将要发生的阴影。",
-                thought = "重读第二卷才觉得瓦苏德瓦才是全书最松弛的智者，他从不讲大道理，只是把船撑稳。",
-                isSpoiler = false,
-                createdAt = now - 9 * hour
-            )
-
-            insertAnchored(
-                id = "cr_sid_5",
-                doc = siddharthaDoc,
-                chapterIdx = 2,
-                authorId = "u3",
-                authorName = "沈清",
-                authorInitial = "沈",
-                authorColorArgb = 0xFF6DA7C9,
-                targetQuote = "每一次迟疑与跌倒，都只是归途上必经的弯道。",
-                thought = "合上书的那一刻居然很安静。谢谢这九天一起读完。",
-                isSpoiler = false,
-                createdAt = now - 4 * hour
-            )
-
-            if (invisibleCitiesDoc != null && invisibleCitiesDoc.chapters.isNotEmpty()) {
-                val ch0 = invisibleCitiesDoc.chapters[0]
-                val plain = ch0.canonicalPlainText()
-                val titleLen = invisibleCitiesDoc.chapters[0].blocks
-                    .firstOrNull()
-                    ?.let { if (it is com.readingtogether.reader.reader.parser.ReaderBlock.ChapterTitle) it.title.length else 0 }
-                    ?: 0
-                val bodyStart = titleLen.coerceAtMost(plain.length)
-                val bodyPart = plain.substring(bodyStart)
-                val periodIdx = bodyPart.indexOf('。')
-                if (periodIdx >= 6) {
-                    val snippet = bodyPart.substring(0, (periodIdx + 1).coerceAtMost(48))
-                        .replace(FOOTNOTE_PLACEHOLDER_CHAR.toString(), "")
-                        .trim()
-                    if (snippet.length >= 6) {
-                        insertAnchored(
-                            id = "cr_ic_1",
-                            doc = invisibleCitiesDoc,
-                            chapterIdx = 0,
-                            authorId = "u3",
-                            authorName = "沈清",
-                            authorInitial = "沈",
-                            authorColorArgb = 0xFF6DA7C9,
-                            targetQuote = snippet,
-                            thought = "卡尔维诺的节奏像微风穿过拱廊，读起来不舍得太快翻页。",
-                            isSpoiler = false,
-                            createdAt = now - 15 * hour
-                        )
-                    }
-                }
-            }
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+    suspend fun purgeLegacyDemoData() = withContext(Dispatchers.IO) {
+        dbHelper.purgeLegacyDemoRows(dbHelper.writableDatabase)
     }
 
     suspend fun getCoReadAnnotationsForBook(bookId: String): List<CoReadAnnotation> =
@@ -710,7 +589,7 @@ class AnnotationRepository(context: Context) {
                 """
                 SELECT id, book_id, author_id, author_name, author_initial, author_color_argb,
                        chapter_index, chapter_title, start_offset, end_offset, quote_text,
-                       thought_text, is_spoiler, created_at
+                       thought_text, is_spoiler, created_at, round_id, author_avatar_url
                 FROM coread_annotations
                 WHERE book_id = ?
                 ORDER BY chapter_index ASC, start_offset ASC
@@ -733,7 +612,9 @@ class AnnotationRepository(context: Context) {
                             quoteText = c.getString(10),
                             thoughtText = c.getString(11),
                             isSpoiler = c.getInt(12) != 0,
-                            createdAt = c.getLong(13)
+                            createdAt = c.getLong(13),
+                            roundId = if (c.isNull(14)) null else c.getString(14),
+                            authorAvatarUrl = if (c.isNull(15)) null else c.getString(15)
                         )
                     )
                 }
@@ -746,7 +627,7 @@ class AnnotationRepository(context: Context) {
             db.rawQuery(
                 """
                 SELECT id, annotation_id, author_name, author_initial, author_color_argb,
-                       is_me, content, created_at
+                       is_me, content, created_at, author_avatar_url
                 FROM coread_replies
                 WHERE annotation_id IN ($placeholders)
                 ORDER BY created_at ASC
@@ -764,7 +645,8 @@ class AnnotationRepository(context: Context) {
                             authorColorArgb = c.getLong(4),
                             isMe = c.getInt(5) != 0,
                             content = c.getString(6),
-                            createdAt = c.getLong(7)
+                            createdAt = c.getLong(7),
+                            authorAvatarUrl = if (c.isNull(8)) null else c.getString(8)
                         )
                     )
                 }
@@ -783,6 +665,7 @@ class AnnotationRepository(context: Context) {
             put("is_me", if (reply.isMe) 1 else 0)
             put("content", reply.content)
             put("created_at", reply.createdAt)
+            if (!reply.authorAvatarUrl.isNullOrBlank()) put("author_avatar_url", reply.authorAvatarUrl)
         }
         dbHelper.writableDatabase.insertWithOnConflict(
             "coread_replies", null, values, SQLiteDatabase.CONFLICT_REPLACE
@@ -795,83 +678,11 @@ class AnnotationRepository(context: Context) {
 
     // ==================== 问题 7 / 8：多轮共读记录、发起与加入 ====================
 
-    suspend fun seedInitialCoReadRoundsIfNeeded() = withContext(Dispatchers.IO) {
-        val db = dbHelper.writableDatabase
-        val count = db.rawQuery("SELECT COUNT(*) FROM coread_rounds", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
-        }
-        if (count > 0) return@withContext
-
-        val now = System.currentTimeMillis()
-        val day = 86_400_000L
-
-        db.beginTransaction()
-        try {
-            fun insertRound(
-                id: String, bookId: String, number: Int, title: String,
-                initiator: String, initInitial: String, status: String,
-                startedAt: Long, finishedAt: Long?, noteCount: Int
-            ) {
-                val cv = ContentValues().apply {
-                    put("id", id)
-                    put("book_id", bookId)
-                    put("round_number", number)
-                    put("title", title)
-                    put("initiator_name", initiator)
-                    put("initiator_initial", initInitial)
-                    put("status", status)
-                    put("started_at", startedAt)
-                    if (finishedAt != null) put("finished_at", finishedAt) else putNull("finished_at")
-                    put("note_count", noteCount)
-                }
-                db.insertWithOnConflict("coread_rounds", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-            }
-
-            fun insertPart(
-                roundId: String, userId: String, name: String, initial: String,
-                colorArgb: Long, progress: Float, isMe: Boolean
-            ) {
-                val cv = ContentValues().apply {
-                    put("round_id", roundId)
-                    put("user_id", userId)
-                    put("name", name)
-                    put("initial", initial)
-                    put("color_argb", colorArgb)
-                    put("progress", progress.toDouble())
-                    put("is_me", if (isMe) 1 else 0)
-                }
-                db.insertWithOnConflict("coread_round_participants", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-            }
-
-            // 《悉达多》第 1 次共读（已结营）+ 第 2 次共读（进行中，我已加入）
-            insertRound("rd_sid_1", "siddhartha", 1, "初读悉达多 · 夏夜卷", "周远", "周", "FINISHED", now - 68 * day, now - 49 * day, 12)
-            insertPart("rd_sid_1", "u1", "周远", "周", 0xFFC95239, 100f, true)
-            insertPart("rd_sid_1", "u2", "林屿", "林", 0xFF2F7D63, 100f, false)
-
-            insertRound("rd_sid_2", "siddhartha", 2, "秋日重读 · 第二轮", "林屿", "林", "ACTIVE", now - 9 * day, null, 5)
-            insertPart("rd_sid_2", "u2", "林屿", "林", 0xFF2F7D63, 64.0f, false)
-            insertPart("rd_sid_2", "u3", "沈清", "沈", 0xFF6DA7C9, 48.5f, false)
-            insertPart("rd_sid_2", "u1", "周远", "周", 0xFFC95239, 32.4f, true)
-
-            // 《看不见的城市》第 1 次共读（进行中，我尚未加入 → 方便体验「加入共读」）
-            insertRound("rd_ic_1", "invisible-cities", 1, "五十五座城 · 慢读营", "沈清", "沈", "ACTIVE", now - 6 * day, null, 1)
-            insertPart("rd_ic_1", "u3", "沈清", "沈", 0xFF6DA7C9, 52.8f, false)
-
-            // 把既有示范共读划线归入对应轮次
-            db.execSQL("UPDATE coread_annotations SET round_id = 'rd_sid_2' WHERE book_id = 'siddhartha' AND round_id IS NULL")
-            db.execSQL("UPDATE coread_annotations SET round_id = 'rd_ic_1' WHERE book_id = 'invisible-cities' AND round_id IS NULL")
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
-
     suspend fun getAllCoReadRounds(): List<CoReadRound> = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
         val partMap = mutableMapOf<String, MutableList<CoReadRoundParticipant>>()
         db.rawQuery(
-            "SELECT round_id, user_id, name, initial, color_argb, progress, is_me FROM coread_round_participants ORDER BY is_me DESC, progress DESC",
+            "SELECT round_id, user_id, name, initial, color_argb, progress, is_me, avatar_url FROM coread_round_participants ORDER BY is_me DESC, progress DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -883,7 +694,8 @@ class AnnotationRepository(context: Context) {
                         initial = c.getString(3),
                         colorArgb = c.getLong(4),
                         progress = c.getDouble(5).toFloat(),
-                        isMe = c.getInt(6) != 0
+                        isMe = c.getInt(6) != 0,
+                        avatarUrl = if (c.isNull(7)) null else c.getString(7)
                     )
                 )
             }
@@ -1100,6 +912,30 @@ class AnnotationRepository(context: Context) {
                 last7Days = points
             )
         }
+
+    suspend fun deleteAllDataForBook(bookId: String) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("annotations", "book_id = ?", arrayOf(bookId))
+            db.delete("bookmarks", "book_id = ?", arrayOf(bookId))
+            db.delete("book_reading_stats", "book_id = ?", arrayOf(bookId))
+            db.delete("weread_book_daily", "book_id = ?", arrayOf(bookId))
+            db.execSQL(
+                "DELETE FROM coread_replies WHERE annotation_id IN (SELECT id FROM coread_annotations WHERE book_id = ?)",
+                arrayOf(bookId)
+            )
+            db.delete("coread_annotations", "book_id = ?", arrayOf(bookId))
+            db.execSQL(
+                "DELETE FROM coread_round_participants WHERE round_id IN (SELECT id FROM coread_rounds WHERE book_id = ?)",
+                arrayOf(bookId)
+            )
+            db.delete("coread_rounds", "book_id = ?", arrayOf(bookId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     private fun dateKeyOf(date: Date): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)

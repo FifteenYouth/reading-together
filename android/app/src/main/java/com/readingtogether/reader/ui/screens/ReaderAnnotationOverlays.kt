@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -86,7 +88,9 @@ import com.readingtogether.reader.data.SearchHit
 import com.readingtogether.reader.data.rangesOverlap
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.parser.ReaderDocument
+import androidx.compose.runtime.mutableStateMapOf
 import com.readingtogether.reader.ui.components.CloseIcon
+import com.readingtogether.reader.ui.components.DengyeUserAvatar
 import com.readingtogether.reader.ui.components.CopyIcon
 import com.readingtogether.reader.ui.components.HighlightIcon
 import com.readingtogether.reader.ui.components.MacSegmentedControl
@@ -252,7 +256,7 @@ fun SelectionActionPopover(
                         ) {
                             Text(
                                 text = st.label,
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 color = if (active) accent else paper.mutedColor,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             )
@@ -272,7 +276,7 @@ private fun PopActionItem(label: String, tint: Color, onClick: () -> Unit, icon:
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         icon()
-        Text(label, color = tint, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -416,16 +420,16 @@ fun NoteComposerSheet(
                         Text(
                             text = if (isEditingExisting && initialNote.isNotBlank()) "编辑想法" else "想法",
                             color = paper.textColor,
-                            fontSize = 16.5.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Serif
+                            fontFamily = VresoSans
                         )
                         Text(
                             text = "Note",
                             color = paper.mutedColor,
                             fontSize = 12.sp,
                             fontStyle = FontStyle.Italic,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             modifier = Modifier.padding(bottom = 1.dp)
                         )
                     }
@@ -459,7 +463,7 @@ fun NoteComposerSheet(
                         color = accent.copy(alpha = 0.56f),
                         fontSize = 28.sp,
                         lineHeight = 26.sp,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = VresoSans,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.offset(y = (-3).dp)
                     )
@@ -467,9 +471,9 @@ fun NoteComposerSheet(
                         Text(
                             text = quoteText,
                             color = paper.textColor.copy(alpha = 0.78f),
-                            fontSize = 13.5.sp,
+                            fontSize = 14.sp,
                             lineHeight = 21.sp,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -477,7 +481,7 @@ fun NoteComposerSheet(
                             text = "— $chapterTitle",
                             color = paper.mutedColor.copy(alpha = 0.75f),
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -509,8 +513,8 @@ fun NoteComposerSheet(
                         Text(
                             text = "写下此刻的共鸣与念头…",
                             color = paper.mutedColor.copy(alpha = 0.56f),
-                            fontSize = 15.5.sp,
-                            fontFamily = FontFamily.Serif
+                            fontSize = 15.sp,
+                            fontFamily = VresoSans
                         )
                     }
                     BasicTextField(
@@ -518,9 +522,9 @@ fun NoteComposerSheet(
                         onValueChange = { note = it },
                         textStyle = TextStyle(
                             color = paper.textColor,
-                            fontSize = 15.8.sp,
+                            fontSize = 15.sp,
                             lineHeight = 26.sp,
-                            fontFamily = FontFamily.Serif
+                            fontFamily = VresoSans
                         ),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
@@ -532,7 +536,7 @@ fun NoteComposerSheet(
                         Text(
                             text = "${note.length} 字",
                             color = paper.mutedColor.copy(alpha = 0.65f),
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.BottomEnd)
                         )
                     }
@@ -595,7 +599,7 @@ fun NoteComposerSheet(
                             ) {
                                 Text(
                                     text = st.label,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     lineHeight = 12.sp,
                                     color = if (active) paper.textColor else paper.mutedColor,
                                     fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
@@ -708,13 +712,13 @@ fun ReaderSearchSheet(
                     SearchIcon(tint = paper.mutedColor, size = 16.dp)
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
-                            Text("搜索全书正文关键词", color = paper.mutedColor, fontSize = 13.5.sp)
+                            Text("搜索全书正文关键词", color = paper.mutedColor, fontSize = 14.sp)
                         }
                         BasicTextField(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = paper.textColor, fontSize = 13.5.sp),
+                            textStyle = TextStyle(color = paper.textColor, fontSize = 14.sp),
                             cursorBrush = SolidColor(paper.titleAccentColor),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -725,14 +729,14 @@ fun ReaderSearchSheet(
                         }
                     }
                 }
-                Text("关闭", color = paper.mutedColor, fontSize = 13.5.sp, modifier = Modifier.tapScale(onDismiss).padding(6.dp))
+                Text("关闭", color = paper.mutedColor, fontSize = 14.sp, modifier = Modifier.tapScale(onDismiss).padding(6.dp))
             }
 
             if (query.isNotBlank()) {
                 Text(
                     text = if (isSearching) "检索中…" else "共找到 ${hits.size} 处匹配",
                     color = paper.mutedColor,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
@@ -740,11 +744,11 @@ fun ReaderSearchSheet(
 
             if (query.isBlank()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("输入字词，秒速定位全书出处", color = paper.mutedColor, fontSize = 13.sp, fontFamily = FontFamily.Serif)
+                    Text("输入字词，秒速定位全书出处", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                 }
             } else if (!isSearching && hits.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("未找到与「$query」相关的内容", color = paper.mutedColor, fontSize = 13.sp, fontFamily = FontFamily.Serif)
+                    Text("未找到与「$query」相关的内容", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                 }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -771,8 +775,8 @@ fun ReaderSearchSheet(
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(hit.chapterTitle, color = paper.mutedColor, fontSize = 11.5.sp)
-                            Text(annotated, color = paper.textColor, fontSize = 13.5.sp, lineHeight = 20.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(hit.chapterTitle, color = paper.mutedColor, fontSize = 12.sp)
+                            Text(annotated, color = paper.textColor, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 20.dp))
                     }
@@ -922,16 +926,16 @@ fun CoReadDiscussionSheet(
                         Text(
                             text = if (isOverlappedByMe) "心有灵犀" else "共读",
                             color = if (isOverlappedByMe) accent else paper.textColor,
-                            fontSize = 16.5.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Serif
+                            fontFamily = VresoSans
                         )
                         Text(
                             text = if (isOverlappedByMe) "Overlap" else "Co-Read",
                             color = paper.mutedColor,
                             fontSize = 12.sp,
                             fontStyle = FontStyle.Italic,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             modifier = Modifier.padding(bottom = 1.dp)
                         )
                     }
@@ -948,7 +952,7 @@ fun CoReadDiscussionSheet(
                             Text(
                                 text = "同划",
                                 color = if (paper.isDark) gold else Color(0xFF9A6708),
-                                fontSize = 12.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -962,7 +966,7 @@ fun CoReadDiscussionSheet(
                             Text(
                                 text = "已同划",
                                 color = if (paper.isDark) gold else Color(0xFF9A6708),
-                                fontSize = 12.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -982,7 +986,7 @@ fun CoReadDiscussionSheet(
                         color = accent.copy(alpha = 0.56f),
                         fontSize = 28.sp,
                         lineHeight = 26.sp,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = VresoSans,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.offset(y = (-3).dp)
                     )
@@ -990,9 +994,9 @@ fun CoReadDiscussionSheet(
                         Text(
                             text = annotation.quoteText,
                             color = paper.textColor.copy(alpha = 0.78f),
-                            fontSize = 13.5.sp,
+                            fontSize = 14.sp,
                             lineHeight = 21.sp,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1000,7 +1004,7 @@ fun CoReadDiscussionSheet(
                             text = "— ${annotation.chapterTitle}",
                             color = paper.mutedColor.copy(alpha = 0.75f),
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1042,9 +1046,9 @@ fun CoReadDiscussionSheet(
                                 Text(
                                     text = annotation.authorInitial.take(1),
                                     color = Color(0xFFFFFDF9),
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Serif
+                                    fontFamily = VresoSans
                                 )
                             }
                             Text(
@@ -1052,7 +1056,7 @@ fun CoReadDiscussionSheet(
                                 color = paper.textColor,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                fontFamily = FontFamily.Serif
+                                fontFamily = VresoSans
                             )
                             if (annotation.isSpoiler) {
                                 Box(
@@ -1061,7 +1065,7 @@ fun CoReadDiscussionSheet(
                                         .background(Color(0x20C95239))
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
-                                    Text("含剧透", color = Color(0xFFC95239), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                    Text("含剧透", color = Color(0xFFC95239), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -1085,9 +1089,9 @@ fun CoReadDiscussionSheet(
                                     "此处内容涉及后文关键情节，已为你自动遮挡。"
                                 },
                                 color = paper.textColor.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.72f else 0.14f),
-                                fontSize = 15.2.sp,
+                                fontSize = 15.sp,
                                 lineHeight = 25.sp,
-                                fontFamily = FontFamily.Serif,
+                                fontFamily = VresoSans,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp).then(blurMod)
                             )
                             Box(
@@ -1102,7 +1106,7 @@ fun CoReadDiscussionSheet(
                                     color = paper.textColor,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    fontFamily = FontFamily.Serif
+                                    fontFamily = VresoSans
                                 )
                             }
                         }
@@ -1110,9 +1114,9 @@ fun CoReadDiscussionSheet(
                         Text(
                             text = annotation.thoughtText,
                             color = paper.textColor,
-                            fontSize = 15.2.sp,
+                            fontSize = 15.sp,
                             lineHeight = 25.sp,
-                            fontFamily = FontFamily.Serif
+                            fontFamily = VresoSans
                         )
                     }
 
@@ -1162,7 +1166,7 @@ fun CoReadDiscussionSheet(
                                             },
                                             fontSize = 13.sp,
                                             lineHeight = 20.sp,
-                                            fontFamily = FontFamily.Serif
+                                            fontFamily = VresoSans
                                         )
                                     }
                                     if (reply.isMe) {
@@ -1206,8 +1210,8 @@ fun CoReadDiscussionSheet(
                             Text(
                                 text = "回应 ${annotation.authorName} 的共鸣…",
                                 color = paper.mutedColor.copy(alpha = 0.56f),
-                                fontSize = 14.5.sp,
-                                fontFamily = FontFamily.Serif,
+                                fontSize = 15.sp,
+                                fontFamily = VresoSans,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1218,8 +1222,8 @@ fun CoReadDiscussionSheet(
                             singleLine = true,
                             textStyle = TextStyle(
                                 color = paper.textColor,
-                                fontSize = 14.5.sp,
-                                fontFamily = FontFamily.Serif
+                                fontSize = 15.sp,
+                                fontFamily = VresoSans
                             ),
                             cursorBrush = SolidColor(accent),
                             modifier = Modifier.fillMaxWidth()
@@ -1302,8 +1306,8 @@ fun ReaderLibraryDrawer(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(doc.title, color = paper.textColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${doc.author} · ${doc.chapters.size} 章 · ${annotations.size} 划线 · ${coReadAnnotations.size} 共读", color = paper.mutedColor, fontSize = 11.5.sp)
+                    Text(doc.title, color = paper.textColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${doc.author} · ${doc.chapters.size} 章 · ${annotations.size} 划线 · ${coReadAnnotations.size} 共读", color = paper.mutedColor, fontSize = 12.sp)
                 }
                 Box(Modifier.size(32.dp).clip(CircleShape).tapScale(onClose), contentAlignment = Alignment.Center) {
                     CloseIcon(tint = paper.mutedColor, size = 18.dp)
@@ -1320,49 +1324,128 @@ fun ReaderLibraryDrawer(
             HorizontalDivider(thickness = 0.6.dp, color = paper.dividerColor)
 
             when (activeTab) {
-                0 -> LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 6.dp)) {
-                    items(doc.chapters, key = { it.index }) { ch ->
-                        val active = ch.index == currentChapterIdx
-                        val count = noteCountByChapter[ch.index] ?: 0
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectChapter(ch.index) }
-                                .background(if (active) paper.titleAccentColor.copy(alpha = 0.14f) else Color.Transparent)
-                                .padding(horizontal = 20.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = ch.title,
-                                color = if (active) paper.titleAccentColor else paper.textColor,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                fontFamily = FontFamily.Serif,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            if (count > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(paper.titleAccentColor.copy(alpha = 0.16f))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text("$count", color = paper.titleAccentColor, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-                                }
-                            } else if (active) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(paper.titleAccentColor))
+                0 -> {
+                    val tocNodes = remember(doc) { doc.resolvedTocNodes() }
+                    val hasHierarchy = remember(tocNodes) { tocNodes.any { it.depth > 0 } }
+                    val hasChildrenSet = remember(tocNodes) {
+                        buildSet {
+                            for (i in 0 until tocNodes.lastIndex) {
+                                if (tocNodes[i + 1].depth > tocNodes[i].depth) add(i)
                             }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 20.dp))
+                    }
+                    val collapsedParents = remember(doc.bookId) { mutableStateMapOf<Int, Boolean>() }
+                    val visibleIndices = remember(tocNodes, collapsedParents.toMap()) {
+                        val out = mutableListOf<Int>()
+                        var hideAboveDepth: Int? = null
+                        for (i in tocNodes.indices) {
+                            val d = tocNodes[i].depth
+                            if (hideAboveDepth != null) {
+                                if (d > hideAboveDepth) continue
+                                else hideAboveDepth = null
+                            }
+                            out.add(i)
+                            if (i in hasChildrenSet && collapsedParents[i] == true) {
+                                hideAboveDepth = d
+                            }
+                        }
+                        out
+                    }
+
+                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 6.dp)) {
+                        items(visibleIndices, key = { it }) { i ->
+                            val node = tocNodes[i]
+                            val isParent = i in hasChildrenSet
+                            val isCollapsed = collapsedParents[i] == true
+                            val active = !node.isSectionOnly && node.chapterIndex == currentChapterIdx
+                            val count = if (node.isSectionOnly) 0 else (noteCountByChapter[node.chapterIndex] ?: 0)
+                            val indentDp = (node.depth.coerceAtMost(3) * 18).dp
+                            val isTop = !hasHierarchy || node.depth == 0
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (node.isSectionOnly && isParent) {
+                                            collapsedParents[i] = !isCollapsed
+                                        } else {
+                                            onSelectChapter(node.chapterIndex)
+                                        }
+                                    }
+                                    .background(if (active) paper.titleAccentColor.copy(alpha = 0.14f) else Color.Transparent)
+                                    .padding(
+                                        start = 18.dp + indentDp,
+                                        end = 18.dp,
+                                        top = if (isTop) 12.dp else 10.dp,
+                                        bottom = if (isTop) 12.dp else 10.dp
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isParent) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(paper.mutedColor.copy(alpha = 0.12f))
+                                                .clickable { collapsedParents[i] = !isCollapsed },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (isCollapsed) "▸" else "▾",
+                                                color = paper.mutedColor,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    } else if (hasHierarchy && node.depth > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.dp)
+                                                .height(14.dp)
+                                                .clip(CircleShape)
+                                                .background(if (active) paper.titleAccentColor.copy(alpha = 0.65f) else paper.dividerColor)
+                                        )
+                                    }
+                                    Text(
+                                        text = node.title,
+                                        color = if (active) paper.titleAccentColor else if (isTop) paper.textColor else paper.textColor.copy(alpha = 0.82f),
+                                        fontSize = if (isTop) 14.2.sp else if (node.depth == 1) 13.2.sp else 12.4.sp,
+                                        fontWeight = if (active || isParent || (hasHierarchy && node.depth == 0)) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontFamily = VresoSans,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (count > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(paper.titleAccentColor.copy(alpha = 0.16f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("$count", color = paper.titleAccentColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                } else if (active) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(paper.titleAccentColor))
+                                }
+                            }
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = paper.dividerColor,
+                                modifier = Modifier.padding(start = 18.dp + indentDp, end = 18.dp)
+                            )
+                        }
                     }
                 }
 
                 1 -> if (annotations.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("长按正文即可自由滑选划线与写想法", color = paper.mutedColor, fontSize = 13.sp, fontFamily = FontFamily.Serif)
+                        Text("长按正文即可自由滑选划线与写想法", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                     }
                 } else {
                     val anchoredList = remember(annotations) { annotations.filter { it.isAnchored } }
@@ -1401,7 +1484,7 @@ fun ReaderLibraryDrawer(
                                                     .background(weReadTint.copy(alpha = 0.16f))
                                                     .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                             ) {
-                                                Text("微信读书", color = if (paper.isDark) Color(0xFF6CB596) else weReadTint, fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
+                                                Text("微信读书", color = if (paper.isDark) Color(0xFF6CB596) else weReadTint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                             }
                                         }
                                     }
@@ -1411,7 +1494,7 @@ fun ReaderLibraryDrawer(
                                 }
                                 Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(Modifier.width(2.2.dp).fillMaxHeight().clip(CircleShape).background(c))
-                                    Text(ann.quoteText, color = paper.textColor, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(ann.quoteText, color = paper.textColor, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 }
                                 if (ann.noteText.isNotBlank()) {
                                     Text("思：${ann.noteText}", color = c, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1453,10 +1536,10 @@ fun ReaderLibraryDrawer(
                                     }
                                     Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Box(Modifier.width(2.dp).fillMaxHeight().clip(CircleShape).background(c.copy(alpha = 0.6f)))
-                                        Text(ann.quoteText, color = paper.textColor.copy(alpha = 0.88f), fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = FontFamily.Serif, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text(ann.quoteText, color = paper.textColor.copy(alpha = 0.88f), fontSize = 13.sp, lineHeight = 18.sp, fontFamily = VresoSans, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     }
                                     if (ann.noteText.isNotBlank()) {
-                                        Text("思：${ann.noteText}", color = c, fontSize = 11.5.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        Text("思：${ann.noteText}", color = c, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
@@ -1474,7 +1557,7 @@ fun ReaderLibraryDrawer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text("显示正文共读层", color = paper.textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text("显示正文共读层", color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Text("关闭后回归纯净独读，零打扰", color = paper.mutedColor, fontSize = 11.sp)
                         }
                         MacSwitch(checked = coReadEnabled, onCheckedChange = onToggleCoRead)
@@ -1483,7 +1566,7 @@ fun ReaderLibraryDrawer(
 
                     if (coReadAnnotations.isEmpty()) {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-                            Text("本书暂无书友共读想法，可在书籍详情页开启共读", color = paper.mutedColor, fontSize = 13.sp, fontFamily = FontFamily.Serif)
+                            Text("本书暂无书友共读想法，可在书籍详情页开启共读", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                         }
                     } else {
                         val gold = if (paper.isDark) Color(0xFFE5A44D) else Color(0xFFC48618)
@@ -1508,12 +1591,13 @@ fun ReaderLibraryDrawer(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Box(
-                                                modifier = Modifier.size(19.dp).clip(CircleShape).background(fColor),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(cr.authorInitial.take(1), color = Color(0xFFFFFDF9), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                                            }
+                                            DengyeUserAvatar(
+                                                initial = cr.authorInitial,
+                                                fallbackColor = fColor,
+                                                localPath = cr.authorLocalAvatarPath,
+                                                avatarUrl = cr.authorAvatarUrl,
+                                                size = 22.dp
+                                            )
                                             Text(cr.authorName, color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                             if (isOverlap) {
                                                 Box(
@@ -1522,22 +1606,22 @@ fun ReaderLibraryDrawer(
                                                         .background(gold.copy(alpha = 0.18f))
                                                         .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                                 ) {
-                                                    Text("心有灵犀", color = if (paper.isDark) gold else Color(0xFF9A6708), fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
+                                                    Text("心有灵犀", color = if (paper.isDark) gold else Color(0xFF9A6708), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                                 }
                                             }
                                         }
                                         if (cr.replies.isNotEmpty()) {
-                                            Text("${cr.replies.size} 回复", color = paper.mutedColor, fontSize = 10.5.sp)
+                                            Text("${cr.replies.size} 回复", color = paper.mutedColor, fontSize = 11.sp)
                                         }
                                     }
                                     Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Box(Modifier.width(2.2.dp).fillMaxHeight().clip(CircleShape).background(accent))
-                                        Text(cr.quoteText, color = paper.textColor, fontSize = 12.5.sp, lineHeight = 18.5.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text(cr.quoteText, color = paper.textColor, fontSize = 13.sp, lineHeight = 18.5.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     }
                                     Text(
                                         text = if (cr.isSpoiler) "涉及后文剧透 · 点此查看" else cr.thoughtText,
                                         color = if (cr.isSpoiler) Color(0xFFC95239) else paper.mutedColor,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -1551,7 +1635,7 @@ fun ReaderLibraryDrawer(
 
                 3 -> if (bookmarks.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("轻触阅读器顶栏书签图标即可收藏页", color = paper.mutedColor, fontSize = 13.sp, fontFamily = FontFamily.Serif)
+                        Text("轻触阅读器顶栏书签图标即可收藏页", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                     }
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -1572,7 +1656,7 @@ fun ReaderLibraryDrawer(
                                         TrashIcon(tint = paper.mutedColor, size = 14.dp)
                                     }
                                 }
-                                Text(bm.excerpt, color = paper.textColor, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(bm.excerpt, color = paper.textColor, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
                         }

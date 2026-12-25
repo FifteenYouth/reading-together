@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -115,8 +117,8 @@ fun ReaderAppearancePanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("外观", color = paper.textColor, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                Text("Appearance", color = paper.mutedColor, fontSize = 11.5.sp, fontStyle = FontStyle.Italic, fontFamily = FontFamily.Serif, modifier = Modifier.padding(bottom = 1.dp))
+                Text("外观", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
+                Text("Appearance", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
@@ -129,9 +131,9 @@ fun ReaderAppearancePanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (isDark) SunIcon(tint = accent, size = 13.5.dp) else MoonIcon(tint = paper.textColor, size = 13.5.dp)
-                    Text(if (isDark) "切浅色" else "切深色", color = paper.textColor, fontSize = 11.5.sp)
+                    Text(if (isDark) "切浅色" else "切深色", color = paper.textColor, fontSize = 12.sp)
                 }
-                Text("完成", color = accent, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
+                Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
             }
         }
 
@@ -206,9 +208,9 @@ fun ReaderAppearancePanel(
                         Text(
                             text = pt.label,
                             color = pt.textColor,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = VresoSans,
                             modifier = Modifier.align(Alignment.Center)
                         )
                     }
@@ -243,7 +245,7 @@ fun ReaderAppearancePanel(
                             Text("换图", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     } else {
-                        Text("相册\n背景", color = paper.textColor, fontSize = 11.sp, lineHeight = 14.sp, fontFamily = FontFamily.Serif)
+                        Text("相册\n背景", color = paper.textColor, fontSize = 11.sp, lineHeight = 14.sp, fontFamily = VresoSans)
                     }
                 }
             }
@@ -301,7 +303,7 @@ fun ReaderAppearancePanel(
                     Modifier.clip(CircleShape).background(paper.dividerColor)
                         .tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp - 0.5f).coerceIn(12f, 32f))) }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("A−", color = paper.textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+                ) { Text("A−", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                 Slider(
                     value = config.fontSizeSp,
                     onValueChange = { onChange(config.copy(fontSizeSp = (it * 2).toInt() / 2f)) },
@@ -313,7 +315,7 @@ fun ReaderAppearancePanel(
                     Modifier.clip(CircleShape).background(paper.dividerColor)
                         .tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp + 0.5f).coerceIn(12f, 32f))) }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("A+", color = paper.textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+                ) { Text("A+", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
             }
         }
 
@@ -321,7 +323,7 @@ fun ReaderAppearancePanel(
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("正文字体", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Text("+ 导入字体", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onPickCustomFont))
+                Text("+ 导入字体", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onPickCustomFont))
             }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -399,10 +401,10 @@ fun ReaderLayoutPanel(
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("排版", color = paper.textColor, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                Text("Layout", color = paper.mutedColor, fontSize = 11.5.sp, fontStyle = FontStyle.Italic, fontFamily = FontFamily.Serif, modifier = Modifier.padding(bottom = 1.dp))
+                Text("排版", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
+                Text("Layout", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
             }
-            Text("完成", color = accent, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
+            Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
         }
 
         // 左右边距（8 ~ 56 dp）
@@ -534,7 +536,7 @@ private fun LayoutSliderRow(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = paper.mutedColor, fontSize = 12.sp)
-            Text(valueLabel, color = paper.textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text(valueLabel, color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
@@ -560,7 +562,7 @@ private fun SlotSelectorRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(label, color = paper.mutedColor, fontSize = 11.5.sp, modifier = Modifier.width(42.dp))
+        Text(label, color = paper.mutedColor, fontSize = 12.sp, modifier = Modifier.width(42.dp))
         Row(
             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -616,10 +618,10 @@ fun ReaderStatsPanel(
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("阅读统计", color = paper.textColor, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                Text("Statistics", color = paper.mutedColor, fontSize = 11.5.sp, fontStyle = FontStyle.Italic, fontFamily = FontFamily.Serif, modifier = Modifier.padding(bottom = 1.dp))
+                Text("阅读统计", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
+                Text("Statistics", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
             }
-            Text("完成", color = accent, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
+            Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
         }
 
         // 3 个关键指标卡
@@ -639,7 +641,7 @@ fun ReaderStatsPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("近 7 天每日阅读时长", color = paper.textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text("近 7 天每日阅读时长", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     LegendDot("本机", accent, paper.mutedColor)
                     LegendDot("微信", pine, paper.mutedColor)
@@ -673,7 +675,7 @@ fun ReaderStatsPanel(
                                     else -> "—"
                                 },
                                 color = if (d.totalSeconds > 0) paper.textColor else paper.mutedColor,
-                                fontSize = 9.5.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1
                             )
                             Spacer(Modifier.height(4.dp))
@@ -706,7 +708,7 @@ fun ReaderStatsPanel(
                                 }
                             }
                             Spacer(Modifier.height(5.dp))
-                            Text(d.label, color = paper.mutedColor, fontSize = 10.sp, maxLines = 1)
+                            Text(d.label, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1)
                         }
                     }
                 }
@@ -731,9 +733,9 @@ private fun StatTileCard(
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(title, color = paper.mutedColor, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, color = accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif, maxLines = 1)
-        Text(subtitle, color = paper.mutedColor, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans, maxLines = 1)
+        Text(subtitle, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -741,7 +743,7 @@ private fun StatTileCard(
 private fun LegendDot(label: String, color: Color, textColor: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         Box(Modifier.size(6.dp).clip(CircleShape).background(color))
-        Text(label, color = textColor, fontSize = 10.sp)
+        Text(label, color = textColor, fontSize = 11.sp)
     }
 }
 

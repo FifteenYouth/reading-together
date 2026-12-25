@@ -13,6 +13,8 @@ import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.ui.theme.AccentLamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dengyeDataStore: DataStore<Preferences> by preferencesDataStore(name = "dengye_prefs")
 
@@ -27,8 +29,10 @@ data class StoredPrefs(
     val shelfHideCoreadBanner: Boolean = false,
     val shelfHideCoverMeta: Boolean = false,
     val hiddenBookIds: Set<String> = emptySet(),
+    val shelfGroups: List<String> = emptyList(),
+    val bookShelfGroupMap: Map<String, String> = emptyMap(),
     val defaultCoreadOn: Boolean = true,
-    val isAdmin: Boolean = true,
+    val isAdmin: Boolean = false,
     val readerFontSizeSp: Float = 18.5f,
     val readerLineHeight: Float = 1.9f,
     val readerParagraphSpacingDp: Float = 8f,
@@ -59,8 +63,8 @@ data class StoredPrefs(
     val authToken: String = "",
     val currentUserId: String = "",
     val currentUsername: String = "",
-    val currentDisplayName: String = "周远",
-    val currentMotto: String = "阅读是对时间的重新切割。",
+    val currentDisplayName: String = "",
+    val currentMotto: String = "",
     val currentAvatarUrl: String = "",
     val localAvatarPath: String = ""
 ) {
@@ -81,6 +85,8 @@ class AppPreferences(private val context: Context) {
         val SHELF_HIDE_COREAD_BANNER = booleanPreferencesKey("shelf_hide_coread_banner")
         val SHELF_HIDE_COVER_META = booleanPreferencesKey("shelf_hide_cover_meta")
         val HIDDEN_BOOK_IDS = stringPreferencesKey("hidden_book_ids_csv")
+        val SHELF_GROUPS_JSON = stringPreferencesKey("shelf_groups_json")
+        val BOOK_SHELF_GROUPS_JSON = stringPreferencesKey("book_shelf_groups_json")
         val COREAD_ON = booleanPreferencesKey("default_coread_on")
         val IS_ADMIN = booleanPreferencesKey("is_admin")
         val READER_FONT_SIZE = floatPreferencesKey("reader_font_size_sp")
@@ -122,6 +128,30 @@ class AppPreferences(private val context: Context) {
     val prefsFlow: Flow<StoredPrefs> = context.dengyeDataStore.data.map { p ->
         val hiddenCsv = p[Keys.HIDDEN_BOOK_IDS].orEmpty()
         val hiddenSet = hiddenCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val groupsList = runCatching {
+            val raw = p[Keys.SHELF_GROUPS_JSON].orEmpty()
+            if (raw.isBlank()) emptyList() else {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }.distinct()
+            }
+        }.getOrDefault(emptyList())
+        val groupMap = runCatching {
+            val raw = p[Keys.BOOK_SHELF_GROUPS_JSON].orEmpty()
+            if (raw.isBlank()) emptyMap() else {
+                val obj = JSONObject(raw)
+                buildMap {
+                    obj.keys().forEach { k ->
+                        val v = obj.optString(k).trim()
+                        if (v.isNotEmpty()) put(k, v)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
         StoredPrefs(
             isDark = p[Keys.IS_DARK] ?: false,
             accent = AccentLamp.fromKey(p[Keys.ACCENT]),
@@ -133,8 +163,10 @@ class AppPreferences(private val context: Context) {
             shelfHideCoreadBanner = p[Keys.SHELF_HIDE_COREAD_BANNER] ?: false,
             shelfHideCoverMeta = p[Keys.SHELF_HIDE_COVER_META] ?: false,
             hiddenBookIds = hiddenSet,
+            shelfGroups = groupsList,
+            bookShelfGroupMap = groupMap,
             defaultCoreadOn = p[Keys.COREAD_ON] ?: true,
-            isAdmin = p[Keys.IS_ADMIN] ?: true,
+            isAdmin = p[Keys.IS_ADMIN] ?: false,
             readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18.5f).coerceIn(12f, 32f),
             readerLineHeight = (p[Keys.READER_LINE_HEIGHT] ?: 1.9f).coerceIn(1.2f, 2.8f),
             readerParagraphSpacingDp = (p[Keys.READER_PARA_SPACING] ?: 8f).coerceIn(0f, 24f),
@@ -166,8 +198,16 @@ class AppPreferences(private val context: Context) {
             authToken = p[Keys.AUTH_TOKEN] ?: "",
             currentUserId = p[Keys.CURRENT_USER_ID] ?: "",
             currentUsername = p[Keys.CURRENT_USERNAME] ?: "",
-            currentDisplayName = p[Keys.CURRENT_DISPLAY_NAME]?.takeIf { it.isNotBlank() } ?: "周远",
-            currentMotto = p[Keys.CURRENT_MOTTO] ?: "阅读是对时间的重新切割。",
+            currentDisplayName = run {
+                val raw = p[Keys.CURRENT_DISPLAY_NAME].orEmpty()
+                val hasToken = !p[Keys.AUTH_TOKEN].isNullOrBlank()
+                if (!hasToken && raw == "周远") "" else raw
+            },
+            currentMotto = run {
+                val raw = p[Keys.CURRENT_MOTTO].orEmpty()
+                val hasToken = !p[Keys.AUTH_TOKEN].isNullOrBlank()
+                if (!hasToken && raw == "阅读是对时间的重新切割。") "" else raw
+            },
             currentAvatarUrl = p[Keys.CURRENT_AVATAR_URL] ?: "",
             localAvatarPath = p[Keys.LOCAL_AVATAR_PATH] ?: ""
         )
@@ -206,6 +246,17 @@ class AppPreferences(private val context: Context) {
     suspend fun setHiddenBookIds(ids: Set<String>) {
         context.dengyeDataStore.edit {
             it[Keys.HIDDEN_BOOK_IDS] = ids.joinToString(",")
+        }
+    }
+
+    suspend fun saveShelfGroups(groups: List<String>, mapping: Map<String, String>) {
+        val arr = JSONArray()
+        groups.distinct().forEach { arr.put(it) }
+        val obj = JSONObject()
+        mapping.forEach { (k, v) -> obj.put(k, v) }
+        context.dengyeDataStore.edit {
+            it[Keys.SHELF_GROUPS_JSON] = arr.toString()
+            it[Keys.BOOK_SHELF_GROUPS_JSON] = obj.toString()
         }
     }
 

@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -102,15 +105,15 @@ fun AuthScreen(
                     text = "00 / CLOUD ACCESS",
                     color = colors.text3,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = VresoSans,
                     letterSpacing = 1.6.sp
                 )
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(colors.chipBg)
-                        .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
+                        .border(0.75.dp, colors.glassBorder, CircleShape)
                         .tapScale(onDismiss),
                     contentAlignment = Alignment.Center
                 ) {
@@ -127,18 +130,18 @@ fun AuthScreen(
                         .background(colors.accent)
                 )
                 Text(
-                    text = "灯页云端书房",
+                    text = "Vreso 云端书房",
                     color = colors.text,
                     fontSize = 30.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Serif,
+                    fontFamily = VresoSans,
                     letterSpacing = 1.sp
                 )
                 Text(
-                    text = "DENGYE CLOUD MONOGRAPH · 跨设备书库、划线与多轮共读同步",
+                    text = "VRESO CLOUD MONOGRAPH · 跨设备书库、划线与多轮共读同步",
                     color = colors.text3,
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontFamily = VresoSans,
                     lineHeight = 17.sp
                 )
             }
@@ -161,7 +164,7 @@ fun AuthScreen(
                             text = serverHealthText,
                             color = colors.friendText,
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = VresoSans
                         )
                     }
                 }
@@ -183,9 +186,9 @@ fun AuthScreen(
                     Box(
                         modifier = Modifier
                             .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(CircleShape)
                             .background(colors.chipBg)
-                            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
+                            .border(0.75.dp, colors.glassBorder, CircleShape)
                             .tapScale {
                                 localError = null
                                 onTestServer(serverUrl)
@@ -196,7 +199,7 @@ fun AuthScreen(
                         if (isTestingServer) {
                             CircularProgressIndicator(color = colors.text, strokeWidth = 1.6.dp, modifier = Modifier.size(14.dp))
                         } else {
-                            Text("检测", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            Text("检测", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -238,7 +241,7 @@ fun AuthScreen(
                     Text(
                         text = if (showPassword) "隐藏" else "显示",
                         color = colors.text3,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier.tapScale { showPassword = !showPassword }
                     )
                 }) {
@@ -276,12 +279,12 @@ fun AuthScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(Color(0x16D63E26))
-                        .border(0.75.dp, Color(0x4DD63E26), RoundedCornerShape(8.dp))
+                        .border(0.75.dp, Color(0x4DD63E26), CircleShape)
                         .padding(horizontal = 13.dp, vertical = 10.dp)
                 ) {
-                    Text(displayError, color = Color(0xFFD63E26), fontSize = 12.5.sp, lineHeight = 18.sp)
+                    Text(displayError, color = Color(0xFFD63E26), fontSize = 13.sp, lineHeight = 18.sp)
                 }
             }
 
@@ -290,7 +293,7 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(CircleShape)
                     .background(colors.text)
                     .tapScale {
                         if (isSubmitting) return@tapScale
@@ -324,7 +327,7 @@ fun AuthScreen(
                     Text(
                         text = if (mode == 0) "登录书房" else "创建账号并进入",
                         color = colors.bgSolid,
-                        fontSize = 14.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.6.sp
                     )
@@ -342,7 +345,7 @@ fun AuthScreen(
                 Text(
                     text = "暂不登录，先离线使用本地书架",
                     color = colors.text3,
-                    fontSize = 12.5.sp
+                    fontSize = 13.sp
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -384,11 +387,11 @@ internal fun ModernTextField(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (singleLine) 44.dp else 72.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.bgSolid)
-            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
-            .padding(horizontal = 13.dp),
+            .height(if (singleLine) 46.dp else 78.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.glassPill)
+            .border(0.85.dp, colors.glassBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp),
         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
     ) {
         val padMod = if (singleLine) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(vertical = 10.dp)
@@ -397,7 +400,7 @@ internal fun ModernTextField(
                 text = placeholder,
                 color = colors.text3,
                 fontSize = 13.sp,
-                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.SansSerif,
+                fontFamily = if (monospace) VresoSans else FontFamily.SansSerif,
                 modifier = padMod
             )
         }
@@ -408,8 +411,8 @@ internal fun ModernTextField(
             visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(
                 color = colors.text,
-                fontSize = 13.5.sp,
-                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.SansSerif
+                fontSize = 14.sp,
+                fontFamily = if (monospace) VresoSans else FontFamily.SansSerif
             ),
             cursorBrush = SolidColor(colors.accent),
             modifier = padMod

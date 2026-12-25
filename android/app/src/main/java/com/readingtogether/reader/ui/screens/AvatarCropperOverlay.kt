@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -268,8 +270,8 @@ fun AvatarCropperOverlay(
                         Text(
                             text = "AVATAR / CROP",
                             color = Color(0x99FFFFFF),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontFamily = VresoSans,
                             letterSpacing = 1.8.sp
                         )
                         Text(
@@ -313,8 +315,8 @@ fun AvatarCropperOverlay(
                         Text(
                             text = String.format(java.util.Locale.US, "%.1fx", userScale),
                             color = Color(0xCCFFFFFF),
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontFamily = VresoSans,
                             modifier = Modifier.width(34.dp)
                         )
                         Slider(
@@ -355,9 +357,9 @@ fun AvatarCropperOverlay(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(Color(0x1EFFFFFF))
-                                .border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
+                                .border(0.8.dp, Color(0x38FFFFFF), CircleShape)
                                 .tapScale(onCancel),
                             contentAlignment = Alignment.Center
                         ) {
@@ -367,7 +369,7 @@ fun AvatarCropperOverlay(
                             modifier = Modifier
                                 .weight(1.4f)
                                 .height(46.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(colors.accent)
                                 .tapScale {
                                     val target = activeBitmap ?: return@tapScale

@@ -46,7 +46,10 @@ data class BookItem(
 
 data class ChapterPreview(
     val title: String,
-    val noteCount: Int
+    val noteCount: Int,
+    val depth: Int = 0,
+    val chapterIndex: Int = 0,
+    val isSectionOnly: Boolean = false
 )
 
 data class MemberItem(
@@ -68,226 +71,22 @@ enum class AppTab(val label: String) {
     PROFILE("我的")
 }
 
-object SeedData {
-    val books: List<BookItem> = listOf(
-        BookItem(
-            id = "siddhartha",
-            title = "悉达多",
-            author = "赫尔曼·黑塞",
-            translator = "姜乙",
-            publisher = "天津人民出版社",
-            words = "7.4 万字",
-            category = "哲学",
-            kicker = "01 / SIDDHARTHA",
-            bgTop = Color(0xFF1D40A8),
-            bgBottom = Color(0xFF122668),
-            spineBg = Color(0xFF1A3894),
-            aura = Color(0xFF4C7BFF),
-            motif = CoverMotif.RIVER,
-            inShelf = true,
-            progress = 32.4f,
-            lastRead = "今天 19:52",
-            currentChapter = 0,
-            coread = true,
-            coreadDay = 9,
-            friendName = "林屿",
-            friendInitial = "林",
-            friendProgress = 64.0f,
-            wereadProgress = 71.2f,
-            wereadSyncAt = "今天 19:40",
-            intro = "婆罗门之子悉达多厌倦了被传授的教义，与好友一同出走，在苦行、爱欲、财富与摆渡人的河声之中，用自己的一生去体验什么是真正无法言传的智慧。"
-        ),
-        BookItem(
-            id = "invisible-cities",
-            title = "看不见的城市",
-            author = "伊塔洛·卡尔维诺",
-            translator = "张密",
-            publisher = "译林出版社",
-            words = "8.9 万字",
-            category = "文学",
-            kicker = "02 / INVISIBLE CITIES",
-            bgTop = Color(0xFF9C3022),
-            bgBottom = Color(0xFF621B12),
-            spineBg = Color(0xFF8C2A1E),
-            aura = Color(0xFFE85A3F),
-            motif = CoverMotif.ARCH,
-            inShelf = true,
-            progress = 58.2f,
-            lastRead = "昨天 23:14",
-            currentChapter = 1,
-            coread = true,
-            coreadDay = 14,
-            friendName = "沈清",
-            friendInitial = "沈",
-            friendProgress = 52.8f,
-            wereadProgress = 58.2f,
-            wereadSyncAt = "昨天 22:30",
-            intro = "马可·波罗在衰老的忽必烈汗御前，描绘五十五座只存在于记忆、欲望、符号与倒影里的城市。每座城都是一面镜子，照见我们各自心里那座未曾抵达的威尼斯。"
-        ),
-        BookItem(
-            id = "arguna",
-            title = "额尔古纳河右岸",
-            displayTitle = "额尔古纳\n河右岸",
-            author = "迟子建",
-            publisher = "人民文学出版社",
-            words = "18.6 万字",
-            category = "文学",
-            kicker = "03 / ARGUNA RIVER",
-            bgTop = Color(0xFF1F332C),
-            bgBottom = Color(0xFF111C18),
-            spineBg = Color(0xFF1E3029),
-            aura = Color(0xFF45A17D),
-            motif = CoverMotif.SUN,
-            inShelf = true,
-            progress = 18.7f,
-            lastRead = "3 天前",
-            currentChapter = 0,
-            coread = false,
-            wereadProgress = 18.7f,
-            wereadSyncAt = "3 天前",
-            intro = "一位九旬鄂温克族女酋长在绵绵细雨中回望百年迁徙，讲述驯鹿、篝火、萨满鼓声与雪夜里不肯熄灭的生命尊严。"
-        ),
-        BookItem(
-            id = "tokyo-8m",
-            title = "东京八平米",
-            author = "吉井忍",
-            publisher = "上海三联书店",
-            words = "11.2 万字",
-            category = "随笔",
-            kicker = "04 / TOKYO 8㎡",
-            bgTop = Color(0xFFEDEDEA),
-            bgBottom = Color(0xFFDADAD4),
-            spineBg = Color(0xFF2E3036),
-            aura = Color(0xFFD63E26),
-            lightInk = true,
-            motif = CoverMotif.WINDOW,
-            inShelf = true,
-            progress = 86.5f,
-            lastRead = "前天 08:25",
-            currentChapter = 2,
-            coread = false,
-            wereadProgress = 86.5f,
-            wereadSyncAt = "前天 08:30",
-            intro = "住在东京老街一间没有浴室、没有冰箱的八平米榻榻米小屋里，把整个城市当成自己的客厅、澡堂与书房。"
-        ),
-        BookItem(
-            id = "stars-mankind",
-            title = "人类群星闪耀时",
-            displayTitle = "人类群星\n闪耀时",
-            author = "斯蒂芬·茨威格",
-            translator = "舒昌善",
-            publisher = "生活·读书·新知三联书店",
-            words = "16.4 万字",
-            category = "社科",
-            kicker = "05 / STERNSTUNDEN",
-            bgTop = Color(0xFF16181E),
-            bgBottom = Color(0xFF0A0B0E),
-            spineBg = Color(0xFF181B22),
-            aura = Color(0xFF5B87FF),
-            motif = CoverMotif.ORBIT,
-            inShelf = true,
-            progress = 0f,
-            lastRead = "尚未翻开",
-            currentChapter = 0,
-            coread = false,
-            wereadProgress = 0f,
-            wereadSyncAt = "未同步",
-            intro = "十四篇历史特写，聚焦于那些改变人类命运的刹那：一艘驶向新大陆的帆船、一部在大教堂里诞生的清唱剧、一根横跨大西洋的电缆。"
-        ),
-        BookItem(
-            id = "fusheng",
-            title = "浮生六记",
-            author = "沈复",
-            publisher = "中华书局",
-            words = "4.8 万字",
-            category = "随笔",
-            kicker = "06 / SIX RECORDS",
-            bgTop = Color(0xFF343842),
-            bgBottom = Color(0xFF1E2128),
-            spineBg = Color(0xFF2D313A),
-            aura = Color(0xFF8C96AA),
-            motif = CoverMotif.MOON,
-            inShelf = true,
-            progress = 100f,
-            lastRead = "上周读完",
-            currentChapter = 2,
-            coread = true,
-            coreadDay = 21,
-            friendName = "林屿",
-            friendInitial = "林",
-            friendProgress = 100f,
-            wereadProgress = 100f,
-            wereadSyncAt = "12 月 16 日",
-            intro = "布衣菜饭，可乐终身。清代文人沈复以极平淡的笔墨记下与妻子芸娘的闺房琐事、园林情趣与漂泊坎坷。"
-        ),
-        BookItem(
-            id = "walden",
-            title = "瓦尔登湖",
-            author = "亨利·戴维·梭罗",
-            translator = "徐迟",
-            publisher = "上海译文出版社",
-            words = "22.3 万字",
-            category = "随笔",
-            kicker = "07 / WALDEN",
-            bgTop = Color(0xFF284148),
-            bgBottom = Color(0xFF152428),
-            spineBg = Color(0xFF253C42),
-            aura = Color(0xFF4EA2B5),
-            motif = CoverMotif.RIVER,
-            inShelf = false,
-            progress = 0f,
-            lastRead = "未读",
-            coread = true,
-            friendName = "沈清",
-            friendInitial = "沈",
-            intro = "梭罗在瓦尔登湖畔自建木屋独居两年又两个月，以清澈的文字记下季节轮转、劳作节制与对现代生活的温柔发问。"
-        ),
-        BookItem(
-            id = "plague",
-            title = "鼠疫",
-            author = "阿尔贝·加缪",
-            translator = "刘方",
-            publisher = "上海译文出版社",
-            words = "19.8 万字",
-            category = "哲学",
-            kicker = "08 / LA PESTE",
-            bgTop = Color(0xFF48443C),
-            bgBottom = Color(0xFF25231E),
-            spineBg = Color(0xFF3F3B34),
-            aura = Color(0xFFD99A3B),
-            motif = CoverMotif.ARCH,
-            inShelf = false,
-            progress = 0f,
-            lastRead = "未读",
-            coread = false,
-            intro = "北非小城奥兰骤然被鼠疫封锁，医生里厄与一群普通市民在荒诞与孤立中守住诚实、尊严与彼此的体温。"
-        )
-    )
+data class MetadataScrapeOptions(
+    val applyTitle: Boolean = true,
+    val applyAuthor: Boolean = true,
+    val applyPublisher: Boolean = true,
+    val applyIntro: Boolean = false,
+    val applyCover: Boolean = false,
+    val bindWeReadId: Boolean = true
+)
 
-    val chapters: List<ChapterPreview> = listOf(
-        ChapterPreview("第一卷 · 庭院里的清晨与微光", 3),
-        ChapterPreview("第二卷 · 河边的石阶与摆渡人", 1),
-        ChapterPreview("第三卷 · 听见时间的回声", 1)
-    )
-
-    val members: List<MemberItem> = listOf(
-        MemberItem("u1", "周远", "周", Color(0xFFD63E26), "阅读是对时间的重新切割。", isAdmin = true, isMe = true, username = "zhouyuan"),
-        MemberItem("u2", "林屿", "林", Color(0xFF1E4DD8), "偏爱非虚构、现代诗与建筑随笔。", isAdmin = false, username = "linyu"),
-        MemberItem("u3", "沈清", "沈", Color(0xFF1E6B52), "克制阅读，持续记录。", isAdmin = false, username = "shenqing")
-    )
-
-    val heatmapPattern: List<Int> = listOf(
-        0, 1, 2, 0, 3, 2, 1,
-        1, 0, 2, 4, 3, 1, 2,
-        0, 0, 1, 2, 3, 4, 2,
-        2, 1, 0, 2, 3, 2, 1,
-        1, 3, 4, 2, 2, 0, 1,
-        0, 2, 3, 1, 4, 3, 2,
-        2, 1, 3, 2, 1, 2, 0,
-        1, 2, 4, 3, 2, 3, 1,
-        0, 1, 2, 3, 4, 2, 3,
-        2, 3, 2, 4, 3, 1, 2,
-        1, 2, 3, 2, 4, 3, 2,
-        3, 2, 4, 3, 2, 3, 4
-    )
-}
+internal val LEGACY_DEMO_BOOK_IDS: Set<String> = setOf(
+    "siddhartha",
+    "invisible-cities",
+    "arguna",
+    "tokyo-8m",
+    "stars-mankind",
+    "fusheng",
+    "walden",
+    "plague"
+)

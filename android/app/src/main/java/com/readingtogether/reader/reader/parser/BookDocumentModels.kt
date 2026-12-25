@@ -50,11 +50,19 @@ sealed interface ReaderBlock {
     data object Divider : ReaderBlock
 }
 
+data class TocNode(
+    val title: String,
+    val chapterIndex: Int,
+    val depth: Int = 0,
+    val isSectionOnly: Boolean = false
+)
+
 data class ParsedChapter(
     val index: Int,
     val title: String,
     val blocks: List<ReaderBlock>,
-    val totalChars: Int
+    val totalChars: Int,
+    val depth: Int = 0
 )
 
 data class ReaderDocument(
@@ -62,8 +70,15 @@ data class ReaderDocument(
     val title: String,
     val author: String,
     val chapters: List<ParsedChapter>,
-    val epubFilePath: String? = null
-)
+    val epubFilePath: String? = null,
+    val tocNodes: List<TocNode> = emptyList()
+) {
+    fun resolvedTocNodes(): List<TocNode> =
+        if (tocNodes.isNotEmpty()) tocNodes
+        else chapters.map { ch ->
+            TocNode(title = ch.title, chapterIndex = ch.index, depth = ch.depth)
+        }
+}
 
 data class ImportedBookMeta(
     val title: String,

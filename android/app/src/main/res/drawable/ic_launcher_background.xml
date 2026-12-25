@@ -4,27 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- 哑光黑曜石建筑底色 -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="18"
-                android:startY="12"
-                android:endX="94"
-                android:endY="102">
-                <item android:offset="0" android:color="#FF191B21" />
-                <item android:offset="0.58" android:color="#FF101216" />
-                <item android:offset="1" android:color="#FF0B0C0F" />
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0" android:color="#FFF3F2F0" />
+                <item android:offset="0.55" android:color="#FFF0EFED" />
+                <item android:offset="1" android:color="#FFEAE8E5" />
             </gradient>
         </aapt:attr>
     </path>
-
-    <!-- 极细瑞士网格中轴刻度线 -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,0 L54,108"
-        android:strokeWidth="0.6"
-        android:strokeColor="#18FFFFFF" />
 </vector>

@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
+
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,6 +50,7 @@ import com.readingtogether.reader.data.MemberItem
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.ui.components.CameraIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
+import com.readingtogether.reader.ui.components.DengyeUserAvatar
 import com.readingtogether.reader.ui.components.GlassCard
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.MacSwitch
@@ -97,7 +100,7 @@ fun UserAvatarView(
                 color = Color(0xFFFFFFFF),
                 fontSize = fontSizeSp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Serif
+                fontFamily = VresoSans
             )
         }
     }
@@ -124,13 +127,17 @@ fun ProfileScreen(
     ) {
         // 个人档案卡（真实裁剪头像 / 昵称 / @username / 签名）
         item(key = "card") {
-            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                onClick = onPickAvatar
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.size(64.dp).tapScale(onPickAvatar)) {
+                    Box(modifier = Modifier.size(64.dp)) {
                         UserAvatarView(
                             localPath = state.localAvatarPath,
                             initial = state.currentUserInitial,
@@ -160,25 +167,26 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = state.currentDisplayName,
+                                text = state.currentDisplayName.ifBlank { if (state.isCloudSignedIn) state.currentUsername else "离线读者" },
                                 color = colors.text,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Serif,
+                                fontFamily = VresoSans,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(CircleShape)
                                     .background(if (isAdmin) colors.accentSoft else colors.chipBg)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = if (isAdmin) "ADMIN" else "READER",
                                     color = if (isAdmin) colors.accent else colors.text3,
-                                    fontSize = 9.5.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontFamily = VresoSans,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -188,13 +196,13 @@ fun ProfileScreen(
                                 text = "@${state.currentUsername}",
                                 color = colors.text3,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = VresoSans
                             )
                         }
                         Text(
-                            text = state.currentMotto.ifBlank { "阅读是对时间的重新切割。" },
+                            text = state.currentMotto.ifBlank { if (state.isCloudSignedIn) "尚未填写签名" else "点击上方或下方登录云端书房" },
                             color = colors.text2,
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -205,7 +213,7 @@ fun ProfileScreen(
 
         // 云端账号状态条（未登录一键登录/注册，已登录一键全量同步）
         item(key = "cloud-bar") {
-            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,7 +227,7 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(if (state.isCloudSignedIn) colors.friendSoft else colors.chipBg),
                             contentAlignment = Alignment.Center
                         ) {
@@ -232,7 +240,7 @@ fun ProfileScreen(
                             Text(
                                 text = if (state.isCloudSignedIn) "已连接云端书房" else "未登录云端账号",
                                 color = colors.text,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
@@ -240,7 +248,7 @@ fun ProfileScreen(
                                 else "登录后同步共享书库、进度、划线与共读",
                                 color = colors.text3,
                                 fontSize = 11.sp,
-                                fontFamily = if (state.isCloudSignedIn) FontFamily.Monospace else FontFamily.SansSerif,
+                                fontFamily = if (state.isCloudSignedIn) VresoSans else FontFamily.SansSerif,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -249,7 +257,7 @@ fun ProfileScreen(
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(CircleShape)
                             .background(if (state.isCloudSignedIn) colors.text else colors.accent)
                             .tapScale {
                                 if (state.isCloudSignedIn) onSyncCloud() else onOpenAuth()
@@ -291,13 +299,13 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
+                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(22.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "TOTAL HOURS",
                             color = colors.text3,
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontFamily = VresoSans,
                             letterSpacing = 1.sp
                         )
                         Row(verticalAlignment = Alignment.Bottom) {
@@ -306,7 +314,7 @@ fun ProfileScreen(
                                 color = colors.text,
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = VresoSans
                             )
                             Spacer(Modifier.width(3.dp))
                             Text("h", color = colors.text2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 3.dp))
@@ -320,13 +328,13 @@ fun ProfileScreen(
                         )
                     }
                 }
-                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
+                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(22.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "STREAK",
                             color = colors.text3,
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontFamily = VresoSans,
                             letterSpacing = 1.sp
                         )
                         Row(verticalAlignment = Alignment.Bottom) {
@@ -335,7 +343,7 @@ fun ProfileScreen(
                                 color = colors.text,
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = VresoSans
                             )
                             Spacer(Modifier.width(3.dp))
                             Text("d", color = colors.text2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 3.dp))
@@ -348,15 +356,15 @@ fun ProfileScreen(
 
         // 12 周阅读矩阵（现代主义方格）
         item(key = "heatmap") {
-            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("阅读矩阵", color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text("12 WEEKS", color = colors.text3, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
+                        Text("阅读矩阵", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("12 WEEKS", color = colors.text3, fontSize = 11.sp, fontFamily = VresoSans, letterSpacing = 1.2.sp)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -380,7 +388,7 @@ fun ProfileScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(2.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(cellColor)
                                     )
                                 }
@@ -394,7 +402,7 @@ fun ProfileScreen(
         // 微信读书速览卡
         item(key = "weread") {
             val connected = state.isWeReadConnected
-            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -407,7 +415,7 @@ fun ProfileScreen(
                                 ?: if (connected) "${state.wereadUserName.ifBlank { "已连接" }} · ${state.wereadLastSyncLabel}"
                                 else "配置 API Key 单向同步读时与划线",
                             color = colors.text3,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -415,9 +423,9 @@ fun ProfileScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(CircleShape)
                                 .background(colors.chipBg)
-                                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(6.dp))
+                                .border(0.75.dp, colors.glassBorder, CircleShape)
                                 .tapScale(onOpenWeReadConfig)
                                 .padding(horizontal = 11.dp, vertical = 7.dp)
                         ) {
@@ -425,7 +433,7 @@ fun ProfileScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(CircleShape)
                                 .background(if (connected) colors.text else colors.chipBg)
                                 .tapScale(onSyncWeRead)
                                 .padding(horizontal = 11.dp, vertical = 7.dp)
@@ -446,7 +454,7 @@ fun ProfileScreen(
         item(key = "settings-entry") {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(22.dp),
                 onClick = onOpenSettings
             ) {
                 Row(
@@ -458,7 +466,7 @@ fun ProfileScreen(
                         SettingsIcon(tint = colors.text, size = 18.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("全部设置与账号管理", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("个人资料 · 密码 · 服务器 · 外观 · 管理员控制台", color = colors.text3, fontSize = 11.5.sp)
+                            Text("个人资料 · 密码 · 服务器 · 外观 · 管理员控制台", color = colors.text3, fontSize = 12.sp)
                         }
                     }
                     ChevronRightIcon(tint = colors.text3, size = 16.dp)
@@ -477,8 +485,8 @@ fun ProfileScreen(
                 Text(
                     text = "REPLAY OPENING SEQUENCE",
                     color = colors.text3.copy(alpha = 0.7f),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontFamily = VresoSans,
                     letterSpacing = 1.6.sp
                 )
             }
@@ -529,7 +537,7 @@ fun WeReadConfigSheet(
         Text(
             text = "粘贴微信读书 Agent API Key（通常以 wrk- 开头）。连接后仅单向拉取阅读时长、进度、划线与书城元数据。",
             color = colors.text2,
-            fontSize = 12.5.sp,
+            fontSize = 13.sp,
             lineHeight = 19.sp
         )
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -539,7 +547,7 @@ fun WeReadConfigSheet(
         Text(
             text = if (showAdvanced) "隐藏网关地址" else "自定义网关地址（默认官方）",
             color = colors.text3,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             modifier = Modifier.tapScale { showAdvanced = !showAdvanced }
         )
         if (showAdvanced) {
@@ -549,9 +557,9 @@ fun WeReadConfigSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(CircleShape)
                     .background(Color(0x16D63E26))
-                    .border(0.75.dp, Color(0x4DD63E26), RoundedCornerShape(8.dp))
+                    .border(0.75.dp, Color(0x4DD63E26), CircleShape)
                     .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 Text(errorMessage, color = Color(0xFFD63E26), fontSize = 12.sp)
@@ -561,9 +569,9 @@ fun WeReadConfigSheet(
             if (isConnected) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(colors.chipBg)
-                        .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
+                        .border(0.75.dp, colors.glassBorder, CircleShape)
                         .tapScale(onDisconnect)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center
@@ -574,13 +582,13 @@ fun WeReadConfigSheet(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(CircleShape)
                     .background(colors.accent)
                     .tapScale { if (!isTesting) onSaveAndTest(apiKey, gatewayUrl) }
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (isTesting) "验证连接中…" else "验证并连接", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (isTesting) "验证连接中…" else "验证并连接", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -608,7 +616,7 @@ fun RolesManageSheet(
         Text(
             text = "书库中的电子书仅由管理员上传。关闭管理员权限后，对方书库页将隐藏上传入口。",
             color = colors.text2,
-            fontSize = 12.5.sp,
+            fontSize = 13.sp,
             lineHeight = 19.sp
         )
         members.forEach { m ->
@@ -627,12 +635,12 @@ fun RolesManageSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    UserAvatarView(
-                        localPath = m.localAvatarPath,
+                    DengyeUserAvatar(
                         initial = m.initial,
-                        accent = if (m.isMe) colors.accent else m.color,
-                        sizeDp = 38.dp,
-                        fontSizeSp = 15.sp
+                        fallbackColor = if (m.isMe) colors.accent else m.color,
+                        localPath = m.localAvatarPath,
+                        avatarUrl = m.avatarUrl,
+                        size = 38.dp
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -645,8 +653,8 @@ fun RolesManageSheet(
                         Text(
                             text = handle + if (m.isAdmin) "管理员" else "成员",
                             color = colors.text3,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontSize = 12.sp,
+                            fontFamily = VresoSans
                         )
                     }
                 }

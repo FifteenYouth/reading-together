@@ -61,7 +61,8 @@ data class WeReadProgress(
     val chapterOffset: Int?,
     val readingTime: Long,
     val recordReadingTime: Long,
-    val updateTime: Long
+    val updateTime: Long,
+    val finishTime: Long = 0L
 )
 
 data class WeReadDailyEntry(
@@ -71,7 +72,10 @@ data class WeReadDailyEntry(
 
 data class WeReadReadInfo(
     val totalReadingTime: Long,
-    val dailyEntries: List<WeReadDailyEntry>
+    val dailyEntries: List<WeReadDailyEntry>,
+    val finishedDate: Long = 0L,
+    val underlineCount: Int = 0,
+    val reviewCount: Int = 0
 )
 
 data class WeReadBookmarkItem(
@@ -274,22 +278,23 @@ class WeReadClient(
     suspend fun fetchProgress(bookId: String): WeReadProgress? {
         val j = call("/book/getprogress", mapOf("bookId" to bookId))
         val b = j.optJSONObject("book") ?: return null
+        val finishTime = optLong(b, "finishTime") ?: 0L
         val rawProg = optDouble(b, "progress") ?: 0.0
-        val clamped = rawProg.toFloat().coerceIn(0f, 100f)
+        val clamped = if (finishTime > 0L && rawProg <= 0.0) 100f else rawProg.toFloat().coerceIn(0f, 100f)
         return WeReadProgress(
             progress = clamped,
             chapterUid = optLong(b, "chapterUid"),
             chapterOffset = optLong(b, "chapterOffset")?.toInt(),
             readingTime = optLong(b, "readingTime") ?: 0L,
             recordReadingTime = optLong(b, "recordReadingTime") ?: 0L,
-            updateTime = optLong(b, "updateTime") ?: 0L
+            updateTime = optLong(b, "updateTime") ?: 0L,
+            finishTime = finishTime
         )
     }
 
     suspend fun fetchReadInfo(bookId: String): WeReadReadInfo {
         val j = call("/book/readinfo", mapOf("bookId" to bookId))
         val detail = j.optJSONObject("readDetail")
-        val total = optLong(detail, "totalReadingTime") ?: optLong(j, "readingTime") ?: 0L
         val dailySums = linkedMapOf<String, Long>()
         val dataArr = detail?.optJSONArray("data")
         if (dataArr != null) {
@@ -305,9 +310,17 @@ class WeReadClient(
                 dailySums[dateKey] = (dailySums[dateKey] ?: 0L) + rawTime.coerceAtLeast(0L)
             }
         }
+        val total = maxOf(
+            optLong(detail, "totalReadingTime") ?: 0L,
+            optLong(j, "readingTime") ?: 0L,
+            dailySums.values.sum()
+        )
         return WeReadReadInfo(
             totalReadingTime = total.coerceAtLeast(0L),
-            dailyEntries = dailySums.entries.map { WeReadDailyEntry(it.key, it.value) }
+            dailyEntries = dailySums.entries.map { WeReadDailyEntry(it.key, it.value) },
+            finishedDate = optLong(j, "finishedDate") ?: 0L,
+            underlineCount = (optLong(j, "underlineCount") ?: 0L).toInt(),
+            reviewCount = (optLong(j, "reviewCount") ?: 0L).toInt()
         )
     }
 
