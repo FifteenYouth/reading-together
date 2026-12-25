@@ -61,23 +61,25 @@ object EpubParser {
 
     private val LEAF_BLOCK_TAGS = setOf("p", "h1", "h2", "h3", "h4", "h5", "h6", "li")
 
-    fun inspectMeta(file: File): Result<ImportedBookMeta> = runCatching {
+    fun inspectMeta(file: File, fallbackTitle: String = file.nameWithoutExtension): Result<ImportedBookMeta> = runCatching {
         ZipFile(file).use { zip ->
             val pkg = parsePackage(zip)
             val parsed = parseChaptersFromPackage(zip, pkg)
             val chapters = parsed.chapters
-            val coverBytes = pkg.coverPath?.let { readEntryBytes(zip, it) }
+            require(chapters.isNotEmpty()) { "未找到可阅读的 EPUB 正文" }
+            val coverBytes = pkg.coverPath?.let { readCoverBytes(zip, it) }
             val totalChars = chapters.sumOf { it.totalChars }
             val wordText = formatWordCount(totalChars)
             ImportedBookMeta(
-                title = pkg.title.ifBlank { file.nameWithoutExtension },
-                author = pkg.author.ifBlank { "佚名" },
-                publisher = pkg.publisher.ifBlank { "本地导入" },
+                title = pkg.title.ifBlank { fallbackTitle },
+                author = pkg.author.ifBlank { "未知作者" },
+                publisher = pkg.publisher.ifBlank { "未提供" },
                 intro = pkg.description.ifBlank { "从本地导入的 EPUB 电子书，共 ${chapters.size} 章。" },
                 wordCountText = wordText,
                 chapterCount = chapters.size.coerceAtLeast(1),
                 format = "EPUB",
-                coverBytes = coverBytes
+                coverBytes = coverBytes,
+                translator = pkg.translator
             )
         }
     }
@@ -86,21 +88,9 @@ object EpubParser {
         ZipFile(file).use { zip ->
             val pkg = parsePackage(zip)
             val parsed = parseChaptersFromPackage(zip, pkg)
-            val safeChapters = if (parsed.chapters.isEmpty()) {
-                listOf(
-                    ParsedChapter(
-                        index = 0,
-                        title = pkg.title.ifBlank { file.nameWithoutExtension },
-                        blocks = listOf(ReaderBlock.Paragraph("未能从此 EPUB 文件中提取到正文内容，可能使用了 DRM 加密或特殊图片排版格式。")),
-                        totalChars = 38
-                    )
-                )
-            } else {
-                parsed.chapters
-            }
-            val safeToc = if (parsed.tocNodes.isNotEmpty() && parsed.chapters.isNotEmpty()) {
-                parsed.tocNodes
-            } else {
+            require(parsed.chapters.isNotEmpty()) { "未能从 EPUB 提取正文，文件可能已损坏或加密" }
+            val safeChapters = parsed.chapters
+            val safeToc = parsed.tocNodes.ifEmpty {
                 safeChapters.map { TocNode(title = it.title, chapterIndex = it.index, depth = it.depth) }
             }
             ReaderDocument(
@@ -130,6 +120,7 @@ object EpubParser {
     private data class EpubPackage(
         val title: String,
         val author: String,
+        val translator: String,
         val publisher: String,
         val description: String,
         val opfDir: String,
@@ -156,10 +147,19 @@ object EpubParser {
         val opfDoc = Jsoup.parse(opfXml, "", Parser.xmlParser())
 
         val title = opfDoc.selectFirst("dc|title, title")?.text()?.trim().orEmpty()
-        val author = opfDoc.select("dc|creator, creator")
-            .map { it.text().trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString(" / ")
+        // EPUB 2 puts MARC roles on creators/contributors; EPUB 3 refines a contributor's id.
+        val refinedRoles = opfDoc.select("metadata meta[property=role][refines]").groupBy(
+            { it.attr("refines").removePrefix("#") }, { it.text().trim().lowercase(Locale.ROOT) })
+        fun roles(person: Element): Set<String> =
+            (listOf(person.attr("opf:role"), person.attr("role")).map { it.trim().lowercase(Locale.ROOT) } +
+                refinedRoles[person.id()].orEmpty()).filter { it.isNotEmpty() }.toSet()
+        fun isTranslator(person: Element) = roles(person).any { it == "trl" || it == "translator" }
+        val people = opfDoc.select("dc|creator, creator, dc|contributor, contributor")
+        fun names(group: List<Element>) = group.map { it.text().trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" / ")
+        val author = names(people.filter { person ->
+            !isTranslator(person) && (person.tagName().substringAfterLast(':').equals("creator", true) || "aut" in roles(person))
+        })
+        val translator = names(people.filter(::isTranslator))
         val publisher = opfDoc.selectFirst("dc|publisher, publisher")?.text()?.trim().orEmpty()
         val rawDesc = opfDoc.selectFirst("dc|description, description")?.text()?.trim().orEmpty()
         val description = Jsoup.parse(rawDesc).text().trim()
@@ -189,12 +189,15 @@ object EpubParser {
 
         // Cover
         val coverIdMeta = opfDoc.select("meta[name=cover]").firstOrNull()?.attr("content")?.trim()
-        val coverItem = manifest.values.firstOrNull { it.properties.contains("cover-image", true) }
-            ?: coverIdMeta?.let { manifest[it] }
+        val guideCover = opfDoc.select("guide > reference").firstOrNull { it.attr("type").equals("cover", true) }
+            ?.attr("href")?.takeIf { it.isNotBlank() }?.let { resolveZipPath(opfDir, it) }
+        val coverPath = manifest.values.firstOrNull { it.properties.contains("cover-image", true) }?.resolvedPath
+            ?: coverIdMeta?.let { manifest[it]?.resolvedPath }
+            ?: guideCover
             ?: manifest.values.firstOrNull {
                 it.mediaType.startsWith("image/") &&
                     (it.id.contains("cover", true) || it.resolvedPath.contains("cover", true))
-            }
+            }?.resolvedPath
 
         // TOC：优先选取层级更完整（maxDepth > 0）或条目更丰富的目录来源（nav.xhtml / toc.ncx）
         val navItem = manifest.values.firstOrNull { it.properties.contains("nav", true) }
@@ -226,6 +229,7 @@ object EpubParser {
         return EpubPackage(
             title = title,
             author = author,
+            translator = translator,
             publisher = publisher,
             description = description,
             opfDir = opfDir,
@@ -233,7 +237,7 @@ object EpubParser {
             spine = spine,
             tocEntries = tocEntries,
             navPathKey = navItem?.resolvedPath?.let { normalizeKey(it) },
-            coverPath = coverItem?.resolvedPath,
+            coverPath = coverPath,
             cssSignals = cssSignals
         )
     }
@@ -416,17 +420,20 @@ object EpubParser {
     private fun parseChaptersFromPackage(zip: ZipFile, pkg: EpubPackage): ParsedEpubBody {
         // 先收集跨文件注释定义（如独立的 notes.xhtml / footnotes.xhtml），键为 `normalizedPath#id`
         val crossFileFootnotes = linkedMapOf<String, String>()
-        val spineDocs = pkg.spine.mapNotNull { item ->
-            val html = readEntryText(zip, item.resolvedPath) ?: return@mapNotNull null
+        // A large novel used to retain every chapter's Jsoup DOM at once. Make two bounded
+        // passes instead: gather cross-file footnotes, then retain only parsed reader blocks.
+        for (item in pkg.spine) {
+            val html = readEntryText(zip, item.resolvedPath) ?: continue
             val doc = Jsoup.parse(html, "", Parser.htmlParser())
             extractFootnoteDefinitions(doc, normalizeKey(item.resolvedPath), crossFileFootnotes)
-            item to doc
         }
 
         val tocByPath = pkg.tocEntries.filter { !it.isSectionOnly && it.pathKey.isNotEmpty() }.groupBy { it.pathKey }
         val entryToChapterIndex = mutableMapOf<String, Int>()
         val chapters = mutableListOf<ParsedChapter>()
-        for ((item, doc) in spineDocs) {
+        for (item in pkg.spine) {
+            val html = readEntryText(zip, item.resolvedPath) ?: continue
+            val doc = Jsoup.parse(html, "", Parser.htmlParser())
             val chapterPath = item.resolvedPath
             val chapterKey = normalizeKey(chapterPath)
             val baseDir = chapterPath.substringBeforeLast('/', "")
@@ -1165,6 +1172,29 @@ object EpubParser {
         return null
     }
 
+    private fun readCoverBytes(zip: ZipFile, path: String): ByteArray? {
+        val bytes = readEntryBytes(zip, path) ?: return null
+        if (path.substringAfterLast('.').lowercase(Locale.ROOT) !in setOf("xhtml", "html", "htm", "svg", "xml")) return bytes
+        // Many EPUB2 guides point to a title-page wrapper instead of the actual image. Resolve
+        // only an embedded resource, never request a network image for a private book.
+        val dom = Jsoup.parse(bytes.toString(Charsets.UTF_8), "", Parser.xmlParser())
+        val img = dom.selectFirst("img, image") ?: return null
+        val href = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }.trim()
+        if (href.isEmpty() || href.startsWith("//") || Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(href)) return null
+        return readEntryBytes(zip, resolveZipPath(path.substringBeforeLast('/', ""), href))
+    }
+
+    private fun readBoundedEntry(zip: ZipFile, entry: java.util.zip.ZipEntry): ByteArray {
+        val limit = 32 * 1024 * 1024
+        require(entry.size in 0..limit.toLong()) { "EPUB 中的单个资源过大或损坏" }
+        val bytes = ByteArray(entry.size.toInt())
+        zip.getInputStream(entry).use { input ->
+            java.io.DataInputStream(input).readFully(bytes)
+            require(input.read() == -1) { "EPUB 资源尺寸与索引不符" }
+        }
+        return bytes
+    }
+
     private fun readEntryText(zip: ZipFile, path: String): String? {
         val bytes = readEntryBytes(zip, path) ?: return null
         return bytes.toString(Charsets.UTF_8)
@@ -1180,7 +1210,7 @@ object EpubParser {
         for (c in candidates) {
             val entry = zip.getEntry(c)
             if (entry != null && !entry.isDirectory) {
-                return zip.getInputStream(entry).use { it.readBytes() }
+                return readBoundedEntry(zip, entry)
             }
         }
         // 大小写不敏感兜底
@@ -1189,7 +1219,7 @@ object EpubParser {
         while (entries.hasMoreElements()) {
             val e = entries.nextElement()
             if (!e.isDirectory && normalizeKey(e.name) == targetLower) {
-                return zip.getInputStream(e).use { it.readBytes() }
+                return readBoundedEntry(zip, e)
             }
         }
         return null

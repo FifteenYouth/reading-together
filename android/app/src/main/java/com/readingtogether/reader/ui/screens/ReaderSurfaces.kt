@@ -1,0 +1,250 @@
+package com.readingtogether.reader.ui.screens
+
+import com.readingtogether.reader.ui.theme.VresoSans
+import android.os.Build
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.Dp
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.MochiGlassSurface
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.readingtogether.reader.reader.engine.PaperTheme
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+
+/**
+ * The page is the primary surface. The reader's controls take their ink and glass from
+ * the current paper (not the app theme, which can be different). The solid underlay
+ * is also usable when live blur is unavailable.
+ */
+internal fun readerMaterial(paper: PaperTheme, panel: Boolean = true) = HazeStyle(
+    backgroundColor = paper.bgColor,
+    tint = HazeTint(paper.popoverBgColor.copy(alpha = if (panel) .76f else .38f)),
+    blurRadius = if (panel) 28.dp else 16.dp,
+    noiseFactor = 0f
+)
+
+internal fun Modifier.readerGlass(paper: PaperTheme, haze: HazeState, shape: Shape, panel: Boolean = true): Modifier =
+    shadow(if (panel) 10.dp else 5.dp, shape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) .25f else .07f),
+        spotColor = Color.Black.copy(alpha = if (paper.isDark) .35f else .09f))
+        .clip(shape)
+        .hazeEffect(state = haze, style = readerMaterial(paper, panel))
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (paper.isDark) .075f else .33f), Color.Transparent)))
+        .border(1.dp, Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (paper.isDark) .45f else .98f),
+            .28f to Color.White.copy(alpha = if (paper.isDark) .05f else .28f),
+            .72f to paper.popoverBorderColor,
+            1f to Color.White.copy(alpha = if (paper.isDark) .24f else .9f)
+        ), shape)
+
+/**
+ * A real optically sampled chrome lens. The caller owns the single page backdrop and only
+ * attaches it while standalone chrome is visible. Older Android and other overlays sample
+ * the already-existing Haze source instead of causing a second capture.
+ */
+@Composable
+internal fun ReaderOpticSurface(
+    paper: PaperTheme,
+    haze: HazeState,
+    backdrop: MochiBackdrop?,
+    modifier: Modifier = Modifier,
+    radius: Dp = 24.dp,
+    frosted: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(radius)
+    val material = remember(paper, frosted) {
+        MochiGlass(
+            style = if (frosted) MochiGlassStyle.Frosted else MochiGlassStyle.Regular,
+            adaptive = false,
+            tint = paper.popoverBgColor.copy(alpha = if (frosted) .18f else .05f),
+            fallback = paper.popoverBgColor.copy(alpha = .94f)
+        )
+    }
+    if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        MochiGlassSurface(
+            modifier = modifier.shadow(2.dp, shape, clip = false,
+                ambientColor = Color.Black.copy(alpha = .06f), spotColor = Color.Black.copy(alpha = .09f))
+                .border(.6.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = if (paper.isDark) .22f else .90f),
+                    paper.popoverBorderColor, Color.White.copy(alpha = if (paper.isDark) .13f else .68f))), shape)
+                .readerSurfaceInput(),
+            material = material,
+            backdrop = backdrop,
+            cornerRadius = radius,
+            contentAlignment = Alignment.Center,
+            content = content
+        )
+    } else {
+        Box(modifier.readerGlass(paper, haze, shape, panel = frosted).readerSurfaceInput(),
+            contentAlignment = Alignment.Center, content = content)
+    }
+}
+
+/** An inset page of index entries; a single material, not one capsule per row. */
+internal fun Modifier.readerIndexSurface(paper: PaperTheme): Modifier {
+    val shape = RoundedCornerShape(17.dp)
+    return shadow(2.dp, shape, ambientColor = Color.Black.copy(alpha = .05f), spotColor = Color.Black.copy(alpha = .09f))
+        .clip(shape).background(paper.popoverBgColor.copy(alpha = .98f))
+        .border(.7.dp, paper.dividerColor, shape)
+}
+
+/** Block taps from falling through to the page without creating a fake TalkBack button. */
+internal fun Modifier.readerSurfaceInput(): Modifier = pointerInput(Unit) { detectTapGestures { } }
+
+@Composable
+internal fun ReaderHandle(paper: PaperTheme, modifier: Modifier = Modifier) {
+    Box(modifier.width(28.dp).height(3.dp).clip(CircleShape).background(paper.textColor.copy(alpha = .21f)))
+}
+
+@Composable
+internal fun ReaderIconAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable () -> Unit) {
+    Box(
+        modifier = modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) { icon() }
+}
+
+@Composable
+internal fun ReaderRaisedIconAction(
+    label: String,
+    paper: PaperTheme,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    icon: @Composable () -> Unit
+) {
+    ReaderIconAction(label, onClick, modifier) {
+        Box(
+            Modifier.size(34.dp).shadow(1.dp, CircleShape).clip(CircleShape)
+                .background(if (active) paper.titleAccentColor.copy(alpha = .15f) else paper.popoverBgColor.copy(alpha = .87f))
+                .border(.6.dp, paper.dividerColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { icon() }
+    }
+}
+
+@Composable
+internal fun ReaderTextAction(label: String, paper: PaperTheme, onClick: () -> Unit, enabled: Boolean = true) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 44.dp).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (enabled) paper.titleAccentColor else paper.mutedColor, fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun ReaderHeading(title: String, paper: PaperTheme, onDone: () -> Unit, doneLabel: String = "完成") {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.weight(1f).semantics { heading() }, color = paper.textColor,
+            fontSize = 20.sp, lineHeight = 26.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.clip(CircleShape).background(paper.titleAccentColor.copy(alpha = .10f))
+            .border(.6.dp, paper.titleAccentColor.copy(alpha = .15f), CircleShape)) {
+            ReaderTextAction(doneLabel, paper, onDone)
+        }
+    }
+}
+
+@Composable
+internal fun ReaderSectionLabel(title: String, paper: PaperTheme) {
+    Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.semantics { heading() })
+}
+
+@Composable
+internal fun ReaderInspector(
+    title: String,
+    paper: PaperTheme,
+    haze: HazeState,
+    onDone: () -> Unit,
+    navigation: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+            .heightIn(max = 560.dp)
+            .readerGlass(paper, haze, RoundedCornerShape(20.dp)).readerSurfaceInput()
+            .semantics { paneTitle = title }
+            .padding(horizontal = 15.dp, vertical = 7.dp)
+    ) {
+        ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
+        ReaderHeading(title, paper, onDone)
+        navigation?.invoke()
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun ReaderModal(
+    title: String,
+    paper: PaperTheme,
+    haze: HazeState,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = if (paper.isDark) .38f else .22f))
+            .pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+        Column(
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).heightIn(max = 620.dp)
+                .readerGlass(paper, haze, RoundedCornerShape(26.dp))
+                .readerSurfaceInput().semantics { paneTitle = title }
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun ReaderCitation(quote: String, source: String, paper: PaperTheme) {
+    Row(Modifier.fillMaxWidth().readerIndexSurface(paper).padding(horizontal = 12.dp, vertical = 10.dp).height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.width(2.dp).fillMaxHeight().clip(CircleShape).background(paper.titleAccentColor.copy(alpha = .48f)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(quote, color = paper.textColor, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

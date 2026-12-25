@@ -41,7 +41,10 @@ data class BookItem(
     val wereadChapterTitle: String? = null,
     val remoteCoverUrl: String? = null,
     val remoteFileUrl: String? = null,
-    val isRemoteBook: Boolean = false
+    val isRemoteBook: Boolean = false,
+    // Independent of whether a shared book has been downloaded for offline use.
+    val isPrivateImport: Boolean = localFilePath != null && !isRemoteBook,
+    val contentSha256: String? = null
 )
 
 data class ChapterPreview(

@@ -3,6 +3,7 @@ package com.readingtogether.reader.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -19,7 +20,7 @@ import org.json.JSONObject
 private val Context.dengyeDataStore: DataStore<Preferences> by preferencesDataStore(name = "dengye_prefs")
 
 data class StoredPrefs(
-    val isDark: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val accent: AccentLamp = AccentLamp.MAPLE,
     val shelfViewMode: String = "grid",
     val shelfColumns: Int = 3,
@@ -59,7 +60,7 @@ data class StoredPrefs(
     val wereadGatewayUrl: String = DEFAULT_WEREAD_GATEWAY,
     val wereadUserName: String = "",
     val wereadLastSyncLabel: String = "尚未同步",
-    val serverBaseUrl: String = "",
+    val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val authToken: String = "",
     val currentUserId: String = "",
     val currentUsername: String = "",
@@ -69,13 +70,17 @@ data class StoredPrefs(
     val localAvatarPath: String = ""
 ) {
     companion object {
+        const val DEFAULT_SERVER_BASE_URL = "http://124.222.81.154:8787"
         const val DEFAULT_WEREAD_GATEWAY = "https://i.weread.qq.com/api/agent/gateway"
     }
 }
 
-class AppPreferences(private val context: Context) {
+class AppPreferences internal constructor(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.dengyeDataStore)
+
     private object Keys {
         val IS_DARK = booleanPreferencesKey("is_dark")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT = stringPreferencesKey("accent")
         val SHELF_MODE = stringPreferencesKey("shelf_mode")
         val SHELF_COLUMNS = intPreferencesKey("shelf_columns")
@@ -125,7 +130,11 @@ class AppPreferences(private val context: Context) {
         val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
     }
 
-    val prefsFlow: Flow<StoredPrefs> = context.dengyeDataStore.data.map { p ->
+    // An explicitly disabled address stays disabled. Never bind orphaned credentials to a new host.
+    private fun effectiveServerAddress(p: Preferences): String =
+        p[Keys.SERVER_BASE_URL] ?: if (p[Keys.AUTH_TOKEN].isNullOrBlank()) StoredPrefs.DEFAULT_SERVER_BASE_URL else ""
+
+    val prefsFlow: Flow<StoredPrefs> = dataStore.data.map { p ->
         val hiddenCsv = p[Keys.HIDDEN_BOOK_IDS].orEmpty()
         val hiddenSet = hiddenCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val groupsList = runCatching {
@@ -153,7 +162,7 @@ class AppPreferences(private val context: Context) {
             }
         }.getOrDefault(emptyMap())
         StoredPrefs(
-            isDark = p[Keys.IS_DARK] ?: false,
+            themeMode = AppThemeMode.restore(p[Keys.THEME_MODE], p[Keys.IS_DARK]),
             accent = AccentLamp.fromKey(p[Keys.ACCENT]),
             shelfViewMode = p[Keys.SHELF_MODE] ?: "grid",
             shelfColumns = (p[Keys.SHELF_COLUMNS] ?: 3).coerceIn(2, 5),
@@ -194,7 +203,7 @@ class AppPreferences(private val context: Context) {
                 ?: StoredPrefs.DEFAULT_WEREAD_GATEWAY,
             wereadUserName = p[Keys.WEREAD_USER_NAME] ?: "",
             wereadLastSyncLabel = p[Keys.WEREAD_LAST_SYNC_LABEL] ?: "尚未同步",
-            serverBaseUrl = p[Keys.SERVER_BASE_URL] ?: "",
+            serverBaseUrl = effectiveServerAddress(p),
             authToken = p[Keys.AUTH_TOKEN] ?: "",
             currentUserId = p[Keys.CURRENT_USER_ID] ?: "",
             currentUsername = p[Keys.CURRENT_USERNAME] ?: "",
@@ -213,16 +222,35 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    suspend fun setDark(value: Boolean) {
-        context.dengyeDataStore.edit { it[Keys.IS_DARK] = value }
+    private fun writeTheme(p: MutablePreferences, mode: AppThemeMode) {
+        p[Keys.THEME_MODE] = mode.wireKey
+        // Preserve compatibility if the user returns to a previous APK;
+        // never record the device's current brightness as an explicit choice.
+        if (mode == AppThemeMode.SYSTEM) p.remove(Keys.IS_DARK)
+        else p[Keys.IS_DARK] = mode == AppThemeMode.DARK
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        dataStore.edit { writeTheme(it, mode) }
+    }
+
+    /** Atomic adoption so concurrent sign-in and a local selection cannot erase the latter. */
+    suspend fun adoptAccountTheme(remoteWireKey: String?, registering: Boolean): AppThemeMode {
+        var resolved = AppThemeMode.SYSTEM
+        dataStore.edit { p ->
+            val local = AppThemeMode.savedMode(p[Keys.THEME_MODE], p[Keys.IS_DARK])
+            resolved = AppThemeMode.forAccount(local, remoteWireKey, registering)
+            writeTheme(p, resolved)
+        }
+        return resolved
     }
 
     suspend fun setAccent(lamp: AccentLamp) {
-        context.dengyeDataStore.edit { it[Keys.ACCENT] = lamp.key }
+        dataStore.edit { it[Keys.ACCENT] = lamp.key }
     }
 
     suspend fun setShelfMode(mode: String) {
-        context.dengyeDataStore.edit { it[Keys.SHELF_MODE] = mode }
+        dataStore.edit { it[Keys.SHELF_MODE] = mode }
     }
 
     suspend fun saveShelfLayout(
@@ -233,7 +261,7 @@ class AppPreferences(private val context: Context) {
         hideCoreadBanner: Boolean,
         hideCoverMeta: Boolean
     ) {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it[Keys.SHELF_COLUMNS] = columns.coerceIn(2, 5)
             it[Keys.SHELF_VISIBLE_ROWS] = visibleRows.coerceIn(2, 4)
             it[Keys.SHELF_SORT_BY] = sortBy
@@ -244,7 +272,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setHiddenBookIds(ids: Set<String>) {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it[Keys.HIDDEN_BOOK_IDS] = ids.joinToString(",")
         }
     }
@@ -254,22 +282,22 @@ class AppPreferences(private val context: Context) {
         groups.distinct().forEach { arr.put(it) }
         val obj = JSONObject()
         mapping.forEach { (k, v) -> obj.put(k, v) }
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it[Keys.SHELF_GROUPS_JSON] = arr.toString()
             it[Keys.BOOK_SHELF_GROUPS_JSON] = obj.toString()
         }
     }
 
     suspend fun setDefaultCoreadOn(value: Boolean) {
-        context.dengyeDataStore.edit { it[Keys.COREAD_ON] = value }
+        dataStore.edit { it[Keys.COREAD_ON] = value }
     }
 
     suspend fun setAdmin(value: Boolean) {
-        context.dengyeDataStore.edit { it[Keys.IS_ADMIN] = value }
+        dataStore.edit { it[Keys.IS_ADMIN] = value }
     }
 
     suspend fun saveReaderTypography(config: ReaderTypographyConfig) {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it[Keys.READER_FONT_SIZE] = config.fontSizeSp.coerceIn(12f, 32f)
             it[Keys.READER_LINE_HEIGHT] = config.lineHeightMultiplier.coerceIn(1.2f, 2.8f)
             it[Keys.READER_PARA_SPACING] = config.paragraphSpacingDp.coerceIn(0f, 24f)
@@ -297,7 +325,7 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setWeReadConfig(apiKey: String, gatewayUrl: String, userName: String) {
         val cleanUrl = gatewayUrl.trim().ifBlank { StoredPrefs.DEFAULT_WEREAD_GATEWAY }
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it[Keys.WEREAD_API_KEY] = apiKey.trim()
             it[Keys.WEREAD_GATEWAY_URL] = cleanUrl
             it[Keys.WEREAD_USER_NAME] = userName.trim()
@@ -305,21 +333,26 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setWeReadLastSyncLabel(label: String) {
-        context.dengyeDataStore.edit { it[Keys.WEREAD_LAST_SYNC_LABEL] = label }
+        dataStore.edit { it[Keys.WEREAD_LAST_SYNC_LABEL] = label }
     }
 
     suspend fun clearWeReadConfig() {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it.remove(Keys.WEREAD_API_KEY)
             it.remove(Keys.WEREAD_USER_NAME)
             it[Keys.WEREAD_LAST_SYNC_LABEL] = "尚未同步"
         }
     }
 
-    suspend fun setServerBaseUrl(url: String) {
-        context.dengyeDataStore.edit {
-            it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/')
+    /** Address + bearer are a pair. Enforce this inside the edit, not just on the Settings button. */
+    suspend fun setServerBaseUrl(url: String): Boolean {
+        val normalized = DengyeApiClient.normalizeBaseUrl(url)
+        val after = dataStore.edit { p ->
+            if (ServerAddressPolicy.canSaveAddress(effectiveServerAddress(p), !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) {
+                p[Keys.SERVER_BASE_URL] = normalized
+            }
         }
+        return effectiveServerAddress(after) == normalized
     }
 
     suspend fun saveAuthSession(
@@ -329,17 +362,30 @@ class AppPreferences(private val context: Context) {
         displayName: String,
         motto: String,
         avatarUrl: String,
-        isAdmin: Boolean
-    ) {
-        context.dengyeDataStore.edit {
-            it[Keys.AUTH_TOKEN] = token
-            it[Keys.CURRENT_USER_ID] = userId
-            it[Keys.CURRENT_USERNAME] = username
-            it[Keys.CURRENT_DISPLAY_NAME] = displayName.ifBlank { username }
-            it[Keys.CURRENT_MOTTO] = motto
-            it[Keys.CURRENT_AVATAR_URL] = avatarUrl
-            it[Keys.IS_ADMIN] = isAdmin
+        isAdmin: Boolean,
+        serverUrl: String? = null,
+        expectedToken: String? = null
+    ): Boolean {
+        var saved = false
+        dataStore.edit { p ->
+            if (expectedToken != null && p[Keys.AUTH_TOKEN] != expectedToken) return@edit
+            if (serverUrl != null) {
+                val normalized = DengyeApiClient.normalizeBaseUrl(serverUrl)
+                if (!ServerAddressPolicy.canSaveAddress(effectiveServerAddress(p), !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) return@edit
+                p[Keys.SERVER_BASE_URL] = normalized
+            } else if (p[Keys.SERVER_BASE_URL] == null) {
+                p[Keys.SERVER_BASE_URL] = effectiveServerAddress(p)
+            }
+            p[Keys.AUTH_TOKEN] = token
+            p[Keys.CURRENT_USER_ID] = userId
+            p[Keys.CURRENT_USERNAME] = username
+            p[Keys.CURRENT_DISPLAY_NAME] = displayName.ifBlank { username }
+            p[Keys.CURRENT_MOTTO] = motto
+            p[Keys.CURRENT_AVATAR_URL] = avatarUrl
+            p[Keys.IS_ADMIN] = isAdmin
+            saved = true
         }
+        return saved
     }
 
     suspend fun updateCachedProfile(
@@ -348,7 +394,7 @@ class AppPreferences(private val context: Context) {
         avatarUrl: String? = null,
         localAvatarPath: String? = null
     ) {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             if (displayName != null) it[Keys.CURRENT_DISPLAY_NAME] = displayName
             if (motto != null) it[Keys.CURRENT_MOTTO] = motto
             if (avatarUrl != null) it[Keys.CURRENT_AVATAR_URL] = avatarUrl
@@ -357,7 +403,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun clearAuthSession() {
-        context.dengyeDataStore.edit {
+        dataStore.edit {
             it.remove(Keys.AUTH_TOKEN)
             it.remove(Keys.CURRENT_USER_ID)
             it.remove(Keys.CURRENT_USERNAME)

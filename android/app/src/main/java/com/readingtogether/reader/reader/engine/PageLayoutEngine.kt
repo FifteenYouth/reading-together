@@ -125,10 +125,41 @@ object PageLayoutEngine {
     private const val CLOSE_PUNCT = "，。、；：？！’”》」』）】〕〉"
     private const val SENTENCE_BOUNDARY = "，。！？；：\n「」『』“”（）《》、"
 
-    private val pageCache = object : LruCache<PageCacheKey, List<LaidOutPage>>(24) {}
+    // The cache contains glyph-coordinate arrays and copied line strings, not just a page
+    // count. Bound both retained bytes and number of chapters, and don't retain a huge chapter
+    // after the reader moves on. The displayed chapter is separately owned by ReaderScreen.
+    private const val MAX_CACHE_BYTES = 8 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES = 4 * 1024 * 1024
+    private const val MAX_CACHE_CHAPTERS = 8
+    private data class CachedLayout(val pages: List<LaidOutPage>, val bytes: Int)
+    private val cacheLock = Any()
+    private var cacheGeneration = 0L
+    private val pageCache = object : LruCache<PageCacheKey, CachedLayout>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: PageCacheKey, value: CachedLayout): Int = value.bytes
+    }
+
+    internal fun retainedLayoutBytes(pages: List<LaidOutPage>): Long {
+        var bytes = 64L + pages.size * 8L
+        fun textSize(s: String?): Long = if (s == null) 0L else 48L + s.length * 2L
+        fun badgeSize(b: InlineBadgeRun): Long = 104L + textSize(b.id) + textSize(b.content)
+        for (p in pages) {
+            bytes += 192L + textSize(p.chapterTitle) + p.dividers.size * 48L
+            for (line in p.lines) {
+                bytes += 224L + textSize(line.text) + 4L * line.charXs.size + 4L * line.charAdvances.size
+                // Shared badge references may be counted twice deliberately; overestimate memory.
+                for (badge in line.badges) bytes += badgeSize(badge)
+            }
+            for (image in p.images) bytes += 152L + textSize(image.zipEntryPath) + textSize(image.localFilePath) + textSize(image.caption)
+            for (badge in p.footnotes) bytes += badgeSize(badge)
+        }
+        return bytes
+    }
 
     fun clearCache() {
-        pageCache.evictAll()
+        synchronized(cacheLock) {
+            cacheGeneration++
+            pageCache.evictAll()
+        }
     }
 
     fun getCachedPages(
@@ -150,7 +181,7 @@ object PageLayoutEngine {
             quoteFontKey = config.quoteFont.key,
             customFontHash = config.customFontPath?.hashCode() ?: 0
         )
-        return pageCache.get(key)
+        return pageCache.get(key)?.pages
     }
 
     fun paginateChapter(
@@ -162,8 +193,10 @@ object PageLayoutEngine {
         scaledDensity: Float,
         config: ReaderTypographyConfig,
         context: Context,
-        horizontalPaddingPx: Float
+        horizontalPaddingPx: Float,
+        checkCancelled: () -> Unit = {}
     ): List<LaidOutPage> {
+        checkCancelled()
         val safeW = contentWidthPx.coerceAtLeast(140f)
         val safeH = contentHeightPx.coerceAtLeast(200f)
         val key = PageCacheKey(
@@ -178,7 +211,10 @@ object PageLayoutEngine {
             quoteFontKey = config.quoteFont.key,
             customFontHash = config.customFontPath?.hashCode() ?: 0
         )
-        pageCache.get(key)?.let { return it }
+        val generationAtStart = synchronized(cacheLock) {
+            pageCache.get(key)?.let { return it.pages }
+            cacheGeneration
+        }
 
         val pages = doPaginate(
             chapter = chapter,
@@ -188,9 +224,23 @@ object PageLayoutEngine {
             scaledDensity = scaledDensity,
             config = config,
             context = context,
-            leftEdgePx = horizontalPaddingPx
+            leftEdgePx = horizontalPaddingPx,
+            checkCancelled = checkCancelled
         )
-        pageCache.put(key, pages)
+        checkCancelled()
+        val estimatedBytes = retainedLayoutBytes(pages)
+        checkCancelled()
+        synchronized(cacheLock) {
+            // A canceled old pagination may finish after the reader has been closed.
+            if (generationAtStart == cacheGeneration && estimatedBytes <= MAX_ENTRY_BYTES) {
+                pageCache.put(key, CachedLayout(pages, estimatedBytes.toInt()))
+                var entries = pageCache.snapshot()
+                while (entries.size > MAX_CACHE_CHAPTERS) {
+                    pageCache.remove(entries.keys.first())
+                    entries = pageCache.snapshot()
+                }
+            }
+        }
         return pages
     }
 
@@ -334,7 +384,8 @@ object PageLayoutEngine {
         scaledDensity: Float,
         config: ReaderTypographyConfig,
         context: Context,
-        leftEdgePx: Float
+        leftEdgePx: Float,
+        checkCancelled: () -> Unit
     ): List<LaidOutPage> {
         val bodySizePx = config.fontSizeSp * scaledDensity
         val titleSizePx = bodySizePx * 1.32f
@@ -342,7 +393,7 @@ object PageLayoutEngine {
         val attrSizePx = bodySizePx * 0.93f
 
         val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config)
-        val quoteTypeface = ReaderTypefaceProvider.quoteTypeface(context, config)
+        val quoteTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, config) }
         val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -355,15 +406,19 @@ object PageLayoutEngine {
             typeface = serifBold
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = quoteSizePx
-            typeface = quoteTypeface
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = quoteSizePx
+                typeface = quoteTypeface
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
-        val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = attrSizePx
-            typeface = quoteTypeface
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val attrPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = attrSizePx
+                typeface = quoteTypeface
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
 
         val bodyMetricCache = HashMap<Char, GlyphMetric>(256)
@@ -395,6 +450,7 @@ object PageLayoutEngine {
         var runningCharOffset = 0
 
         fun flushPage() {
+            checkCancelled()
             if (curLines.isEmpty() && curImages.isEmpty() && curDividers.isEmpty()) return
             pages.add(
                 LaidOutPage(
@@ -429,6 +485,7 @@ object PageLayoutEngine {
         var prevBlockWasQuote = false
 
         for (block in chapter.blocks) {
+            checkCancelled()
             when (block) {
                 is ReaderBlock.ChapterTitle -> {
                     val topPad = if (curY == 0f) 18f * density else 24f * density
@@ -441,7 +498,8 @@ object PageLayoutEngine {
                         paint = titlePaint,
                         metricCache = titleMetricCache,
                         maxWidthFirstLine = maxW,
-                        maxWidthNextLine = maxW
+                        maxWidthNextLine = maxW,
+                        checkCancelled = checkCancelled
                     )
                     wrapped.forEachIndexed { idx, wLine ->
                         ensureSpace(titleLineHeight)
@@ -500,7 +558,8 @@ object PageLayoutEngine {
                             metricCache = bodyMetricCache,
                             maxWidthFirstLine = (contentWidthPx - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = contentWidthPx,
-                            footnotes = subFns
+                            footnotes = subFns,
+                            checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
                             ensureSpace(bodyLineHeight)
@@ -570,7 +629,8 @@ object PageLayoutEngine {
                             metricCache = quoteMetricCache,
                             maxWidthFirstLine = (qWidth - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = qWidth,
-                            footnotes = subFns
+                            footnotes = subFns,
+                            checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
                             ensureSpace(quoteLineHeight)
@@ -623,7 +683,8 @@ object PageLayoutEngine {
                         paint = attrPaint,
                         metricCache = attrMetricCache,
                         maxWidthFirstLine = qWidth,
-                        maxWidthNextLine = qWidth
+                        maxWidthNextLine = qWidth,
+                        checkCancelled = checkCancelled
                     )
                     for (wLine in wrapped) {
                         ensureSpace(attrLineHeight)
@@ -752,7 +813,8 @@ object PageLayoutEngine {
         metricCache: HashMap<Char, GlyphMetric>,
         maxWidthFirstLine: Float,
         maxWidthNextLine: Float,
-        footnotes: Map<Int, InlineFootnote> = emptyMap()
+        footnotes: Map<Int, InlineFootnote> = emptyMap(),
+        checkCancelled: () -> Unit
     ): List<WrappedLine> {
         if (text.isEmpty()) return emptyList()
 
@@ -766,6 +828,9 @@ object PageLayoutEngine {
         val drawOffsets = FloatArray(n)
 
         for (i in 0 until n) {
+            // Rapid type/spacing changes cancel the obsolete native glyph workload,
+            // rather than leaving multiple canceled paragraphs saturating the CPU.
+            if ((i and 255) == 0) checkCancelled()
             val ch = text[i]
             val next = if (i < n - 1) text[i + 1] else '\u0000'
 
@@ -808,6 +873,7 @@ object PageLayoutEngine {
         val lines = mutableListOf<WrappedLine>()
         var start = 0
         while (start < n) {
+            checkCancelled()
             val maxW = if (lines.isEmpty()) maxWidthFirstLine else maxWidthNextLine
             var w = 0f
             var end = start

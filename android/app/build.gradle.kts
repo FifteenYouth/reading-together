@@ -1,21 +1,62 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The public tester channel is opt-in. Ordinary debug, preview and release
+// builds never check the public feed or request package-install privileges.
+val isolatedPreview = providers.gradleProperty("isolatedPreview").orNull?.toBoolean() == true
+val previewSuffix = providers.gradleProperty("previewSuffix").orElse(".preview").get()
+val previewUpdateChannel = providers.gradleProperty("previewUpdateChannel").orNull?.toBoolean() == true
+require(!previewUpdateChannel || (isolatedPreview && previewSuffix == ".preview3")) {
+    "The public tester update channel requires -PisolatedPreview=true -PpreviewSuffix=.preview3"
+}
+
 android {
     namespace = "com.readingtogether.reader"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.readingtogether.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.3"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        versionCode = 6
+        versionName = "0.2.4"
+        buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (previewUpdateChannel) {
+            create("testerChannel") {
+                // Continuity with the V5 tester install is required. Never create
+                // or silently substitute a new keystore for a published update.
+                val storePath = providers.gradleProperty("previewSigningStore").orNull
+                    ?: providers.environmentVariable("ANDROID_USER_HOME").orNull?.let { "$it/debug.keystore" }
+                    ?: error("Provide the existing tester signing keystore outside the repository")
+                storeFile = file(storePath).canonicalFile
+                require(storeFile!!.isFile && !storeFile!!.toPath().startsWith(rootProject.projectDir.parentFile.canonicalFile.toPath())) {
+                    "Tester signing keystore must already exist outside the repository"
+                }
+                val keyStore = KeyStore.getInstance(storeFile!!, "android".toCharArray())
+                val certificate = keyStore.getCertificate("androiddebugkey")
+                    ?: error("The existing tester signing alias was not found")
+                val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                    .joinToString("") { "%02x".format(it) }
+                require(digest == "6df7f6ce45759b457169defd35a7c87149122fd8285b4e179a092e89eeaa7068") {
+                    "Tester signing certificate differs from the installed V5 preview; refusing to create an incompatible update"
+                }
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -28,9 +69,18 @@ android {
         }
         create("preview") {
             initWith(getByName("debug"))
+            // Optional review build: side-by-side install, never open the production app's data
+            // or require uninstalling an existing build signed with another debug keystore.
+            if (isolatedPreview) {
+                val suffix = previewSuffix
+                require(Regex("\\.preview[0-9]*").matches(suffix)) { "previewSuffix must be .preview or .preview followed by digits" }
+                applicationIdSuffix = suffix
+                manifestPlaceholders["appLabel"] = "Vreso 预览" + suffix.removePrefix(".preview")
+            }
             isDebuggable = false
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (previewUpdateChannel) "testerChannel" else "debug")
+            buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", previewUpdateChannel.toString())
             matchingFallbacks += listOf("release", "debug")
         }
     }
@@ -40,12 +90,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+    if (previewUpdateChannel) {
+        sourceSets.getByName("preview").manifest.srcFile("src/updateChannel/AndroidManifest.xml")
+    }
+
+    sourceSets.getByName("test").java.srcDir("src/sharedCollectionTest/java")
+    sourceSets.getByName("androidTest").java.srcDir("src/sharedCollectionTest/java")
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.maxHeapSize = "1250m"
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -55,8 +117,10 @@ android {
     }
 }
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.02.00")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.1")
@@ -66,6 +130,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze:1.5.2")
     implementation("org.jsoup:jsoup:1.18.3")
 
+    implementation("io.github.feice11:mochi-compose:0.7.0")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -73,5 +138,14 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
 
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

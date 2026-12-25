@@ -478,7 +478,7 @@ object PageSheetRenderer {
 
         val serifType = ReaderTypefaceProvider.serifTypeface()
         val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
-        val quoteType = ReaderTypefaceProvider.quoteTypeface(context, typography)
+        val quoteType by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, typography) }
         val mutedArgb = typography.effectiveMutedColor.toArgb()
 
         // 自定义页眉
@@ -529,17 +529,21 @@ object PageSheetRenderer {
             color = paper.titleAccentColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = typography.fontSizeSp * 0.96f * scaledDensity
-            typeface = quoteType
-            color = typography.effectiveQuoteColor.toArgb()
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = typography.fontSizeSp * 0.96f * scaledDensity
+                typeface = quoteType
+                color = typography.effectiveQuoteColor.toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
-        val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = typography.fontSizeSp * 0.93f * scaledDensity
-            typeface = quoteType
-            color = typography.effectiveQuoteColor.toArgb()
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val attrPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = typography.fontSizeSp * 0.93f * scaledDensity
+                typeface = quoteType
+                color = typography.effectiveQuoteColor.toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
         val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -687,6 +691,78 @@ private data class CurlGeometry(
  * - 背面文字镜像反射透印矩阵（沿折痕轴 E→H 对称翻转，模拟真实薄纸微透）
  * - 圆柱面折痕高光与渐变阴影（模拟纸张弯曲受光）
  */
+/**
+ * The fold's two lighting ramps keep exactly the original normalized stops and
+ * orientation. Only the affine draw transform and opacity change per frame.
+ * Keeping the shaders immutable avoids rebuilding native gradients and short-lived
+ * color/stop arrays during every drag sample or settling frame.
+ */
+internal class CurlLightingGradient {
+    private val transform = Matrix()
+    private val inverse = Matrix()
+    private val matrixValues = FloatArray(9)
+    private val bounds = RectF()
+
+    private fun lightingPaint(colors: IntArray, positions: FloatArray) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(0f, 0f, 1f, 0f, colors, positions, Shader.TileMode.CLAMP)
+    }
+
+    private val cast = lightingPaint(
+        intArrayOf(Color.BLACK, Color.argb(107, 0, 0, 0), Color.TRANSPARENT),
+        floatArrayOf(0f, .36f, 1f)
+    )
+    private val lightSheen = lightingPaint(
+        intArrayOf(Color.argb(51, 0, 0, 0), Color.argb(112, 255, 252, 246),
+            Color.TRANSPARENT, Color.argb(26, 0, 0, 0)),
+        floatArrayOf(0f, .18f, .56f, 1f)
+    )
+    private val darkSheen = lightingPaint(
+        intArrayOf(Color.argb(107, 0, 0, 0), Color.argb(36, 255, 252, 246),
+            Color.TRANSPARENT, Color.argb(56, 0, 0, 0)),
+        floatArrayOf(0f, .18f, .56f, 1f)
+    )
+
+    fun drawCast(canvas: Canvas, width: Float, height: Float,
+                 startX: Float, startY: Float, endX: Float, endY: Float, alpha: Int) {
+        draw(canvas, width, height, startX, startY, endX, endY, cast, alpha)
+    }
+
+    fun drawSheen(canvas: Canvas, width: Float, height: Float,
+                  startX: Float, startY: Float, endX: Float, endY: Float,
+                  dark: Boolean, shadowFade: Float) {
+        draw(canvas, width, height, startX, startY, endX, endY,
+            if (dark) darkSheen else lightSheen, (shadowFade * 255f).roundToInt().coerceIn(0, 255))
+    }
+
+    private fun draw(canvas: Canvas, width: Float, height: Float,
+                     x0: Float, y0: Float, x1: Float, y1: Float, paint: Paint, alpha: Int) {
+        if (alpha == 0) return
+        val dx = x1 - x0
+        val dy = y1 - y0
+        // A unit gradient originally points along +X; this matrix maps that axis
+        // directly onto the original start→end segment, and its Y axis perpendicular.
+        matrixValues[0] = dx; matrixValues[1] = -dy; matrixValues[2] = x0
+        matrixValues[3] = dy; matrixValues[4] = dx; matrixValues[5] = y0
+        matrixValues[6] = 0f; matrixValues[7] = 0f; matrixValues[8] = 1f
+        transform.setValues(matrixValues)
+        if (!transform.invert(inverse)) return
+        bounds.set(0f, 0f, width, height)
+        inverse.mapRect(bounds)
+        paint.alpha = alpha
+        // Clip in the original page coordinates before changing the draw matrix.
+        // The inverse rectangle is the bounding box of the whole page in gradient
+        // coordinates, so it fully covers the existing fold/path clip.
+        val save = canvas.save()
+        try {
+            canvas.clipRect(0f, 0f, width, height)
+            canvas.concat(transform)
+            canvas.drawRect(bounds, paint)
+        } finally {
+            canvas.restoreToCount(save)
+        }
+    }
+}
+
 class PageCurlRenderer {
     private val pathFoldAndNext = Path()
     private val pathBackFace = Path()
@@ -696,8 +772,7 @@ class PageCurlRenderer {
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val bleedPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val backFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lighting = CurlLightingGradient()
     private val lipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -788,20 +863,9 @@ class PageCurlRenderer {
         val castW = (foldDist * 0.16f).coerceIn(18f * density, 62f * density)
         val castAlpha = ((if (paper.isDark) 0.56f else 0.28f) * shadowFade * 255f).roundToInt().coerceIn(0, 200)
         if (castAlpha > 2) {
-            shadowPaint.shader = LinearGradient(
-                midDIX - nx * 4f * density,
-                midDIY - ny * 4f * density,
-                midDIX + nx * castW,
-                midDIY + ny * castW,
-                intArrayOf(
-                    Color.argb(castAlpha, 0, 0, 0),
-                    Color.argb((castAlpha * 0.42f).roundToInt(), 0, 0, 0),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.36f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, width, height, shadowPaint)
+            lighting.drawCast(canvas, width, height,
+                midDIX - nx * 4f * density, midDIY - ny * 4f * density,
+                midDIX + nx * castW, midDIY + ny * castW, castAlpha)
         }
 
         // ===== Layer 3: 卷起书页背面（Region C）+ 镜像文字透印 + 圆柱面高光 =====
@@ -839,25 +903,8 @@ class PageCurlRenderer {
         // 圆柱面高光与折痕阴影（从折痕 D-I 向卷角尖端 A 渐变）
         val tipDist = ((geom.aX - midDIX) * (-nx) + (geom.aY - midDIY) * (-ny))
             .coerceAtLeast(24f * density)
-        val shadeStartAlpha = ((if (paper.isDark) 0.42f else 0.20f) * shadowFade * 255f).roundToInt().coerceIn(0, 180)
-        val highlightAlpha = ((if (paper.isDark) 0.14f else 0.44f) * shadowFade * 255f).roundToInt().coerceIn(0, 160)
-        val edgeShadeAlpha = ((if (paper.isDark) 0.22f else 0.10f) * shadowFade * 255f).roundToInt().coerceIn(0, 120)
-
-        sheenPaint.shader = LinearGradient(
-            midDIX,
-            midDIY,
-            midDIX - nx * tipDist,
-            midDIY - ny * tipDist,
-            intArrayOf(
-                Color.argb(shadeStartAlpha, 0, 0, 0),
-                Color.argb(highlightAlpha, 255, 252, 246),
-                Color.TRANSPARENT,
-                Color.argb(edgeShadeAlpha, 0, 0, 0)
-            ),
-            floatArrayOf(0f, 0.18f, 0.56f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(0f, 0f, width, height, sheenPaint)
+        lighting.drawSheen(canvas, width, height, midDIX, midDIY,
+            midDIX - nx * tipDist, midDIY - ny * tipDist, paper.isDark, shadowFade)
 
         canvas.restore() // 结束 Region C
         canvas.restore() // 结束 Region B

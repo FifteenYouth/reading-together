@@ -1,9 +1,19 @@
 pluginManagement {
     repositories {
-        maven { url = uri("https://maven.aliyun.com/repository/google") }
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
-        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
-        google()
+        // Keep the mainland toolchain usable, but never request unrelated JVM artifacts
+        // from the Google mirror. CI/cloud builds can use upstream repositories only.
+        if (!providers.gradleProperty("dengye.upstreamOnly").isPresent) {
+            maven("https://maven.aliyun.com/repository/google") { content {
+                includeGroupByRegex("com\\.android(\\..*)?"); includeGroupByRegex("androidx(\\..*)?")
+                includeGroup("com.google.testing.platform"); includeGroup("com.google.android.material"); includeGroup("com.google.android.datatransport")
+            } }
+            maven("https://maven.aliyun.com/repository/public")
+            maven("https://maven.aliyun.com/repository/gradle-plugin")
+        }
+        google { content {
+            includeGroupByRegex("com\\.android(\\..*)?"); includeGroupByRegex("androidx(\\..*)?")
+            includeGroup("com.google.testing.platform"); includeGroup("com.google.android.material"); includeGroup("com.google.android.datatransport")
+        } }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -12,9 +22,17 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven { url = uri("https://maven.aliyun.com/repository/google") }
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
-        google()
+        if (!providers.gradleProperty("dengye.upstreamOnly").isPresent) {
+            maven("https://maven.aliyun.com/repository/google") { content {
+                includeGroupByRegex("com\\.android(\\..*)?"); includeGroupByRegex("androidx(\\..*)?")
+                includeGroup("com.google.testing.platform"); includeGroup("com.google.android.material"); includeGroup("com.google.android.datatransport")
+            } }
+            maven("https://maven.aliyun.com/repository/public")
+        }
+        google { content {
+            includeGroupByRegex("com\\.android(\\..*)?"); includeGroupByRegex("androidx(\\..*)?")
+            includeGroup("com.google.testing.platform"); includeGroup("com.google.android.material"); includeGroup("com.google.android.datatransport")
+        } }
         mavenCentral()
     }
 }

@@ -1,11 +1,10 @@
 package com.readingtogether.reader.ui.screens
 
-import com.readingtogether.reader.ui.theme.VresoSans
-
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,21 +12,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,24 +47,36 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.BookItem
+import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ReaderUiState
-import com.readingtogether.reader.ui.components.GlassCard
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.LiteraryBookCover
 import com.readingtogether.reader.ui.components.MacSwitch
+import com.readingtogether.reader.ui.components.MoreDotsIcon
 import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.TrashIcon
 import com.readingtogether.reader.ui.components.UploadIcon
 import com.readingtogether.reader.ui.components.tapScale
+import com.readingtogether.reader.ui.components.vresoPaperGround
+import com.readingtogether.reader.ui.components.vresoBackdropCapture
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
+import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiPageMenuHost
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 
 @Composable
 fun LibraryScreen(
@@ -69,364 +88,142 @@ fun LibraryScreen(
     onJoinCoReadRound: (String) -> Unit = {},
     onOpenAuth: () -> Unit = {},
     onOpenUpload: () -> Unit = {},
-    onManageBook: (String) -> Unit = {}
+    onManageBook: (String) -> Unit = {},
+    onRefreshCatalog: () -> Unit = {},
+    sharedBackdrop: MochiBackdrop? = null,
+    captureBackdrop: Boolean = true,
+    movingInPager: Boolean = false,
+    onTransientMenuVisibility: (Boolean) -> Unit = {}
 ) {
-    val colors = LocalDengyeColors.current
-    val roundsByBook = state.allCoReadRounds.groupBy { it.bookId }
-    val isAdmin = state.isCurrentUserAdmin
-    val cats = listOf("全部", "文学", "哲学", "社科", "随笔", "共读精选")
-    val q = state.libQuery.trim().lowercase()
-    val filtered = state.books.filter { b ->
-        val catOk = state.libCategory == "全部" ||
-            if (state.libCategory == "共读精选") b.coread else b.category == state.libCategory
-        val qOk = q.isEmpty() || "${b.title} ${b.author} ${b.translator}".lowercase().contains(q)
-        catOk && qOk
+    val c = LocalDengyeColors.current
+    val catalog = state.catalogBooks
+    val rounds = remember(state.allCoReadRounds) { state.allCoReadRounds.filter { it.isActive }.associateBy { it.bookId } }
+    val categories = remember(catalog) {
+        (listOf("全部", "文学", "哲学", "社科", "随笔") + catalog.map { it.category }.filter { it.isNotBlank() } + "共读精选").distinct()
+    }
+    val filtered = remember(catalog, state.libCategory, state.libQuery, rounds) {
+        val q = state.libQuery.trim()
+        catalog.filter { b ->
+            val matches = when (state.libCategory) { "全部" -> true; "共读精选" -> b.coread || b.id in rounds; else -> b.category == state.libCategory }
+            matches && (q.isBlank() || listOf(b.title, b.author, b.translator).any { it.contains(q, ignoreCase = true) })
+        }
+    }
+    val admin = state.isCloudSignedIn && state.isCurrentUserAdmin
+    var openMenuId by remember { mutableStateOf<String?>(null) }
+    var searchFocused by remember { mutableStateOf(false) }
+    val latestTransient = rememberUpdatedState(onTransientMenuVisibility)
+    LaunchedEffect(openMenuId, searchFocused) { latestTransient.value(openMenuId != null || searchFocused) }
+    DisposableEffect(Unit) { onDispose { latestTransient.value(false) } }
+    LaunchedEffect(state.activeTab, captureBackdrop, filtered) {
+        if (state.activeTab != AppTab.LIBRARY || !captureBackdrop || filtered.none { it.id == openMenuId }) openMenuId = null
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 114.dp, bottom = 122.dp, start = 20.dp, end = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(15.dp)
-    ) {
-        // 毛玻璃搜索栏
-        item(key = "search") {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SearchIcon(tint = colors.text3, size = 16.dp)
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (state.libQuery.isEmpty()) {
-                            Text("搜索书名、作者或译者", color = colors.text3, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = state.libQuery,
-                            onValueChange = onQueryChange,
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
-                            cursorBrush = SolidColor(colors.accent),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
+    MochiPageMenuHost(Modifier.fillMaxSize().statusBarsPadding()) {
+    val headerHeight = CollectionNavHeight()
+    val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
+    val captured = if (captureBackdrop) backdrop else null
+    val listState = rememberLazyListState()
+    CompositionLocalProvider(LocalMochiBackdrop provides captured,
+        LocalCollectionMotion provides (movingInPager || listState.isScrollInProgress)) {
+    LazyColumn(Modifier.fillMaxSize().vresoBackdropCapture(captured).vresoPaperGround(), state = listState,
+        contentPadding = PaddingValues(top = headerHeight + 11.dp, bottom = 115.dp, start = 18.dp, end = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item("controls") {
+            Column(Modifier.fillMaxWidth().collectionDeck().padding(horizontal = 8.dp, vertical = 3.dp)) {
+                CollectionCompactSearch(state.libQuery, "搜索公共书名、作者或译者", onChange = onQueryChange, onFocus = { searchFocused = it })
+                CollectionFilterRow(categories.map { it to it }, state.libCategory, onSelectCategory)
             }
         }
-
-        // 管理员权限提示条
-        if (isAdmin) {
-            item(key = "admin-banner") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.accentSoft)
-                        .border(0.7.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 15.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(Modifier.size(6.5.dp).clip(CircleShape).background(colors.accent))
-                    Text(
-                        text = "管理员权限已开启，可上传 EPUB 至公共书库",
-                        color = colors.text2,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-        }
-
-        // 分类筛选
-        item(key = "cats") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                cats.forEach { cat ->
-                    val active = state.libCategory == cat
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) colors.glassActive else colors.chipBg)
-                            .border(0.8.dp, if (active) colors.glassBorder else Color.Transparent, CircleShape)
-                            .tapScale { onSelectCategory(cat) }
-                            .padding(horizontal = 13.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = cat,
-                            color = if (active) colors.text else colors.text2,
-                            fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
-                        )
-                    }
-                }
-            }
-        }
-
         if (filtered.isEmpty()) {
-            item(key = "empty") {
-                val isCatalogEmpty = state.books.isEmpty() && state.libQuery.isBlank() && state.libCategory == "全部"
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 42.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = if (isCatalogEmpty) "00 / EMPTY LIBRARY" else "NO MATCHES",
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontFamily = VresoSans,
-                            letterSpacing = 1.6.sp
-                        )
-                        when {
-                            !state.isCloudSignedIn && isCatalogEmpty -> {
-                                Text("尚未连接云端书库", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                                Text("登录或注册云端账号后，即可同步共享书库、划线与多轮共读。", color = colors.text2, fontSize = 13.sp, lineHeight = 19.sp)
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accent)
-                                        .tapScale(onOpenAuth)
-                                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                                ) {
-                                    Text("登录 / 注册云端书房", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                            isCatalogEmpty && isAdmin -> {
-                                Text("公共书库暂无藏书", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                                Text("你是管理员，可上传第一本 EPUB / TXT 到云端书库供所有成员共读。", color = colors.text2, fontSize = 13.sp, lineHeight = 19.sp)
-                                Box(
-                                    modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.text)
-                                        .tapScale(onOpenUpload)
-                                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                                ) {
-                                    Text("上传第一本电子书", color = colors.bgSolid, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                            isCatalogEmpty -> {
-                                Text("公共书库暂无藏书", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                                Text("管理员上传书目后，刷新或重新进入即可同步到这里。", color = colors.text3, fontSize = 13.sp)
-                            }
-                            else -> {
-                                Text("没有找到匹配的书籍", color = colors.text3, fontSize = 14.sp)
-                            }
+            item("empty") {
+                when {
+                    state.isSyncingCloud && catalog.isEmpty() -> Row(Modifier.padding(vertical = 30.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(19.dp), color = c.accent, strokeWidth = 2.dp)
+                        Text("正在读取公共书库…", color = c.text2, fontSize = 15.sp)
+                    }
+                    state.libQuery.isNotBlank() || state.libCategory != "全部" ->
+                        CollectionEmpty("没有找到书籍", "试试其他关键词，或查看全部分类。") {
+                            CollectionAction("清除筛选", { onQueryChange(""); onSelectCategory("全部") }, filled = true)
                         }
+                    !state.isCloudSignedIn -> CollectionEmpty("连接公共书库", "登录后可以访问共享藏书。只想读自己的书？从书架导入即可，不需要登录。") {
+                        CollectionAction("登录或注册", onOpenAuth, primary = true)
+                    }
+                    admin -> CollectionEmpty("书库尚未上架新书", "上传的电子书将对服务器成员公开；个人藏书请从书架导入。") {
+                        CollectionAction("上传第一本电子书", onOpenUpload, primary = true)
+                    }
+                    else -> CollectionEmpty("公共书库暂无藏书", "管理员上架后，书目会出现在这里。本机导入的书不会出现在公共书库。") {
+                        CollectionAction("刷新书库", onRefreshCatalog, filled = true)
                     }
                 }
             }
-        } else {
-            items(items = filtered, key = { it.id }) { book ->
-                val activeRound = roundsByBook[book.id]?.firstOrNull { it.isActive }
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    onClick = { onOpenDetail(book.id) }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 15.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // 上层：封面 + 纯净书目信息与状态标签
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            LiteraryBookCover(
-                                book = book,
-                                titleSize = 10.5.sp,
-                                showKicker = false,
-                                showAuthor = false,
-                                showCoreadBadge = false,
-                                paddingHorizontal = 7.dp,
-                                paddingVertical = 8.dp,
-                                modifier = Modifier.width(68.dp).height(98.dp)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = book.title,
-                                        color = colors.text,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = VresoSans,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(start = 8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.chipBg)
-                                            .padding(horizontal = 8.dp, vertical = 2.5.dp)
-                                    ) {
-                                        Text(
-                                            text = book.format.ifBlank { "EPUB" }.uppercase(),
-                                            color = colors.text3,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (book.translator.isNotEmpty()) "${book.author} · ${book.translator} 译" else book.author,
-                                    color = colors.text2,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = book.intro,
-                                    color = colors.text3,
-                                    fontSize = 12.sp,
-                                    lineHeight = 18.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    modifier = Modifier.padding(top = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.chipBg)
-                                            .padding(horizontal = 9.dp, vertical = 3.5.dp)
-                                    ) {
-                                        Text(book.category, color = colors.text2, fontSize = 11.sp)
-                                    }
-                                    if (activeRound != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.friendSoft)
-                                                .padding(horizontal = 9.dp, vertical = 3.5.dp)
-                                        ) {
-                                            Text(
-                                                text = "共读中 · ${activeRound.participants.size}人",
-                                                color = colors.friendText,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                    } else if (book.coread) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.friendSoft)
-                                                .padding(horizontal = 9.dp, vertical = 3.5.dp)
-                                        ) {
-                                            Text("共读精选", color = colors.friendText, fontSize = 11.sp)
-                                        }
-                                    }
-                                }
+        } else items(filtered, key = { it.id }) { book ->
+            val round = rounds[book.id]
+            val menuOpen = openMenuId == book.id
+            if (menuOpen) DisposableEffect(book.id) {
+                onDispose { if (openMenuId == book.id) openMenuId = null }
+            }
+            // One softly inset bibliographic panel: artwork, edition metadata, and actions.
+            // Edges remain between cards, not around every on-screen label.
+            Column(Modifier.fillMaxWidth().collectionDeck()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(13.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.width(74.dp).aspectRatio(2f/3f).clickable(role = Role.Button, onClickLabel = "打开书籍详情") { onOpenDetail(book.id) }
+                        .semantics { contentDescription = book.title }) {
+                        LiteraryBookCover(book, titleSize = 12.sp, showKicker = false, showAuthor = false,
+                            showCoreadBadge = false, modifier = Modifier.fillMaxSize())
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenDetail(book.id) },
+                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(book.title, color = c.text, fontFamily = VresoSans, fontSize = 17.sp, lineHeight = 23.sp,
+                                letterSpacing = (-.20).sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(book.author, book.translator.takeIf { it.isNotBlank() }?.let { "${it} 译" }.orEmpty())
+                                .filter(String::isNotBlank).joinToString(" / "), color = c.text2, fontSize = 12.5.sp,
+                                lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (book.intro.isNotBlank()) Text(book.intro, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (book.category.isNotBlank()) MochiBadge(book.category, color = c.chipBg, contentColor = c.text2)
+                                if (book.format.isNotBlank()) Text(book.format, color = c.text2, fontSize = 10.5.sp, lineHeight = 15.sp)
+                                if (round != null || book.coread) MochiBadge(if (round != null) "共读中" else "共读精选",
+                                    color = c.friendSoft, contentColor = c.friendText)
                             }
                         }
-
-                        // 细分割线 + 下层独立舒展操作条（彻底消除 360dp 屏幕拥挤感）
-                        HorizontalDivider(thickness = 0.6.dp, color = colors.divider)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (isAdmin) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.glassPill)
-                                            .border(0.75.dp, colors.glassBorder, CircleShape)
-                                            .tapScale { onManageBook(book.id) }
-                                            .padding(horizontal = 13.dp, vertical = 7.dp)
-                                    ) {
-                                        Text("管理", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                } else {
-                                    Text(
-                                        text = if (book.words.isNotBlank()) "${book.words} · ${book.chapterCount} 章" else "${book.chapterCount} 章",
-                                        color = colors.text3,
-                                        fontSize = 12.sp
-                                    )
-                                }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            CollectionCompactAction(if (book.inShelf) "已在书架" else "加入书架", { onToggleShelf(book.id) },
+                                description = if (book.inShelf) "从书架移除：${book.title}" else "加入书架：${book.title}", emphasis = !book.inShelf) {
+                                if (book.inShelf) com.readingtogether.reader.ui.components.CheckIcon(c.text2, 13.dp)
+                                else com.readingtogether.reader.ui.components.PlusIcon(c.text, 13.dp)
                             }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (activeRound != null && !activeRound.hasMeJoined) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.friendSoft)
-                                            .border(0.75.dp, colors.friend.copy(alpha = 0.30f), CircleShape)
-                                            .tapScale { onJoinCoReadRound(activeRound.id) }
-                                            .padding(horizontal = 13.dp, vertical = 7.dp)
-                                    ) {
-                                        Text(
-                                            text = "加入共读",
-                                            color = colors.friendText,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
+                            Spacer(Modifier.weight(1f))
+                            if (admin || (round != null && !round.hasMeJoined)) {
+                                val actions = buildList<Pair<MochiItem, () -> Unit>> {
+                                    if (round != null && !round.hasMeJoined) add(MochiItem("加入共读", icon = { tint -> com.readingtogether.reader.ui.components.FlagSparkIcon(tint = tint, size = 18.dp) }) to { onJoinCoReadRound(round.id) })
+                                    if (admin) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (book.inShelf) colors.glassPill else colors.text)
-                                        .border(
-                                            0.75.dp,
-                                            if (book.inShelf) colors.glassBorder else Color.Transparent,
-                                            CircleShape
-                                        )
-                                        .tapScale { onToggleShelf(book.id) }
-                                        .padding(horizontal = 15.dp, vertical = 7.dp)
-                                ) {
-                                    Text(
-                                        text = if (book.inShelf) "已在书架" else "加入书架",
-                                        color = if (book.inShelf) colors.text2 else colors.bgSolid,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
+                                CollectionMenu("更多书目操作", menuOpen, { openMenuId = if (it) book.id else null }, actions.map { it.first },
+                                    { index -> actions.getOrNull(index)?.second?.invoke(); openMenuId = null }) { MoreDotsIcon(c.text2, size = 18.dp) }
                             }
                         }
                     }
                 }
             }
         }
+    }
+    CollectionNavHeader("书库", "${catalog.size} 本共享藏书", captured,
+        Modifier.align(Alignment.TopCenter).padding(horizontal = 18.dp, vertical = 5.dp),
+        left = {
+            if (state.isCloudSignedIn) CollectionCompactAction("刷新", onRefreshCatalog, description = "刷新公共书库", optical = true) {
+                com.readingtogether.reader.ui.components.RefreshIcon(c.text, size = 14.dp)
+            } else CollectionCompactAction("登录", onOpenAuth, emphasis = true)
+        },
+        right = {
+            if (admin) CollectionCompactAction("上传", onOpenUpload, emphasis = true, description = "上传电子书到公共书库") {
+                UploadIcon(c.text, size = 14.dp)
+            }
+        })
+    }
     }
 }
 
@@ -439,19 +236,20 @@ fun UploadBookSheet(
     hazeState: HazeState,
     stagedName: String?,
     stagedMeta: com.readingtogether.reader.reader.parser.ImportedBookMeta?,
+    isPublishing: Boolean = false,
     onPickFile: () -> Unit,
     onScrapeInfo: (initialQuery: String) -> Unit,
     onDismiss: () -> Unit,
     onPublish: (title: String, author: String, category: String, intro: String, coread: Boolean) -> Unit
 ) {
     val colors = LocalDengyeColors.current
-    var title by remember { mutableStateOf("") }
-    var author by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("文学") }
-    var intro by remember { mutableStateOf("") }
-    var coread by remember { mutableStateOf(true) }
+    var title by remember(visible) { mutableStateOf("") }
+    var author by remember(visible) { mutableStateOf("") }
+    var category by remember(visible) { mutableStateOf("文学") }
+    var intro by remember(visible) { mutableStateOf("") }
+    var coread by remember(visible) { mutableStateOf(true) }
 
-    androidx.compose.runtime.LaunchedEffect(stagedMeta) {
+    LaunchedEffect(stagedMeta, visible) {
         if (stagedMeta != null) {
             title = stagedMeta.title
             author = stagedMeta.author
@@ -465,17 +263,26 @@ fun UploadBookSheet(
     }
 
     GlassOverlaySheet(
-        visible = visible,
-        title = "上传至书库",
-        hazeState = hazeState,
-        onDismiss = onDismiss
+        visible = visible, title = "发布到公共书库", hazeState = hazeState,
+        onDismiss = onDismiss, canDismiss = !isPublishing
     ) {
+        if (isPublishing) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                CircularProgressIndicator(Modifier.size(21.dp), strokeWidth = 2.dp, color = colors.accent)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("正在发布…", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                    Text("等待服务器确认《${title.ifBlank { stagedName.orEmpty() }}》。", color = colors.text2, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+            }
+            return@GlassOverlaySheet
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(25.dp))
                 .background(colors.chipBg)
-                .border(1.dp, colors.glassBorder, RoundedCornerShape(18.dp))
+                .border(1.dp, colors.glassBorder, RoundedCornerShape(25.dp))
                 .tapScale(onPickFile)
                 .padding(vertical = 18.dp, horizontal = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -483,7 +290,7 @@ fun UploadBookSheet(
         ) {
             UploadIcon(tint = colors.accent, size = 24.dp)
             Text(fileLabel, color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text("自动读取封面、目录、行内注释与文楷引言", color = colors.text3, fontSize = 12.sp)
+            Text("发布后，书籍和书目信息将对服务器成员可见", color = colors.text3, fontSize = 12.sp)
         }
 
         Row(
@@ -503,7 +310,7 @@ fun UploadBookSheet(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 SearchIcon(tint = colors.accent, size = 12.5.dp)
-                Text("刮削书目信息", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("查找书目信息", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -512,7 +319,7 @@ fun UploadBookSheet(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("分类", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("文学", "哲学", "社科", "随笔").forEach { cat ->
                     val active = category == cat
                     Box(
@@ -549,28 +356,15 @@ fun UploadBookSheet(
             MacSwitch(checked = coread, onCheckedChange = { coread = !coread })
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(colors.accent)
-                .tapScale {
-                    onPublish(title, author, category, intro, coread)
-                    if (title.isNotBlank() || stagedMeta != null) {
-                        title = ""; author = ""; intro = ""
-                    }
-                }
-                .padding(vertical = 13.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("发布至书库", color = Color(0xFFFFFDF9), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        }
+        CollectionAction("确认发布到公共书库",
+            { onPublish(title.trim(), author.trim(), category, intro.trim(), coread) },
+            Modifier.fillMaxWidth(), primary = true, enabled = stagedMeta != null && title.isNotBlank())
         Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun SheetField(
+internal fun SheetField(
     label: String,
     value: String,
     placeholder: String,
@@ -579,28 +373,17 @@ private fun SheetField(
 ) {
     val colors = LocalDengyeColors.current
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.chipBg)
-                .border(0.8.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp)
-        ) {
-            if (value.isEmpty()) {
-                Text(placeholder, color = colors.text3, fontSize = 14.sp)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = singleLine,
-                maxLines = if (singleLine) 1 else 3,
-                textStyle = TextStyle(color = colors.text, fontSize = 14.sp, lineHeight = 20.sp),
-                cursorBrush = SolidColor(colors.accent),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        Text(label, color = colors.text2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        BasicTextField(value, onValueChange, singleLine = singleLine, maxLines = if (singleLine) 1 else 5,
+            textStyle = TextStyle(color = colors.text, fontSize = 16.sp, lineHeight = 23.sp),
+            cursorBrush = SolidColor(colors.accent), modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            decorationBox = { inner ->
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.chipBg)
+                    .heightIn(min = if (singleLine) 48.dp else 70.dp).padding(horizontal = 14.dp, vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(placeholder, color = colors.text3, fontSize = 15.sp)
+                    inner()
+                }
+            })
     }
 }
 
@@ -650,7 +433,7 @@ fun AdminBookManageSheet(
 
     GlassOverlaySheet(
         visible = visible && book != null,
-        title = "管理书库书籍",
+        title = "编辑书目",
         hazeState = hazeState,
         onDismiss = onDismiss
     ) {
@@ -660,11 +443,11 @@ fun AdminBookManageSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.width(56.dp).height(82.dp).clip(CircleShape)) {
+                Box(modifier = Modifier.width(56.dp).height(82.dp).clip(RoundedCornerShape(4.dp))) {
                     if (previewBitmap != null) {
                         Image(
                             bitmap = previewBitmap,
-                            contentDescription = "new-cover",
+                            contentDescription = "新封面预览",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -707,7 +490,7 @@ fun AdminBookManageSheet(
             SheetField("出版社", publisher, "选填", { publisher = it })
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("分类", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("文学", "哲学", "社科", "随笔").forEach { c ->
                         val active = category == c
                         Box(
@@ -724,22 +507,21 @@ fun AdminBookManageSheet(
             }
             SheetField("简介", intro, "输入简介", { intro = it }, singleLine = false)
 
-            Row(
+            if (!book.isPrivateImport) Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("设为共读精选", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("设为共读精选", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 MacSwitch(checked = coread, onCheckedChange = { coread = !coread })
             }
-
+            if (book.isPrivateImport) Text("这些修改只保存在本机，不会发布到公共书库。", color = colors.text2, fontSize = 13.sp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(CircleShape)
                     .background(colors.text)
                     .tapScale {
-                        if (!isBusy) onSave(title, author, translator, publisher, category, intro, coread)
+                        if (!isBusy) onSave(title, author, translator, publisher, category, intro, coread && !book.isPrivateImport)
                     }
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
@@ -769,9 +551,9 @@ fun AdminBookManageSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(Color(0x18D63E26))
-                        .border(0.75.dp, Color(0x55D63E26), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, Color(0x55D63E26), RoundedCornerShape(22.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

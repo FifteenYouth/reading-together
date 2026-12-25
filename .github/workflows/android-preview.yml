@@ -1,0 +1,212 @@
+name: Android preview
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'server/**'
+      - '.github/workflows/android-preview.yml'
+permissions:
+  contents: read
+concurrency:
+  group: android-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  server-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # The new native server is zero-dependency and tests use temporary SQLite
+      # and loopback-only sockets. Never deploy or contact the user's server.
+      - name: Native book reviews and server regression
+        working-directory: server
+        run: npm test
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare Android SDK
+        shell: bash
+        env:
+          # Command-line Tools 19.0 (Linux), pinned independently of the runner image.
+          SDK_TOOLS_BUILD: '13114758'
+          SDK_TOOLS_SHA256: '7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee'
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/dengye-android-sdk"
+          download="$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")"
+          trap 'rm -rf -- "$download"' EXIT
+          archive="$download/tools.zip"
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+            --connect-timeout 30 --max-time 300 \
+            "https://dl.google.com/android/repository/commandlinetools-linux-${SDK_TOOLS_BUILD}_latest.zip" \
+            --output "$archive"
+          printf '%s  %s\n' "$SDK_TOOLS_SHA256" "$archive" | sha256sum --check
+          unzip -q "$archive" -d "$download"
+          mkdir -p "$sdk/cmdline-tools"
+          mv "$download/cmdline-tools" "$sdk/cmdline-tools/latest"
+          export ANDROID_HOME="$sdk"
+          export ANDROID_SDK_ROOT="$sdk"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk" --version
+
+          # A finite input file avoids GNU yes/SIGPIPE differences across runners.
+          # With errexit, a nonzero sdkmanager status still fails this step.
+          answers="$download/license-answers"
+          for ((i = 0; i < 128; i++)); do printf 'y\n'; done > "$answers"
+          "$sdkmanager" --sdk_root="$sdk" --licenses < "$answers"
+          "$sdkmanager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools'
+          test -f "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt2"
+          test -x "$sdk/platform-tools/adb"
+          {
+            printf 'ANDROID_HOME=%s\n' "$sdk"
+            printf 'ANDROID_SDK_ROOT=%s\n' "$sdk"
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk/cmdline-tools/latest/bin" "$sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Build preview and run local regression suites
+        run: |
+          # CI uses upstream. Both mirrors must yield the identical pinned distribution SHA.
+          sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|' gradle/wrapper/gradle-wrapper.properties
+          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true :app:assemblePreview :app:testDebugUnitTest :app:assembleDebugAndroidTest
+      - name: Verify that the ordinary CI preview cannot enter the public update feed
+        run: |
+          set -euo pipefail
+          # A public tester release requires the preserved tester certificate and
+          # explicit build flag. Never use the ephemeral CI debug signer for it.
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging app/build/outputs/apk/preview/app-preview.apk > "$RUNNER_TEMP/ordinary-preview-badging.txt"
+          if grep -Eq "android\.permission\.(REQUEST_INSTALL_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION)" "$RUNNER_TEMP/ordinary-preview-badging.txt"; then
+            echo 'Ordinary preview contains test-channel-only installation permissions' >&2
+            exit 1
+          fi
+          if python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk \
+            --tag v0.2.4 --out "$RUNNER_TEMP/unexpected-public-release"; then
+            echo 'Ordinary CI preview unexpectedly passed public tester release checks' >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/unexpected-public-release"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools -p 'test_*.py'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dengye-preview
+          path: android/app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Native Android 14 reader smoke (when KVM is available)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -c /dev/kvm && ( ! -r /dev/kvm || ! -w /dev/kvm ) ]]; then
+            # On the ephemeral hosted runner, grant access only to this job's UID.
+            if command -v setfacl >/dev/null 2>&1; then
+              sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm || true
+            fi
+          fi
+          if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo 'Android 14 native reader smoke: skipped (runner has no accessible KVM device).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          image='system-images;android-34;google_apis;x86_64'
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'emulator' "$image"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          if ! "$emulator" -accel-check; then
+            echo 'Android 14 native reader smoke: skipped (hardware acceleration unavailable).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Give avdmanager and emulator the same explicit temporary Android home.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-native-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/reader-api34.avd"
+          diagnostics="$PWD/build/reports/native-smoke"
+          mkdir -p "$diagnostics"
+          log="$diagnostics/reader-emulator.log"
+          emulator_pid=""
+          export ANDROID_SERIAL=emulator-5554
+          cleanup() {
+            result=$?
+            trap - EXIT
+            # Preserve the complete instrumentation reports and crash buffer, not
+            # just the last 240 mixed logcat lines. These use synthetic fixtures.
+            timeout 25 adb logcat -d -v threadtime -t 12000 > "$diagnostics/logcat.txt" 2>&1 || true
+            timeout 10 adb logcat -b crash -d -v threadtime > "$diagnostics/crashes.txt" 2>&1 || true
+            timeout 15 adb shell dumpsys activity activities > "$diagnostics/activity-state.txt" 2>&1 || true
+            timeout 15 adb shell dumpsys window > "$diagnostics/window-state.txt" 2>&1 || true
+            if (( result != 0 )); then
+              echo 'Android 14 native smoke failed; emulator and device diagnostics:' >&2
+              tail -n 240 "$log" 2>/dev/null || true
+              timeout 15 adb devices -l || true
+              timeout 15 adb logcat -d -t 240 || true
+            fi
+            if [[ -n "$emulator_pid" ]]; then
+              timeout 15 adb emu kill >/dev/null 2>&1 || true
+              kill "$emulator_pid" >/dev/null 2>&1 || true
+            fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          printf 'no\n' > "$RUNNER_TEMP/reader-avd-answer"
+          timeout 120 "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
+            --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
+          # Keep the actual 360 x 792 dp viewport but halve raster dimensions to
+          # reduce SwiftShader startup/texture cost in headless CI.
+          sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
+          printf 'hw.lcd.width=540\nhw.lcd.height=1188\nhw.lcd.density=240\n' >> "$avd/config.ini"
+          adb start-server
+          "$emulator" -avd reader-api34 -port 5554 -no-window -no-audio -no-boot-anim \
+            -no-snapshot -accel on -gpu swiftshader -memory 3072 -cores 2 \
+            > "$log" 2>&1 &
+          emulator_pid=$!
+          deadline=$((SECONDS + 420))
+          booted=false
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo 'Android emulator exited before completing boot.' >&2
+              exit 1
+            fi
+            if [[ "$(timeout 10 adb get-state 2>/dev/null || true)" == device ]] &&
+               [[ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 4
+          done
+          if [[ "$booted" != true ]]; then
+            echo 'Android emulator did not complete boot within 420 seconds.' >&2
+            exit 1
+          fi
+          timeout 30 adb shell pm list packages >/dev/null
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
+          adb logcat -c
+          bash gradlew --stacktrace --info -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest'
+          echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve native smoke diagnostics and result XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-smoke-diagnostics
+          path: |
+            android/build/reports/native-smoke/
+            android/app/build/outputs/androidTest-results/connected/
+            android/app/build/reports/androidTests/connected/
+          if-no-files-found: ignore
+          retention-days: 7

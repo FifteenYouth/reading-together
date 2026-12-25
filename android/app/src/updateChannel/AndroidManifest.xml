@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Present only in the designated, explicitly enabled and signed preview update channel. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <queries>
+        <!-- Resolve only the platform confirmation UI supplied by PackageInstaller. -->
+        <intent><action android:name="android.content.pm.action.CONFIRM_INSTALL" /></intent>
+        <intent><action android:name="android.intent.action.INSTALL_PACKAGE" /><data android:mimeType="application/vnd.android.package-archive" /></intent>
+    </queries>
+    <application>
+        <meta-data android:name="com.readingtogether.reader.PREVIEW_UPDATE_CHANNEL" android:value="true" />
+        <receiver android:name=".updates.PreviewInstallReceiver" android:exported="false" />
+    </application>
+</manifest>

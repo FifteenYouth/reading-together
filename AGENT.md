@@ -29,10 +29,8 @@
 
 ## 3. 设计基准与视觉资产
 
-- **唯一视觉与交互基准原型**：[`reader-prototype.html`](./reader-prototype.html)
-  - 方向：**「墨纸透霜 · macOS Liquid Glass 文学阅读器」**
-  - 质感要求：高度还原 macOS 毛玻璃层次、简约、高级、克制、文艺气质；默认宣纸浅色，一键切换墨夜深色；延续 `Noto Serif SC` + `LXGW WenKai` + `Cormorant Garamond`（等高衬线数字）与 6 色灯火代表色。
-  - 核心 5 页面：书架页、书库页（含管理员上传权限）、书籍详情页、正文阅读页（含点击屏幕中央呼出的 macOS 毛玻璃设置 UI）、用户主页（含权限管理面板）。
+- **当前 Android 设计基准**：参见 [页面架构、原生 iOS 液态玻璃与本机导入的验收约定](./docs/android-design.md)。保持书架/书库/我的三项及次序；其余以书本优先、现代文学气质、全 UI 中性无衬线字体（真实正文保留读者选定字体）、「精装书页 × 液态玻璃」的柔和米白纸纤维肌理与暖墨色、居中悬浮导航、按任务构图的圆润分组和紧凑信息密度、保留自然比例、极细圆角及接触影的原图封面、真实 Mochi v0.7.0 控件及独立采样液态玻璃为准。不可只改色或缩小所有组件、不可又退回裸直线列表或每行堆一个大胶囊。默认跟随系统外观并保留手动明暗偏好；冷启动保留可跳过的三层标志折叠动效。UI 修改须优先检查实际生产 Compose 360×792dp 渲染图。
+- [早期 HTML 原型](./reader-prototype.html) 作为历史参照，不是需要逐页照搬的样式表。保留原生阅读引擎、原有账户/书库权限和显式同步边界。
 - **调研与路线记录**：[`docs/reader-evolution-notes.md`](./docs/reader-evolution-notes.md)
 
 ---
@@ -51,6 +49,7 @@
 - **版本交付与真机测试铁律（必做）**：
   - 用户每次测试版本时，习惯直接双击 [`android/双击安装到手机.bat`](./android/双击安装到手机.bat)（调用 [`android/install-only.ps1`](./android/install-only.ps1)）推送 APK 到真机。
   - **每次完成 Android 代码改动后，交付前必须执行 `android/run-android.ps1 -Task assemblePreview` 刷新 `app-preview.apk`**，确保用户双击推送脚本即可直接测试最新版本（勿只编 `assembleDebug` 而把 `app-preview.apk` 留在旧版本）。
+  - **公共 `.preview3` 测试更新频道**仅在显式启用且使用既有测试签名时构建，按 [Android 测试频道与更新交付](./docs/android-preview-updates.md) 生成 GitHub Release 资产；默认本机构建保持原约定，不发布普通或随机签名的 APK。
   - 若用户需要直接一键重编并推送，对应脚本为 [`android/双击编译并安装.bat`](./android/双击编译并安装.bat)（`run-android.ps1 -Task assemblePreview -Install`）。
   - `install-only.ps1` 应自动比较 `app-preview.apk` 与 `app-debug.apk` 的修改时间并推送**最新**构建产物，防止误推旧包。
 - 优先使用**实体安卓手机 USB 调试**，不安装重型 Android 模拟器（既省 15–20 GB 空间，也能验证真实 120Hz 手感）。
@@ -64,7 +63,7 @@
 reading together/
 ├─ AGENT.md                        # 本文件：项目边界与开发约束（必读）
 ├─ AGENTS.md                       # 入口索引（指向 AGENT.md）
-├─ reader-prototype.html           # 移动端阅读器高保真 HTML 原型（唯一视觉/交互基准）
+├─ reader-prototype.html           # 移动端阅读器早期 HTML 原型（历史参照）
 ├─ docs/
 │  └─ reader-evolution-notes.md    # 新阅读器演进调研、iPad 开源方案与硬盘记录
 ├─ android/                        # （待建）纯原生 Kotlin + Jetpack Compose 阅读器工程

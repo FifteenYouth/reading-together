@@ -1,7 +1,8 @@
 ﻿param(
     [string]$Task = "assembleDebug",
     [switch]$Install,
-    [switch]$UseProxy
+    [switch]$UseProxy,
+    [switch]$IsolatedPreview
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,11 @@ $androidDir = $PSScriptRoot
 Push-Location $androidDir
 try {
     $gradleArgs = @($Task, "--no-daemon")
+
+    if ($IsolatedPreview) {
+        if ($Task -notmatch "Preview") { throw "-IsolatedPreview requires a preview task (e.g. assemblePreview)." }
+        $gradleArgs += "-PisolatedPreview=true"
+    }
 
     # 默认直连国内高速镜像（settings.gradle.kts）；如需走本地代理可加 -UseProxy
     if ($UseProxy) {
@@ -59,8 +65,10 @@ try {
         Write-Host "[run-android] Installing $apk to $serial ..." -ForegroundColor Cyan
         & $adb -s $serial install -r -t $apk
         if ($LASTEXITCODE -ne 0) { throw "adb install failed." }
-        & $adb -s $serial shell am start -n "com.readingtogether.reader/.MainActivity"
-        Write-Host "[run-android] Launched com.readingtogether.reader/.MainActivity on $serial" -ForegroundColor Green
+        $appId = if ($IsolatedPreview) { "com.readingtogether.reader.preview" } else { "com.readingtogether.reader" }
+        & $adb -s $serial shell am start -n "$appId/com.readingtogether.reader.MainActivity"
+        if ($LASTEXITCODE -ne 0) { throw "Could not launch $appId" }
+        Write-Host "[run-android] Launched $appId on $serial" -ForegroundColor Green
     }
 } finally {
     Pop-Location

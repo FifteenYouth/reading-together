@@ -3,6 +3,20 @@ package com.readingtogether.reader.ui.theme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme as darkMaterialColors
+import androidx.compose.material3.lightColorScheme as lightMaterialColors
+import androidx.compose.runtime.remember
+import ui.feice.mochi.theme.darkColorScheme as darkMochiColors
+import ui.feice.mochi.theme.lightColorScheme as lightMochiColors
+import ui.feice.mochi.theme.MochiHostTheme
+import ui.feice.mochi.theme.defaultShapes
+import ui.feice.mochi.theme.defaultTextStyles
+import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
+import ui.feice.mochi.theme.MochiShadows
+import ui.feice.mochi.theme.MochiScrollEdge
+import ui.feice.mochi.theme.MochiTopBarStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -30,8 +44,8 @@ val VresoSans = FontFamily(
 )
 
 /**
- * 严格对齐 iOS Human Interface Guidelines (Dynamic Type) 的 9 档字号阶梯
- * 全站 UI 最低字号 11.sp，杜绝碎片化字号与拥挤裁切。
+ * Vreso 的原生无衬线编辑字阶。正文阅读字体由读者另行设置。
+ * 窄屏标题克制，信息层级靠字重、间距和行高，而不是每个控件都变大。
  */
 object VresoType {
     val largeTitle = 28.sp
@@ -45,17 +59,50 @@ object VresoType {
     val caption = 11.sp
 }
 
+private fun editorialType(size: Float, line: Float, weight: FontWeight, tracking: Float = 0f) =
+    TextStyle(fontFamily = VresoSans, fontWeight = weight, fontSize = size.sp,
+        lineHeight = line.sp, letterSpacing = tracking.sp)
+
 val VresoMaterialTypography = Typography(
-    displayLarge = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.4).sp),
-    headlineMedium = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.25).sp),
-    titleLarge = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-0.2).sp),
-    titleMedium = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.1).sp),
-    titleSmall = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp),
-    bodyLarge = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp),
-    bodyMedium = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 19.sp),
-    labelLarge = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp),
-    labelMedium = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-    labelSmall = TextStyle(fontFamily = VresoSans, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 15.sp)
+    displayLarge = editorialType(28f, 34f, FontWeight.Bold, -.45f),
+    displayMedium = editorialType(26f, 32f, FontWeight.Medium, -.4f),
+    displaySmall = editorialType(24f, 30f, FontWeight.SemiBold, -.3f),
+    headlineLarge = editorialType(26f, 32f, FontWeight.Medium, -.4f),
+    headlineMedium = editorialType(22f, 28f, FontWeight.SemiBold, -.25f),
+    headlineSmall = editorialType(19f, 24f, FontWeight.Medium, -.15f),
+    titleLarge = editorialType(18f, 24f, FontWeight.SemiBold, -.14f),
+    titleMedium = editorialType(16f, 21f, FontWeight.SemiBold, -.08f),
+    titleSmall = editorialType(15f, 20f, FontWeight.Medium),
+    bodyLarge = editorialType(15f, 21f, FontWeight.Normal),
+    bodyMedium = editorialType(13.5f, 19f, FontWeight.Normal),
+    bodySmall = editorialType(12f, 17f, FontWeight.Normal, .04f),
+    labelLarge = editorialType(13.5f, 18f, FontWeight.Medium),
+    labelMedium = editorialType(12f, 16f, FontWeight.Medium, .08f),
+    labelSmall = editorialType(11f, 15f, FontWeight.Normal, .10f)
+)
+
+/** Supply the same scale to real Mochi controls, not only Material text. */
+private val VresoMochiTypography = defaultTextStyles().copy(
+    displayLarge = VresoMaterialTypography.displayLarge,
+    displayMedium = VresoMaterialTypography.displayMedium,
+    displaySmall = VresoMaterialTypography.displaySmall,
+    headlineLarge = VresoMaterialTypography.headlineLarge,
+    headlineMedium = VresoMaterialTypography.headlineMedium,
+    headlineSmall = VresoMaterialTypography.headlineSmall,
+    titleLarge = VresoMaterialTypography.titleLarge,
+    titleMedium = VresoMaterialTypography.titleMedium,
+    titleSmall = VresoMaterialTypography.titleSmall,
+    bodyLarge = VresoMaterialTypography.bodyLarge,
+    bodyMedium = VresoMaterialTypography.bodyMedium,
+    bodySmall = VresoMaterialTypography.bodySmall,
+    labelLarge = VresoMaterialTypography.labelLarge,
+    labelMedium = VresoMaterialTypography.labelMedium,
+    labelSmall = VresoMaterialTypography.labelSmall,
+    largeTitle = editorialType(28f, 34f, FontWeight.Bold, -.45f),
+    navTitle = editorialType(16f, 22f, FontWeight.SemiBold, -.1f),
+    body = editorialType(14.5f, 20f, FontWeight.Normal),
+    subhead = editorialType(13f, 18f, FontWeight.Normal),
+    footnote = editorialType(12.5f, 17f, FontWeight.Medium)
 )
 
 /**
@@ -115,8 +162,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
     return if (isDark) {
         DengyeColors(
             isDark = true,
-            bg = Color(0xFF0A0B0D),
-            bgSolid = Color(0xFF121418),
+            bg = Color(0xFF141517),
+            bgSolid = Color(0xFF202123),
             glass = Color(0x58171A21),
             glassStrong = Color(0x8A13161C),
             glassPill = Color(0x46191C24),
@@ -124,8 +171,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
             glassBorder = Color(0x30F2F1EC),
             glassHighlight = Color(0x42FFFFFF),
             text = Color(0xFFF2F1EC),
-            text2 = Color(0xC2F2F1EC),
-            text3 = Color(0x86F2F1EC),
+            text2 = Color(0xFFC8C6BF),
+            text3 = Color(0xFFAFADA7),
             divider = Color(0x1EF2F1EC),
             track = Color(0x22F2F1EC),
             chipBg = Color(0x16F2F1EC),
@@ -143,18 +190,18 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
     } else {
         DengyeColors(
             isDark = false,
-            bg = Color(0xFFF3F3F0),
-            bgSolid = Color(0xFFFAFAF8),
-            glass = Color(0x78FFFFFF),
-            glassStrong = Color(0xA6FAFAF8),
-            glassPill = Color(0x66FFFFFF),
-            glassActive = Color(0xC2FFFFFF),
+            bg = Color(0xFFF2EFE7),
+            bgSolid = Color(0xFFFBF9F3),
+            glass = Color(0x78FFFCF5),
+            glassStrong = Color(0xA6FAF8F2),
+            glassPill = Color(0x66FFFDF7),
+            glassActive = Color(0xC2FFFDF7),
             glassBorder = Color(0x1E111214),
-            glassHighlight = Color(0xF5FFFFFF),
-            text = Color(0xFF111214),
-            text2 = Color(0xBA111214),
-            text3 = Color(0x82111214),
-            divider = Color(0x18111214),
+            glassHighlight = Color(0xF5FFFFFA),
+            text = Color(0xFF282723),
+            text2 = Color(0xFF5F5C55),
+            text3 = Color(0xFF706B61),
+            divider = Color(0x2321201D),
             track = Color(0x16111214),
             chipBg = Color(0x0C111214),
             scrim = Color(0x440A0B0D),
@@ -175,8 +222,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
  * 全局液态玻璃圆角规范（杜绝生硬直角方块）
  */
 object DengyeRadius {
-    val card = 24.dp
-    val innerCard = 18.dp
+    val card = 18.dp
+    val innerCard = 12.dp
     val sheet = 28.dp
     val control = 14.dp
     val cover = 10.dp
@@ -198,7 +245,8 @@ val LocalDengyeColors = staticCompositionLocalOf {
  */
 data class DengyeAvatarAuth(
     val serverBaseUrl: String = "",
-    val authToken: String = ""
+    val authToken: String = "",
+    val accountId: String = ""
 )
 
 val LocalDengyeAvatarAuth = staticCompositionLocalOf { DengyeAvatarAuth() }
@@ -209,16 +257,52 @@ fun DengyeTheme(
     accentLamp: AccentLamp,
     content: @Composable () -> Unit
 ) {
-    val colors = buildDengyeColors(isDark = isDark, accentLamp = accentLamp)
-    MaterialTheme(typography = VresoMaterialTypography) {
-        CompositionLocalProvider(
-            LocalDengyeColors provides colors,
-            LocalTextStyle provides TextStyle(
-                fontFamily = VresoSans,
-                letterSpacing = 0.sp
-            )
-        ) {
-            content()
+    val colors = remember(isDark, accentLamp) { buildDengyeColors(isDark, accentLamp) }
+    val mochi = remember(colors) {
+        val base = if (isDark) darkMochiColors(keyColor = colors.accent) else lightMochiColors(keyColor = colors.accent)
+        // Match the paper/ink roles across actual Mochi search, buttons, list
+        // groups and menus. Only selected/accent affordances inherit the lamp hue.
+        val low = if (isDark) Color(0xFF252628) else Color(0xFFF9F6EE)
+        val grouped = if (isDark) Color(0xFF2B2C2E) else Color(0xFFEDE8DE)
+        base.copy(primary = colors.accent, onPrimary = Color.White,
+            background = colors.bg, onBackground = colors.text,
+            surface = colors.bgSolid, onSurface = colors.text,
+            onSurfaceVariant = colors.text2, surfaceVariant = grouped,
+            surfaceTint = Color.Transparent, outline = colors.text3, outlineVariant = colors.divider,
+            surfaceContainerLowest = colors.bgSolid, surfaceContainerLow = low,
+            surfaceContainer = grouped, surfaceContainerHigh = low,
+            surfaceContainerHighest = if (isDark) Color(0xFF343537) else Color(0xFFE6DFD3),
+            surfaceBright = low, surfaceDim = colors.bg)
+    }
+    val palette = remember(colors) {
+        val base = if (isDark) darkMaterialColors() else lightMaterialColors()
+        base.copy(primary = colors.accent, secondary = colors.text2,
+            background = colors.bg, onBackground = colors.text,
+            surface = colors.bgSolid, onSurface = colors.text, onSurfaceVariant = colors.text2,
+            surfaceContainer = colors.bgSolid, surfaceContainerHigh = colors.bgSolid,
+            outlineVariant = colors.divider, surfaceTint = Color.Transparent)
+    }
+    // MainActivity owns the window, insets, refresh rate and system bars. The
+    // library's host theme retains its real materials/shaders without starting
+    // the optional HardwareRenderer/ImageReader warm-up on the reader's first frame.
+    MochiHostTheme(colors = mochi, textStyles = VresoMochiTypography, shapes = defaultShapes(),
+        materials = remember(colors) {
+            val fallback = if (colors.isDark) Color(0xFF292A2D) else Color(0xFFFAF7EF)
+            val bar = MochiGlass(adaptive = false, tint = colors.bgSolid.copy(alpha = .035f), fallback = fallback)
+            val menu = MochiGlass(style = MochiGlassStyle.Thick, adaptive = false,
+                tint = colors.bgSolid.copy(alpha = .12f), fallback = colors.bgSolid)
+            val sheet = MochiGlass(style = MochiGlassStyle.Frosted, adaptive = false,
+                tint = colors.bgSolid.copy(alpha = .07f), fallback = fallback)
+            MochiMaterials(bar = bar, control = bar, menu = menu, alert = menu, sheet = sheet,
+                scrollEdge = MochiScrollEdge.of(MochiTopBarStyle.GradientBlur))
+        },
+        // Restore elevation only for actual popovers/menus. Ordinary paper cards
+        // and reader controls keep their own deliberately quiet visual depth.
+        shadows = remember { val defaults = MochiShadows(); MochiShadows.None.copy(rest = defaults.rest, floating = defaults.floating) },
+        textStyle = TextStyle(fontFamily = VresoSans, letterSpacing = 0.sp)) {
+        MaterialTheme(colorScheme = palette, typography = VresoMaterialTypography) {
+            CompositionLocalProvider(LocalDengyeColors provides colors,
+                LocalTextStyle provides TextStyle(fontFamily = VresoSans, letterSpacing = 0.sp), content = content)
         }
     }
 }

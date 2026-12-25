@@ -1,421 +1,92 @@
 package com.readingtogether.reader.ui.screens
 
-import com.readingtogether.reader.ui.theme.VresoSans
-
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.readingtogether.reader.ui.components.AmbientBackdrop
-import com.readingtogether.reader.ui.components.CloseIcon
-import com.readingtogether.reader.ui.components.MacSegmentedControl
-import com.readingtogether.reader.ui.components.ServerIcon
-import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 
-/**
- * 现代主义编排式云端登录 / 注册页（支持任意自建 server/ 实例地址与实时健康检测）
- */
 @Composable
 fun AuthScreen(
-    initialServerUrl: String,
-    isSubmitting: Boolean,
-    isTestingServer: Boolean,
-    serverHealthText: String?,
-    errorMessage: String?,
+    initialServerUrl: String, isSubmitting: Boolean, isTestingServer: Boolean,
+    serverHealthText: String?, errorMessage: String?,
     onTestServer: (String) -> Unit,
     onLogin: (serverUrl: String, username: String, password: String) -> Unit,
     onRegister: (serverUrl: String, username: String, password: String, displayName: String, inviteCode: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = LocalDengyeColors.current
-    var mode by remember { mutableIntStateOf(0) } // 0=登录 1=注册
-    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
-    var username by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
+    val c = LocalDengyeColors.current
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var server by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var username by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    // Secrets are transient. Never retain them in Android's saved-state bundle.
     var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var inviteCode by remember { mutableStateOf("") }
+    var repeatPassword by remember { mutableStateOf("") }
+    var invite by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var showServer by remember { mutableStateOf(false) }
+    val register = mode == 1
 
-    val displayError = localError ?: errorMessage
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        AmbientBackdrop()
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            // 顶部索引与关闭
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "00 / CLOUD ACCESS",
-                    color = colors.text3,
-                    fontSize = 11.sp,
-                    fontFamily = VresoSans,
-                    letterSpacing = 1.6.sp
-                )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.chipBg)
-                        .border(0.75.dp, colors.glassBorder, CircleShape)
-                        .tapScale(onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CloseIcon(tint = colors.text2, size = 16.dp)
+    AccountPage(onBack = onDismiss, navTitle = "云端书房", prominentTitle = true) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 4.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            AccountSurface(radius = 22.dp, accented = true) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    AccountCaption("共享书库、共读与跨设备记录。离线阅读无需账号。")
+                    AccountChoices(listOf("登录", "注册"), mode) { mode = it; localError = null }
                 }
             }
-
-            // 现代主义大标题区
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    modifier = Modifier
-                        .width(26.dp)
-                        .height(3.dp)
-                        .background(colors.accent)
-                )
-                Text(
-                    text = "Vreso 云端书房",
-                    color = colors.text,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = VresoSans,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "VRESO CLOUD MONOGRAPH · 跨设备书库、划线与多轮共读同步",
-                    color = colors.text3,
-                    fontSize = 12.sp,
-                    fontFamily = VresoSans,
-                    lineHeight = 17.sp
-                )
-            }
-
-            HorizontalDivider(thickness = 0.75.dp, color = colors.divider)
-
-            // 服务器地址栏 + 连通检测
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ServerIcon(tint = colors.text2, size = 14.dp)
-                        Text("服务器地址", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    if (!serverHealthText.isNullOrBlank()) {
-                        Text(
-                            text = serverHealthText,
-                            color = colors.friendText,
-                            fontSize = 11.sp,
-                            fontFamily = VresoSans
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ModernTextField(
-                        value = serverUrl,
-                        onValueChange = {
-                            serverUrl = it
-                            localError = null
-                        },
-                        placeholder = "http://你的服务器IP:3000 或 https://...",
-                        monospace = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .height(44.dp)
-                            .clip(CircleShape)
-                            .background(colors.chipBg)
-                            .border(0.75.dp, colors.glassBorder, CircleShape)
-                            .tapScale {
-                                localError = null
-                                onTestServer(serverUrl)
-                            }
-                            .padding(horizontal = 13.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isTestingServer) {
-                            CircularProgressIndicator(color = colors.text, strokeWidth = 1.6.dp, modifier = Modifier.size(14.dp))
-                        } else {
-                            Text("检测", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            AccountGroup(if (register) "创建账号" else "账号资料") {
+                AccountField("账号", username, { username = it; localError = null }, "字母、数字、下划线或点")
+                if (register) AccountField("昵称", displayName, { displayName = it; localError = null }, "展示给书友的名字")
+                AccountField("密码", password, { password = it; localError = null }, "输入密码",
+                    password = !showPassword, secretKeyboard = true, trailing = {
+                        Box(Modifier.clickable(role = Role.Button) { showPassword = !showPassword }
+                            .heightIn(min = 32.dp).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                            Text(if (showPassword) "隐藏密码" else "显示密码", color = c.text2, fontSize = 13.sp)
                         }
-                    }
+                    })
+                if (register) {
+                    AccountField("确认密码", repeatPassword, { repeatPassword = it; localError = null }, "再次输入密码",
+                        password = !showPassword, secretKeyboard = true)
+                    AccountField("邀请码（如有）", invite, { invite = it; localError = null }, "服务器要求时填写")
                 }
             }
-
-            // 登录 / 注册 分段切换
-            MacSegmentedControl(
-                options = listOf("登录", "注册"),
-                selectedIndex = mode,
-                onSelect = {
-                    mode = it
-                    localError = null
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // 表单主体
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FieldBlock("账号") {
-                    ModernTextField(
-                        value = username,
-                        onValueChange = { username = it; localError = null },
-                        placeholder = "3–32 位字母、数字、下划线或点",
-                        monospace = true
-                    )
+            AccountGroup {
+                AccountRow("高级设置", "手动配置服务器", { showServer = !showServer }) {
+                    AccountCaption(if (showServer) "收起" else "编辑")
                 }
-
-                AnimatedVisibility(visible = mode == 1, enter = fadeIn(), exit = fadeOut()) {
-                    FieldBlock("昵称") {
-                        ModernTextField(
-                            value = displayName,
-                            onValueChange = { displayName = it; localError = null },
-                            placeholder = "展示在共读卡片与回复中"
-                        )
-                    }
-                }
-
-                FieldBlock("密码", trailing = {
-                    Text(
-                        text = if (showPassword) "隐藏" else "显示",
-                        color = colors.text3,
-                        fontSize = 12.sp,
-                        modifier = Modifier.tapScale { showPassword = !showPassword }
-                    )
-                }) {
-                    ModernTextField(
-                        value = password,
-                        onValueChange = { password = it; localError = null },
-                        placeholder = "至少 6 位",
-                        isPassword = !showPassword
-                    )
-                }
-
-                AnimatedVisibility(visible = mode == 1, enter = fadeIn(), exit = fadeOut()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FieldBlock("确认密码") {
-                            ModernTextField(
-                                value = confirmPassword,
-                                onValueChange = { confirmPassword = it; localError = null },
-                                placeholder = "再次输入密码",
-                                isPassword = !showPassword
-                            )
-                        }
-                        FieldBlock("邀请码（选填）") {
-                            ModernTextField(
-                                value = inviteCode,
-                                onValueChange = { inviteCode = it; localError = null },
-                                placeholder = "服务器首位注册用户自动成为管理员，无需邀请码",
-                                monospace = true
-                            )
-                        }
-                    }
+                if (showServer) {
+                    AccountRule()
+                    AccountField("服务器地址", server, { server = it; localError = null }, "https://…", url = true)
+                    AccountRow(if (isTestingServer) "正在检测…" else "检测连接", serverHealthText,
+                        if (!isTestingServer && server.isNotBlank()) ({ onTestServer(server.trim()) }) else null)
                 }
             }
-
-            if (!displayError.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(Color(0x16D63E26))
-                        .border(0.75.dp, Color(0x4DD63E26), CircleShape)
-                        .padding(horizontal = 13.dp, vertical = 10.dp)
-                ) {
-                    Text(displayError, color = Color(0xFFD63E26), fontSize = 13.sp, lineHeight = 18.sp)
+            val error = localError ?: errorMessage
+            if (!error.isNullOrBlank()) AccountError(error)
+            AccountAction(if (isSubmitting) "正在提交…" else if (register) "创建账号" else "登录书房", {
+                when {
+                    server.isBlank() -> { showServer = true; localError = "请填写服务器地址" }
+                    username.isBlank() || password.isBlank() -> localError = "请填写账号和密码"
+                    register && password.length < 6 -> localError = "新密码至少需要 6 位"
+                    register && password != repeatPassword -> localError = "两次输入的密码不一致"
+                    register -> onRegister(server.trim(), username.trim(), password, displayName.ifBlank { username }.trim(), invite.trim())
+                    else -> onLogin(server.trim(), username.trim(), password)
                 }
-            }
-
-            // 主提交按钮
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(CircleShape)
-                    .background(colors.text)
-                    .tapScale {
-                        if (isSubmitting) return@tapScale
-                        if (serverUrl.isBlank()) {
-                            localError = "请先填写服务器地址"
-                            return@tapScale
-                        }
-                        if (username.isBlank() || password.isBlank()) {
-                            localError = "请填写账号与密码"
-                            return@tapScale
-                        }
-                        if (mode == 0) {
-                            onLogin(serverUrl, username, password)
-                        } else {
-                            if (password.length < 6) {
-                                localError = "密码长度至少 6 位"
-                                return@tapScale
-                            }
-                            if (password != confirmPassword) {
-                                localError = "两次输入的密码不一致"
-                                return@tapScale
-                            }
-                            onRegister(serverUrl, username, password, displayName.ifBlank { username }, inviteCode)
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(color = colors.bgSolid, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                } else {
-                    Text(
-                        text = if (mode == 0) "登录书房" else "创建账号并进入",
-                        color = colors.bgSolid,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp
-                    )
-                }
-            }
-
-            // 离线跳过入口
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tapScale(onDismiss)
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "暂不登录，先离线使用本地书架",
-                    color = colors.text3,
-                    fontSize = 13.sp
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+            }, Modifier.fillMaxWidth(), primary = true, enabled = !isSubmitting)
+            AccountAction("继续离线阅读", onDismiss, Modifier.fillMaxWidth(), quiet = true)
+            Spacer(Modifier.height(12.dp))
         }
-    }
-}
-
-@Composable
-private fun FieldBlock(
-    label: String,
-    trailing: (@Composable () -> Unit)? = null,
-    content: @Composable () -> Unit
-) {
-    val colors = LocalDengyeColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(label, color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            trailing?.invoke()
-        }
-        content()
-    }
-}
-
-@Composable
-internal fun ModernTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    isPassword: Boolean = false,
-    monospace: Boolean = false,
-    singleLine: Boolean = true
-) {
-    val colors = LocalDengyeColors.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(if (singleLine) 46.dp else 78.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.glassPill)
-            .border(0.85.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp),
-        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
-    ) {
-        val padMod = if (singleLine) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(vertical = 10.dp)
-        if (value.isEmpty()) {
-            Text(
-                text = placeholder,
-                color = colors.text3,
-                fontSize = 13.sp,
-                fontFamily = if (monospace) VresoSans else FontFamily.SansSerif,
-                modifier = padMod
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = singleLine,
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            textStyle = TextStyle(
-                color = colors.text,
-                fontSize = 14.sp,
-                fontFamily = if (monospace) VresoSans else FontFamily.SansSerif
-            ),
-            cursorBrush = SolidColor(colors.accent),
-            modifier = padMod
-        )
     }
 }

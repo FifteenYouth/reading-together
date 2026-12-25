@@ -3,6 +3,15 @@ package com.readingtogether.reader.ui.screens
 import com.readingtogether.reader.ui.theme.VresoSans
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,16 +34,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -42,8 +50,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,25 +76,24 @@ import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.MacSegmentedControl
 import com.readingtogether.reader.ui.components.MacSwitch
-import com.readingtogether.reader.ui.components.MoonIcon
-import com.readingtogether.reader.ui.components.SunIcon
 import com.readingtogether.reader.ui.components.tapScale
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 import java.util.Locale
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
 
-private fun panelGlassStyle(isDark: Boolean): HazeStyle = HazeStyle(
-    backgroundColor = Color.Transparent,
-    tint = HazeTint(if (isDark) Color(0x9E161A22) else Color(0xB8FFFDF9)),
-    blurRadius = 24.dp,
-    noiseFactor = 0.022f
-)
+@Composable
+private fun ReaderSettingGroup(
+    paper: PaperTheme,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().readerIndexSurface(paper).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content
+    )
+}
 
-/**
- * 独立分栏 1：外观面板（背景图片与纹理 / 深色模式 / 字号 / 更多正文与引言字体 / 自定义导入字体）
- */
 @Composable
 fun ReaderAppearancePanel(
     config: ReaderTypographyConfig,
@@ -90,57 +104,26 @@ fun ReaderAppearancePanel(
     onPickCustomBackground: () -> Unit,
     onClearCustomBackground: () -> Unit,
     onPickCustomFont: () -> Unit,
+    onSwitchToLayout: () -> Unit,
     onDone: () -> Unit
 ) {
     val paper = config.effectivePaper
     val isDark = config.effectiveIsDark
-    val shape = RoundedCornerShape(30.dp)
     val accent = paper.titleAccentColor
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .shadow(if (isDark) 26.dp else 16.dp, shape, ambientColor = Color.Black.copy(alpha = if (isDark) 0.56f else 0.16f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = panelGlassStyle(isDark))
-            .border(0.95.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-            .heightIn(max = 500.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 顶栏
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("外观", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                Text("Appearance", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(paper.dividerColor)
-                        .tapScale(onToggleNight)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (isDark) SunIcon(tint = accent, size = 13.5.dp) else MoonIcon(tint = paper.textColor, size = 13.5.dp)
-                    Text(if (isDark) "切浅色" else "切深色", color = paper.textColor, fontSize = 12.sp)
-                }
-                Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
-            }
+    ReaderInspector("阅读设置", paper, hazeState, onDone, navigation = {
+        ReaderSettingsTabs(0) { if (it == 1) onSwitchToLayout() }
+    }) {
+        ReaderSettingGroup(paper) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            ReaderSectionLabel("夜间阅读", paper)
+            MacSwitch(checked = isDark, onCheckedChange = onToggleNight, modifier = Modifier.semantics { contentDescription = "夜间阅读" })
         }
-
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
         // 背景纸张与纹理 + 相册自定义背景图
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("背景与纹理", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                ReaderSectionLabel("纸张", paper)
                 Text(
                     text = if (config.customBgImagePath != null) "当前：相册自定义图" else "当前：${config.paper.label}",
                     color = accent,
@@ -155,7 +138,7 @@ fun ReaderAppearancePanel(
                     val active = config.customBgImagePath == null && config.paper == pt
                     Box(
                         modifier = Modifier
-                            .width(56.dp)
+                            .width(62.dp)
                             .height(66.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .border(
@@ -163,7 +146,7 @@ fun ReaderAppearancePanel(
                                 color = if (active) accent else paper.popoverBorderColor,
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .tapScale {
+                            .selectable(selected = active, role = Role.RadioButton) {
                                 onChange(config.copy(paper = pt, customBgImagePath = null))
                             }
                     ) {
@@ -255,7 +238,7 @@ fun ReaderAppearancePanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(paper.dividerColor.copy(alpha = 0.55f))
+                        .background(paper.textColor.copy(alpha = 0.065f))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -265,12 +248,12 @@ fun ReaderAppearancePanel(
                             Text("背景护眼遮罩", color = paper.mutedColor, fontSize = 11.sp)
                             Text("${(config.customBgScrimAlpha * 100).toInt()}%", color = paper.textColor, fontSize = 11.sp)
                         }
-                        Slider(
+                        ReaderMochiSlider(
                             value = config.customBgScrimAlpha,
                             onValueChange = { onChange(config.copy(customBgScrimAlpha = it)) },
                             valueRange = 0.05f..0.82f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = paper.dividerColor),
-                            modifier = Modifier.height(22.dp)
+                            paper = paper,
+                            modifier = Modifier.semantics { contentDescription = "背景护眼遮罩" }
                         )
                     }
                     Box(
@@ -283,7 +266,7 @@ fun ReaderAppearancePanel(
                         Text(if (config.customBgDarkMode) "浅字" else "深字", color = paper.textColor, fontSize = 11.sp)
                     }
                     Box(
-                        modifier = Modifier.size(24.dp).clip(CircleShape).tapScale(onClearCustomBackground),
+                        modifier = Modifier.size(42.dp).clip(CircleShape).tapScale(onClearCustomBackground).semantics { contentDescription = "移除自定义背景" },
                         contentAlignment = Alignment.Center
                     ) {
                         CloseIcon(tint = paper.mutedColor, size = 14.dp)
@@ -292,38 +275,44 @@ fun ReaderAppearancePanel(
             }
         }
 
+        }
+
+        ReaderSettingGroup(paper) {
         // 字号（超大范围 12.0 ~ 32.0 sp）
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("字号", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                ReaderSectionLabel("字号", paper)
                 Text("${String.format(Locale.US, "%.1f", config.fontSizeSp)} sp", color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
-                    Modifier.clip(CircleShape).background(paper.dividerColor)
+                    Modifier.clip(RoundedCornerShape(13.dp)).background(paper.dividerColor.copy(alpha = paper.dividerColor.alpha * .65f)).heightIn(min = 44.dp)
                         .tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp - 0.5f).coerceIn(12f, 32f))) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("A−", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-                Slider(
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) { Text("A−", modifier = Modifier.semantics { contentDescription = "缩小字号" }, color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                ReaderMochiSlider(
                     value = config.fontSizeSp,
                     onValueChange = { onChange(config.copy(fontSizeSp = (it * 2).toInt() / 2f)) },
                     valueRange = 12f..32f,
-                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = paper.dividerColor),
-                    modifier = Modifier.weight(1f).height(26.dp)
+                    paper = paper,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "正文字号" }
                 )
                 Box(
-                    Modifier.clip(CircleShape).background(paper.dividerColor)
+                    Modifier.clip(RoundedCornerShape(13.dp)).background(paper.dividerColor.copy(alpha = paper.dividerColor.alpha * .65f)).heightIn(min = 44.dp)
                         .tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp + 0.5f).coerceIn(12f, 32f))) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("A+", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) { Text("A+", modifier = Modifier.semantics { contentDescription = "增大字号" }, color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
             }
         }
 
+        }
+
+        ReaderSettingGroup(paper) {
         // 正文字体（6 套内置 + 导入本地自定义 .ttf/.otf）
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("正文字体", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Text("+ 导入字体", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onPickCustomFont))
+                ReaderSectionLabel("正文字体", paper)
+                ReaderTextAction("导入字体", paper, onPickCustomFont)
             }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -334,11 +323,11 @@ fun ReaderAppearancePanel(
                     val label = if (rf == ReaderFont.CUSTOM) config.customFontName.ifBlank { "自定义" } else rf.label
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) accent.copy(alpha = 0.20f) else paper.dividerColor.copy(alpha = 0.65f))
-                            .border(0.75.dp, if (active) accent else Color.Transparent, CircleShape)
-                            .tapScale { onChange(config.copy(font = rf)) }
-                            .padding(horizontal = 13.dp, vertical = 7.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (active) accent.copy(alpha = .12f) else paper.dividerColor.copy(alpha = paper.dividerColor.alpha * .35f))
+                            .border(0.75.dp, if (active) accent else paper.dividerColor, RoundedCornerShape(11.dp))
+                            .selectable(selected = active, role = Role.RadioButton) { onChange(config.copy(font = rf)) }
+                            .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(label, color = if (active) accent else paper.textColor, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     }
@@ -346,9 +335,10 @@ fun ReaderAppearancePanel(
             }
         }
 
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
         // 引言字体
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("引言 / 书信字体", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            ReaderSectionLabel("引言与书信", paper)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -357,16 +347,17 @@ fun ReaderAppearancePanel(
                     val active = config.quoteFont == qf
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) accent.copy(alpha = 0.20f) else paper.dividerColor.copy(alpha = 0.65f))
-                            .border(0.75.dp, if (active) accent else Color.Transparent, CircleShape)
-                            .tapScale { onChange(config.copy(quoteFont = qf)) }
-                            .padding(horizontal = 12.dp, vertical = 6.5.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (active) accent.copy(alpha = .12f) else paper.dividerColor.copy(alpha = paper.dividerColor.alpha * .35f))
+                            .border(0.75.dp, if (active) accent else paper.dividerColor, RoundedCornerShape(11.dp))
+                            .selectable(selected = active, role = Role.RadioButton) { onChange(config.copy(quoteFont = qf)) }
+                            .heightIn(min = 44.dp).padding(horizontal = 11.dp, vertical = 10.dp)
                     ) {
                         Text(qf.label, color = if (active) accent else paper.textColor, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }
+        }
         }
     }
 }
@@ -379,34 +370,17 @@ fun ReaderLayoutPanel(
     config: ReaderTypographyConfig,
     hazeState: HazeState,
     onChange: (ReaderTypographyConfig) -> Unit,
+    onSwitchToAppearance: () -> Unit,
     onDone: () -> Unit
 ) {
     val paper = config.effectivePaper
-    val isDark = config.effectiveIsDark
-    val shape = RoundedCornerShape(30.dp)
     val accent = paper.titleAccentColor
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .shadow(if (isDark) 26.dp else 16.dp, shape, ambientColor = Color.Black.copy(alpha = if (isDark) 0.56f else 0.16f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = panelGlassStyle(isDark))
-            .border(0.95.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-            .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("排版", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                Text("Layout", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
-            }
-            Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
-        }
-
+    ReaderInspector("阅读设置", paper, hazeState, onDone, navigation = {
+        ReaderSettingsTabs(1) { if (it == 0) onSwitchToAppearance() }
+    }) {
+        ReaderSettingGroup(paper) {
+        ReaderSectionLabel("版心与间距", paper)
         // 左右边距（8 ~ 56 dp）
         LayoutSliderRow(
             label = "左右边距",
@@ -417,12 +391,12 @@ fun ReaderLayoutPanel(
             paper = paper,
             onValueChange = { onChange(config.copy(horizontalMarginDp = it)) }
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             listOf("窄" to 12f, "适中" to 24f, "宽" to 36f, "书卷" to 48f).forEach { (lbl, dpVal) ->
                 val active = kotlin.math.abs(config.horizontalMarginDp - dpVal) < 2f
                 Box(
                     Modifier.clip(CircleShape)
-                        .background(if (active) accent.copy(alpha = 0.20f) else paper.dividerColor.copy(alpha = 0.55f))
+                        .background(if (active) accent.copy(alpha = 0.20f) else paper.textColor.copy(alpha = 0.065f))
                         .tapScale { onChange(config.copy(horizontalMarginDp = dpVal)) }
                         .padding(horizontal = 11.dp, vertical = 4.dp)
                 ) { Text("$lbl ${dpVal.toInt()}", fontSize = 11.sp, color = if (active) accent else paper.mutedColor) }
@@ -462,12 +436,13 @@ fun ReaderLayoutPanel(
             onValueChange = { onChange(config.copy(paragraphSpacingDp = it)) }
         )
 
-        HorizontalDivider(thickness = 0.6.dp, color = paper.dividerColor)
+        }
 
-        // 页眉自定义
+        ReaderSettingGroup(paper) {
+        ReaderSectionLabel("页眉与页脚", paper)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("显示页眉", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            MacSwitch(checked = config.showHeader, onCheckedChange = { onChange(config.copy(showHeader = !config.showHeader)) })
+            MacSwitch(checked = config.showHeader, onCheckedChange = { onChange(config.copy(showHeader = !config.showHeader)) }, modifier = Modifier.semantics { contentDescription = "显示页眉" })
         }
         if (config.showHeader) {
             SlotSelectorRow("页眉左", HeaderSlot.entries.map { it.label }, HeaderSlot.entries.indexOf(config.headerLeft), accent, paper) {
@@ -483,7 +458,7 @@ fun ReaderLayoutPanel(
         // 页脚自定义
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("显示页脚", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            MacSwitch(checked = config.showFooter, onCheckedChange = { onChange(config.copy(showFooter = !config.showFooter)) })
+            MacSwitch(checked = config.showFooter, onCheckedChange = { onChange(config.copy(showFooter = !config.showFooter)) }, modifier = Modifier.semantics { contentDescription = "显示页脚" })
         }
         if (config.showFooter) {
             SlotSelectorRow("页脚左", FooterSlot.entries.map { it.label }, FooterSlot.entries.indexOf(config.footerLeft), accent, paper) {
@@ -497,9 +472,10 @@ fun ReaderLayoutPanel(
             }
         }
 
-        HorizontalDivider(thickness = 0.6.dp, color = paper.dividerColor)
+        }
 
-        // 页数显示模式（问题 5）
+        ReaderSettingGroup(paper) {
+        ReaderSectionLabel("阅读方式", paper)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("页数显示方式", color = paper.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             MacSegmentedControl(
@@ -520,7 +496,14 @@ fun ReaderLayoutPanel(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        }
     }
+}
+
+@Composable
+private fun ReaderSettingsTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
+    MacSegmentedControl(listOf("外观", "排版"), selectedIndex, onSelect,
+        Modifier.fillMaxWidth().padding(bottom = 10.dp))
 }
 
 @Composable
@@ -535,15 +518,15 @@ private fun LayoutSliderRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = paper.mutedColor, fontSize = 12.sp)
-            Text(valueLabel, color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = paper.textColor, fontSize = 14.sp)
+            Text(valueLabel, color = paper.mutedColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
-        Slider(
+        ReaderMochiSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = paper.dividerColor),
-            modifier = Modifier.fillMaxWidth().height(24.dp)
+            paper = paper,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }
         )
     }
 }
@@ -557,30 +540,141 @@ private fun SlotSelectorRow(
     paper: PaperTheme,
     onSelect: (Int) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(label, color = paper.mutedColor, fontSize = 12.sp, modifier = Modifier.width(42.dp))
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            options.forEachIndexed { idx, opt ->
-                val active = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) accent.copy(alpha = 0.20f) else paper.dividerColor.copy(alpha = 0.55f))
-                        .tapScale { onSelect(idx) }
-                        .padding(horizontal = 10.dp, vertical = 4.5.dp)
-                ) {
-                    Text(opt, color = if (active) accent else paper.mutedColor, fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val availableWidth = maxWidth
+        val fontScale = LocalDensity.current.fontScale
+        val longest = options.maxOfOrNull { it.length } ?: 1
+        val minChoiceWidth = (longest * 12f * fontScale + 10f).coerceAtLeast(44f).dp
+        val labelWidth = (label.length * 12f * fontScale + 3f).dp
+        // At ordinary phone widths, the location and its options share one line.
+        // Enlarged fonts or narrow displays get as many complete rows as needed,
+        // never a clipped horizontal list with the final option hidden.
+        if (availableWidth >= labelWidth + 6.dp + minChoiceWidth * options.size + 4.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, color = paper.textColor.copy(alpha = .79f), fontSize = 12.sp,
+                    modifier = Modifier.width(labelWidth))
+                SlotChoiceRail(options, selectedIndex, accent, paper, onSelect, Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(label, color = paper.textColor.copy(alpha = .79f), fontSize = 12.sp)
+                val perRow = ((availableWidth.value - 4f) / minChoiceWidth.value).toInt().coerceIn(1, options.size)
+                options.chunked(perRow).forEachIndexed { row, choices ->
+                    val firstIndex = row * perRow
+                    SlotChoiceRail(choices, selectedIndex - firstIndex, accent, paper,
+                        { onSelect(firstIndex + it) }, Modifier.fillMaxWidth())
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SlotChoiceRail(
+    options: List<String>,
+    selectedIndex: Int,
+    accent: Color,
+    paper: PaperTheme,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val railShape = RoundedCornerShape(12.dp)
+    val choiceShape = RoundedCornerShape(9.dp)
+    Row(
+        modifier.selectableGroup().clip(railShape)
+            .background(paper.textColor.copy(alpha = .06f)).padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEachIndexed { index, option ->
+            val active = index == selectedIndex
+            Box(
+                Modifier.weight(1f).heightIn(min = 44.dp)
+                    .clip(choiceShape).selectable(selected = active, role = Role.RadioButton) { onSelect(index) }
+                    .padding(horizontal = 1.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = 30.dp).clip(choiceShape)
+                        .background(if (active) paper.popoverBgColor.copy(alpha = .98f) else Color.Transparent)
+                        .then(if (active) Modifier.border(.75.dp, accent.copy(alpha = .5f), choiceShape) else Modifier)
+                        .padding(horizontal = 2.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(option, color = if (active) paper.textColor else paper.textColor.copy(alpha = .80f),
+                        fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Real Mochi v0.7.0 slider (fine track and 38×24dp optical thumb).
+ * Mochi natively supports relative drags and TalkBack setProgress. Add an unconsumed
+ * tap-to-position without stealing its drag, plus directional keyboard support.
+ */
+@Composable
+internal fun ReaderMochiSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    paper: PaperTheme,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    keyboardStep: Float = (valueRange.endInclusive - valueRange.start) / 20f,
+    onValueChangeFinished: (() -> Unit)? = null
+) {
+    val latestValue by rememberUpdatedState(value)
+    val latestChange by rememberUpdatedState(onValueChange)
+    val latestFinish by rememberUpdatedState(onValueChangeFinished)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val input = if (enabled && valueRange.endInclusive > valueRange.start) {
+        Modifier.pointerInput(valueRange, rtl) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                // Mochi consumes a horizontal drag as soon as it accepts the touch slop,
+                // which cancels this observer so a release can never scrub twice.
+                val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                val thumb = MochiSliderDefaults.ThumbWidth.toPx()
+                val travel = (size.width - thumb).coerceAtLeast(1f)
+                val fraction = ((up.position.x - thumb / 2f) / travel).coerceIn(0f, 1f)
+                val logicalFraction = if (rtl) 1f - fraction else fraction
+                up.consume()
+                latestChange(valueRange.start + logicalFraction * (valueRange.endInclusive - valueRange.start))
+                latestFinish?.invoke()
+            }
+        }.onKeyEvent { event ->
+            val delta = when (event.key) {
+                Key.DirectionLeft -> if (rtl) keyboardStep else -keyboardStep
+                Key.DirectionRight -> if (rtl) -keyboardStep else keyboardStep
+                Key.DirectionUp -> keyboardStep
+                Key.DirectionDown -> -keyboardStep
+                else -> return@onKeyEvent false
+            }
+            if (event.type == KeyEventType.KeyDown) {
+                val next = (latestValue + delta).coerceIn(valueRange.start, valueRange.endInclusive)
+                latestChange(next)
+                latestFinish?.invoke()
+            }
+            true
+        }.focusable()
+    } else Modifier
+    MochiSlider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.then(input),
+        enabled = enabled,
+        valueRange = valueRange,
+        onValueChangeFinished = onValueChangeFinished,
+        colors = MochiSliderDefaults.colors(
+            activeTrack = paper.titleAccentColor,
+            inactiveTrack = paper.textColor.copy(alpha = .13f),
+            thumb = if (paper.isDark) paper.textColor else paper.popoverBgColor.copy(alpha = 1f),
+            thumbShadow = Color.Black.copy(alpha = if (paper.isDark) .30f else .16f),
+            tick = paper.textColor.copy(alpha = .45f)
+        )
+    )
 }
 
 /**
@@ -597,7 +691,6 @@ fun ReaderStatsPanel(
 ) {
     val paper = config.effectivePaper
     val isDark = config.effectiveIsDark
-    val shape = RoundedCornerShape(30.dp)
     val accent = paper.titleAccentColor
     val pine = if (isDark) Color(0xFF6CB596) else Color(0xFF2F7D63)
 
@@ -605,43 +698,30 @@ fun ReaderStatsPanel(
     val bookTotal = summary.bookLocalSeconds + summary.bookWeReadSeconds + sessionSeconds
     val todayTotal = summary.todaySeconds + sessionSeconds
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .shadow(if (isDark) 26.dp else 16.dp, shape, ambientColor = Color.Black.copy(alpha = if (isDark) 0.56f else 0.16f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = panelGlassStyle(isDark))
-            .border(0.95.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("阅读统计", color = paper.textColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                Text("Statistics", color = paper.mutedColor, fontSize = 12.sp, fontStyle = FontStyle.Italic, fontFamily = VresoSans, modifier = Modifier.padding(bottom = 1.dp))
-            }
-            Text("完成", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 4.dp, vertical = 3.dp))
+    ReaderInspector("阅读统计", paper, hazeState, onDone) {
+        ReaderSettingGroup(paper) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(bookTitle, color = paper.mutedColor, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(formatReadableDuration(bookTotal), color = accent, fontFamily = VresoSans, fontSize = 31.sp,
+                lineHeight = 38.sp, fontWeight = FontWeight.SemiBold)
+            Text("本书累计阅读", color = paper.mutedColor, fontSize = 13.sp)
         }
-
-        // 3 个关键指标卡
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            StatTileCard("全库总读时", formatReadableDuration(allTotal), "双源汇总", accent, paper, Modifier.weight(1f))
-            StatTileCard("本书累计", formatReadableDuration(bookTotal), bookTitle, pine, paper, Modifier.weight(1f))
-            StatTileCard("今日读时", formatReadableDuration(todayTotal), "本次 +${formatReadableDuration(sessionSeconds.toLong())}", accent, paper, Modifier.weight(1f))
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            StatTileCard("全库总时长", formatReadableDuration(allTotal), paper, Modifier.weight(1f))
+            StatTileCard("今日时长", formatReadableDuration(todayTotal), paper, Modifier.weight(1f))
         }
-
+        }
         // 近 7 天每日阅读时长原生 Canvas 柱状图
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(paper.dividerColor.copy(alpha = 0.45f))
+                .readerIndexSurface(paper)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("近 7 天每日阅读时长", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("近七日", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     LegendDot("本机", accent, paper.mutedColor)
                     LegendDot("微信", pine, paper.mutedColor)
@@ -653,7 +733,9 @@ fun ReaderStatsPanel(
             }
             val maxSec = (days.maxOfOrNull { it.totalSeconds } ?: 0L).coerceAtLeast(60L)
 
-            if (days.isNotEmpty()) {
+            if (days.isEmpty()) {
+                Text("还没有七日记录。", color = paper.mutedColor, fontSize = 14.sp)
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(112.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -718,24 +800,10 @@ fun ReaderStatsPanel(
 }
 
 @Composable
-private fun StatTileCard(
-    title: String,
-    value: String,
-    subtitle: String,
-    accent: Color,
-    paper: PaperTheme,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(paper.dividerColor.copy(alpha = 0.50f))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(title, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, color = accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans, maxLines = 1)
-        Text(subtitle, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun StatTileCard(title: String, value: String, paper: PaperTheme, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, color = paper.mutedColor, fontSize = 13.sp)
+        Text(value, color = paper.textColor, fontSize = 18.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -752,7 +820,7 @@ private fun formatReadableDuration(seconds: Long): String {
     val h = safe / 3600L
     val m = (safe % 3600L) / 60L
     return when {
-        h > 0L -> "${h}h${if (m > 0) "${m}m" else ""}"
+        h > 0L -> "${h}小时${if (m > 0) "${m}分" else ""}"
         m > 0L -> "${m}分"
         else -> "${safe}秒"
     }

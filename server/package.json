@@ -9,6 +9,6 @@
   },
   "scripts": {
     "start": "node src/index.ts",
-    "test": "node --test test/api.test.ts"
+    "test": "node --test test/api.test.ts test/reviews.test.ts"
   }
 }

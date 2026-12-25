@@ -2,13 +2,18 @@ package com.readingtogether.reader.ui.screens
 
 import com.readingtogether.reader.ui.theme.VresoSans
 
+import android.os.Build
 import android.graphics.Bitmap
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -56,13 +61,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,12 +93,16 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -125,9 +133,7 @@ import com.readingtogether.reader.reader.engine.PageNumberMode
 import com.readingtogether.reader.reader.engine.PageSheetRenderer
 import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.engine.PaperTheme
-import com.readingtogether.reader.reader.engine.QuoteFont
 import com.readingtogether.reader.reader.engine.ReaderBackgroundDrawer
-import com.readingtogether.reader.reader.engine.ReaderFont
 import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.LocalBookRepository
@@ -140,14 +146,11 @@ import com.readingtogether.reader.ui.components.BookmarkIcon
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.CoReadIcon
 import com.readingtogether.reader.ui.components.LayoutTuneIcon
-import com.readingtogether.reader.ui.components.MacSegmentedControl
 import com.readingtogether.reader.ui.components.MoonIcon
-import com.readingtogether.reader.ui.components.PageTurnIcon
 import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.SunIcon
 import com.readingtogether.reader.ui.components.TocIcon
-import com.readingtogether.reader.ui.components.TypographyIcon
 import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
@@ -156,8 +159,10 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -168,6 +173,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+private enum class ReaderPanel { Appearance, Layout, Stats }
+
 private data class ActiveFootnoteState(
     val badge: InlineBadgeRun,
     val pageTopOffsetPx: Float
@@ -177,6 +184,28 @@ private data class CachedPageBitmap(
     val key: String,
     val bitmap: Bitmap
 )
+
+/** Keep recently visited illustration data bounded without recycling a bitmap that
+ * an existing Canvas/display list or a native render worker may still hold. */
+internal fun trimReaderImageCache(
+    images: MutableMap<String, Bitmap>,
+    protectedKeys: Set<String>,
+    budgetBytes: Long = 24L * 1024L * 1024L
+): Boolean {
+    var retained = images.values.sumOf { it.allocationByteCount.toLong() }
+    if (retained <= budgetBytes) return false
+    var removed = false
+    val entries = images.entries.iterator()
+    while (retained > budgetBytes && entries.hasNext()) {
+        val entry = entries.next()
+        if (entry.key !in protectedKeys) {
+            retained -= entry.value.allocationByteCount.toLong()
+            entries.remove()
+            removed = true
+        }
+    }
+    return removed
+}
 
 private data class ActiveSelectionState(
     val chapterIndex: Int,
@@ -233,7 +262,10 @@ fun ReaderScreen(
     onDeleteCoReadReply: (replyId: String) -> Unit = {},
     onRecordReadingSeconds: (Int) -> Unit,
     onBack: () -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    // Production defaults to background native layout/rendering. The native Robolectric
+    // harness runs the same work on its deterministic UI dispatcher (not a fake renderer).
+    renderDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -255,6 +287,10 @@ fun ReaderScreen(
     // ===== 前台活跃阅读时长心跳（切后台暂停，每 15 秒与退出时自动落库）=====
     var isResumed by remember { mutableStateOf(true) }
     var sessionAccumSec by remember { mutableIntStateOf(0) }
+    var hasReadablePage by remember(book.id) { mutableStateOf(false) }
+    DisposableEffect(book.id) {
+        onDispose { PageLayoutEngine.clearCache() }
+    }
     DisposableEffect(lifecycleOwner, book.id) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -278,8 +314,8 @@ fun ReaderScreen(
             }
         }
     }
-    LaunchedEffect(isResumed, book.id) {
-        while (isResumed) {
+    LaunchedEffect(isResumed, hasReadablePage, book.id) {
+        while (isResumed && hasReadablePage) {
             delay(1_000L)
             sessionAccumSec += 1
             if (sessionAccumSec >= 15) {
@@ -290,14 +326,22 @@ fun ReaderScreen(
     }
 
     val readerHazeState = remember { HazeState() }
+    val readerChromeBackdrop = rememberMochiBackdrop(paper.bgColor)
 
     var document by remember(book.id) { mutableStateOf<ReaderDocument?>(null) }
     var isLoadingDoc by remember(book.id) { mutableStateOf(true) }
 
-    LaunchedEffect(book.id) {
+    var openAttempt by remember(book.id) { mutableIntStateOf(0) }
+    LaunchedEffect(book.id, book.localFilePath, openAttempt) {
+        hasReadablePage = false
         isLoadingDoc = true
-        val doc = repository.loadDocument(book)
-        document = doc
+        document = try {
+            repository.loadDocument(book).takeIf { it.chapters.isNotEmpty() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         isLoadingDoc = false
     }
 
@@ -311,20 +355,28 @@ fun ReaderScreen(
     var didInitialAnchor by remember(book.id) { mutableStateOf(false) }
 
     var showChrome by remember { mutableStateOf(false) }
-    var showAppearancePanel by remember { mutableStateOf(false) }
-    var showLayoutPanel by remember { mutableStateOf(false) }
-    var showStatsPanel by remember { mutableStateOf(false) }
+    var panel by remember(book.id) { mutableStateOf(ReaderPanel.Appearance) }
+    var showPanel by remember(book.id) { mutableStateOf(false) }
+    fun openPanel(next: ReaderPanel) {
+        panel = next
+        showPanel = true
+    }
     var showLibraryDrawer by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
-    var searchInitialQuery by remember { mutableStateOf("") }
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable(book.id) { mutableStateOf("") }
     var activeFootnote by remember { mutableStateOf<ActiveFootnoteState?>(null) }
     var activeSelection by remember { mutableStateOf<ActiveSelectionState?>(null) }
     var noteComposer by remember { mutableStateOf<NoteComposerState?>(null) }
     var lastHighlightColor by remember { mutableStateOf(HighlightColor.LAMP) }
     var lastHighlightStyle by remember { mutableStateOf(HighlightStyle.WAVE) }
     var dismissedWeReadHint by remember(book.id) { mutableStateOf(false) }
-    var coReadEnabled by remember(book.id) { mutableStateOf(initialCoReadEnabled) }
+    var coReadEnabled by remember(book.id) { mutableStateOf(!book.isPrivateImport && initialCoReadEnabled) }
     var activeCoReadDiscussionId by remember { mutableStateOf<String?>(null) }
+
+    // Rendering failure should never turn a readable document into an application crash.
+    // Restrict the fallback to this reader instance; the saved preference remains unchanged.
+    var curlDegraded by remember(book.id, typography.turnMode) { mutableStateOf(false) }
+    val turnMode = if (curlDegraded && typography.turnMode == PageTurnMode.SIMULATION) PageTurnMode.COVER else typography.turnMode
 
     var lastLightPaper by remember { mutableStateOf(if (paper.isDark) PaperTheme.PAPER else paper) }
     LaunchedEffect(paper) { if (!paper.isDark) lastLightPaper = paper }
@@ -344,9 +396,7 @@ fun ReaderScreen(
             activeSelection != null -> activeSelection = null
             activeFootnote != null -> activeFootnote = null
             showSearchSheet -> showSearchSheet = false
-            showAppearancePanel -> showAppearancePanel = false
-            showLayoutPanel -> showLayoutPanel = false
-            showStatsPanel -> showStatsPanel = false
+            showPanel -> showPanel = false
             showLibraryDrawer -> showLibraryDrawer = false
             showChrome -> showChrome = false
             else -> onBack()
@@ -354,18 +404,28 @@ fun ReaderScreen(
     }
 
     val epubPath = document?.epubFilePath
-    val imageCache = remember(book.id) { mutableMapOf<String, Bitmap>() }
+    val imageCache = remember(book.id) { linkedMapOf<String, Bitmap>() }
     var imageRefreshTick by remember { mutableIntStateOf(0) }
 
     Box(modifier = Modifier.fillMaxSize().background(paper.bgColor)) {
         if (isLoadingDoc || document == null) {
             Column(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).widthIn(max = 420.dp).padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                Text("正在排版《${book.title}》…", color = paper.mutedColor, fontSize = 14.sp, fontFamily = VresoSans)
+                Text(book.title, color = paper.textColor, fontFamily = VresoSans, fontWeight = FontWeight.Medium,
+                    fontSize = 23.sp, lineHeight = 32.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (isLoadingDoc) {
+                    CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    Text("正在打开正文…", color = paper.mutedColor, fontSize = 14.sp)
+                } else {
+                    Text("无法读取正文。请确认文件完整后再试。", color = paper.mutedColor, fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ReaderTextAction("返回", paper, onBack)
+                        ReaderTextAction("重试", paper, { openAttempt++ })
+                    }
+                }
             }
             return@Box
         }
@@ -389,14 +449,23 @@ fun ReaderScreen(
             doc.chapters.take(safeChapterIdx).sumOf { it.totalChars.coerceAtLeast(1) }
         }
 
-        BoxWithConstraints(
+        // Measure the actual inset-adjusted viewport in the ordinary composition. Never start
+        // asynchronous native pagination from a measure-time subcomposition: on some hosts it
+        // may be abandoned/recreated as window insets or glass layers attach.
+        var stageSize by remember(book.id) { mutableStateOf(IntSize.Zero) }
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-        ) {
-            val fullWidthPx = with(density) { maxWidth.toPx() }
-            val fullHeightPx = with(density) { maxHeight.toPx() }
+                .onSizeChanged { stageSize = it }
+        ) stage@{
+            val fullWidthPx = stageSize.width.toFloat()
+            val fullHeightPx = stageSize.height.toFloat()
+            if (fullWidthPx <= 0f || fullHeightPx <= 0f) {
+                Text("正在准备页面…", Modifier.align(Alignment.Center), color = paper.mutedColor, fontSize = 14.sp)
+                return@stage
+            }
             val topMetaDp = if (typography.showHeader) 34.dp else 6.dp
             val bottomMetaDp = if (typography.showFooter) 28.dp else 6.dp
             val topMetaPx = with(density) { topMetaDp.toPx() }
@@ -441,53 +510,100 @@ fun ReaderScreen(
             }
             var livePageCount by remember(layoutSig) { mutableIntStateOf(curPages.size.coerceAtLeast(1)) }
 
-            LaunchedEffect(layoutSig) {
-                val computed = withContext(Dispatchers.Default) {
-                    val scaledD = density.fontScale * density.density
-                    val cur = PageLayoutEngine.paginateChapter(
-                        bookId = doc.bookId, chapter = curChapter,
-                        contentWidthPx = contentWidthPx, contentHeightPx = contentHeightPx,
-                        density = density.density, scaledDensity = scaledD,
-                        config = typography, context = context, horizontalPaddingPx = hPadPx
-                    )
-                    val prevLast = if (safeChapterIdx > 0) {
+            var layoutAttempt by remember(layoutSig) { mutableIntStateOf(0) }
+            var layoutFailure by remember(layoutSig) { mutableStateOf(false) }
+            LaunchedEffect(layoutSig, layoutAttempt) {
+                layoutFailure = false
+                hasReadablePage = curPages.isNotEmpty()
+                val scaledD = density.fontScale * density.density
+                suspend fun paginate(chapter: com.readingtogether.reader.reader.parser.ParsedChapter): List<LaidOutPage> =
+                    withContext(renderDispatcher) {
                         PageLayoutEngine.paginateChapter(
-                            bookId = doc.bookId, chapter = doc.chapters[safeChapterIdx - 1],
+                            bookId = doc.bookId, chapter = chapter,
                             contentWidthPx = contentWidthPx, contentHeightPx = contentHeightPx,
                             density = density.density, scaledDensity = scaledD,
-                            config = typography, context = context, horizontalPaddingPx = hPadPx
-                        ).lastOrNull()
-                    } else null
-                    val nextFirst = if (safeChapterIdx < doc.chapters.lastIndex) {
-                        PageLayoutEngine.paginateChapter(
-                            bookId = doc.bookId, chapter = doc.chapters[safeChapterIdx + 1],
-                            contentWidthPx = contentWidthPx, contentHeightPx = contentHeightPx,
-                            density = density.density, scaledDensity = scaledD,
-                            config = typography, context = context, horizontalPaddingPx = hPadPx
-                        ).firstOrNull()
-                    } else null
-                    Triple(cur, prevLast, nextFirst)
+                            config = typography, context = context, horizontalPaddingPx = hPadPx,
+                            checkCancelled = { coroutineContext.ensureActive() }
+                        )
+                    }
+                val computed = try {
+                    paginate(curChapter)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("DengyeReader", "Page layout failed", e)
+                    hasReadablePage = false
+                    layoutFailure = true
+                    return@LaunchedEffect
+                } catch (e: OutOfMemoryError) {
+                    android.util.Log.e("DengyeReader", "Insufficient memory for page layout", e)
+                    hasReadablePage = false
+                    layoutFailure = true
+                    return@LaunchedEffect
                 }
-                curPages = computed.first
-                prevChapterLastPage = computed.second
-                nextChapterFirstPage = computed.third
 
+                // Publish the requested chapter immediately. Neighboring long chapters should
+                // never hold up the first real page or erase a successful reading position.
                 val targetPage = if (pageIndexInChapter == Int.MAX_VALUE) {
-                    (computed.first.size - 1).coerceAtLeast(0)
+                    (computed.size - 1).coerceAtLeast(0)
                 } else {
-                    computed.first.indexOfFirst {
+                    computed.indexOfFirst {
                         anchorCharOffset in it.startCharOffset..it.endCharOffset
                     }.let { idx ->
-                        if (idx >= 0) idx else pageIndexInChapter.coerceIn(0, (computed.first.size - 1).coerceAtLeast(0))
+                        if (idx >= 0) idx else pageIndexInChapter.coerceIn(0, (computed.size - 1).coerceAtLeast(0))
                     }
                 }
+                curPages = computed
                 pageIndexInChapter = targetPage
-                livePageCount = computed.first.size.coerceAtLeast(1)
+                livePageCount = computed.size.coerceAtLeast(1)
                 didInitialAnchor = true
+                hasReadablePage = computed.isNotEmpty()
+                layoutFailure = computed.isEmpty()
+                if (computed.isEmpty()) return@LaunchedEffect
+
+                suspend fun prefetch(index: Int, last: Boolean): LaidOutPage? {
+                    val adjacent = doc.chapters.getOrNull(index) ?: return null
+                    return try {
+                        val pages = paginate(adjacent)
+                        if (last) pages.lastOrNull() else pages.firstOrNull()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("DengyeReader", "Adjacent chapter prefetch skipped", e)
+                        null
+                    } catch (e: OutOfMemoryError) {
+                        android.util.Log.w("DengyeReader", "Adjacent chapter prefetch skipped under memory pressure", e)
+                        null
+                    }
+                }
+                // Forward reading is the common continuation; prepare it first.
+                nextChapterFirstPage = prefetch(safeChapterIdx + 1, last = false)
+                prevChapterLastPage = prefetch(safeChapterIdx - 1, last = true)
+            }
+
+            if (layoutFailure) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("无法排版当前章节", color = paper.textColor, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                    Text("请重试或返回详情。", color = paper.mutedColor, fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ReaderTextAction("返回", paper, onBack)
+                        ReaderTextAction("重试", paper, { layoutAttempt++ })
+                    }
+                }
+                return@stage
             }
 
             val safePageIdx = pageIndexInChapter.coerceIn(0, (curPages.size - 1).coerceAtLeast(0))
             val currentPage = curPages.getOrNull(safePageIdx)
+            if (currentPage == null) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    Text("正在排版当前章节…", color = paper.mutedColor, fontSize = 14.sp)
+                }
+                return@stage
+            }
             val prevPage = curPages.getOrNull(safePageIdx - 1) ?: prevChapterLastPage
             val nextPage = curPages.getOrNull(safePageIdx + 1) ?: nextChapterFirstPage
 
@@ -579,7 +695,9 @@ fun ReaderScreen(
                 if (epubPath == null || currentPage == null) return@LaunchedEffect
                 var loadedAny = false
                 for (img in currentPage.images) {
-                    if (!imageCache.containsKey(img.zipEntryPath)) {
+                    val cached = imageCache.remove(img.zipEntryPath)
+                    if (cached != null) imageCache[img.zipEntryPath] = cached
+                    else {
                         val bmp = repository.loadBitmapFromEpub(epubPath, img.zipEntryPath, contentWidthPx.roundToInt())
                         if (bmp != null) {
                             imageCache[img.zipEntryPath] = bmp
@@ -587,7 +705,10 @@ fun ReaderScreen(
                         }
                     }
                 }
-                if (loadedAny) imageRefreshTick++
+                val protectedImages = listOfNotNull(currentPage, prevPage, nextPage)
+                    .flatMap { it.images }.mapTo(hashSetOf()) { it.zipEntryPath }
+                val trimmed = trimReaderImageCache(imageCache, protectedImages)
+                if (loadedAny || trimmed) imageRefreshTick++
             }
 
             LaunchedEffect(safeChapterIdx, safePageIdx, didInitialAnchor, curPages.size) {
@@ -671,18 +792,71 @@ fun ReaderScreen(
             val latestActiveSelection by rememberUpdatedState(activeSelection)
             val latestActiveFootnote by rememberUpdatedState(activeFootnote)
             val latestShowChrome by rememberUpdatedState(showChrome)
-            val latestShowAnySubPanel by rememberUpdatedState(showAppearancePanel || showLayoutPanel || showStatsPanel)
+            val latestShowAnySubPanel by rememberUpdatedState(showPanel)
             val latestShowLibraryDrawer by rememberUpdatedState(showLibraryDrawer)
             val latestLastColor by rememberUpdatedState(lastHighlightColor)
             val latestLastStyle by rememberUpdatedState(lastHighlightStyle)
             val latestStepPage by rememberUpdatedState<(Int) -> Unit> { d -> stepPage(d) }
 
-            // 唯一 Haze Source：仅包裹正文翻页舞台（0 嵌套模糊）
-            Box(modifier = Modifier.fillMaxSize().hazeSource(state = readerHazeState)) {
-                if (typography.turnMode == PageTurnMode.SIMULATION) {
+            val currentDisplayPct = pagePercent(currentPage)
+            val showWeReadAheadBanner = !book.isPrivateImport && !dismissedWeReadHint &&
+                book.wereadProgress > 0f &&
+                book.wereadProgress >= currentDisplayPct + 5f &&
+                !showChrome &&
+                activeSelection == null &&
+                noteComposer == null &&
+                !showPanel &&
+                !showLibraryDrawer &&
+                !showSearchSheet &&
+                activeCoReadDiscussionId == null
+            // Reading itself does not need a retained off-screen blur layer. Keep the same
+            // page/gesture subtree alive; attach only this draw modifier while an actual glass
+            // consumer is visible, retaining it through the chrome's fade-out.
+            val overlayNeedsGlass = showPanel || showLibraryDrawer || showSearchSheet ||
+                activeSelection != null || activeFootnote != null || noteComposer != null ||
+                activeCoReadDiscussionId != null || showWeReadAheadBanner
+            val wantsMochiChrome = showChrome && !overlayNeedsGlass &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            val needsHaze = overlayNeedsGlass || (showChrome && !wantsMochiChrome)
+            var retainPageGlass by remember { mutableStateOf(false) }
+            var retainMochiChrome by remember { mutableStateOf(false) }
+            LaunchedEffect(needsHaze) {
+                if (needsHaze) retainPageGlass = true
+                else if (retainPageGlass) { delay(300); retainPageGlass = false }
+            }
+            LaunchedEffect(wantsMochiChrome, overlayNeedsGlass) {
+                if (wantsMochiChrome) retainMochiChrome = true
+                else if (overlayNeedsGlass) retainMochiChrome = false
+                else if (retainMochiChrome) { delay(220); retainMochiChrome = false }
+            }
+            // Mutually exclusive sources, with no off-screen capture in pure reading.
+            val chromeBackdrop = if (wantsMochiChrome || (retainMochiChrome && !overlayNeedsGlass && !needsHaze))
+                readerChromeBackdrop else null
+            Box(modifier = Modifier.fillMaxSize()
+                .then(if (chromeBackdrop != null) Modifier.mochiBackdropSource(chromeBackdrop)
+                    else if (needsHaze || retainPageGlass) Modifier.hazeSource(state = readerHazeState)
+                    else Modifier)
+                .semantics {
+                    contentDescription = "阅读正文"
+                    stateDescription = "${curChapter.title}，第 ${safePageIdx + 1} 页"
+                }
+            ) {
+                if (turnMode == PageTurnMode.SIMULATION) {
+                    key(fullWidthPx, fullHeightPx) {
                     val curlRenderer = remember { PageCurlRenderer() }
-                    val curlTouchX = remember { Animatable(fullWidthPx) }
-                    val curlTouchY = remember { Animatable(fullHeightPx) }
+                    // Pointer samples update draw state synchronously; spawning paired snapTo
+                    // coroutines for every touch event caused contention with the release spring.
+                    var curlTouchX by remember { mutableFloatStateOf(fullWidthPx) }
+                    var curlTouchY by remember { mutableFloatStateOf(fullHeightPx) }
+                    val turnScope = rememberCoroutineScope()
+                    suspend fun animateCurlX(target: Float, millis: Int) =
+                        animate(curlTouchX, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            curlTouchX = value
+                        }
+                    suspend fun animateCurlY(target: Float, millis: Int) =
+                        animate(curlTouchY, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            curlTouchY = value
+                        }
                     var curlDirection by remember { mutableStateOf(CurlDirection.NONE) }
                     var curlCornerY by remember { mutableFloatStateOf(fullHeightPx) }
                     var clampSpineForCurl by remember { mutableStateOf(true) }
@@ -696,32 +870,58 @@ fun ReaderScreen(
                     var prevPageBmp by remember { mutableStateOf<CachedPageBitmap?>(null) }
                     var nextPageBmp by remember { mutableStateOf<CachedPageBitmap?>(null) }
 
-                    val latestCurBmp by rememberUpdatedState(curPageBmp)
-                    val latestPrevBmp by rememberUpdatedState(prevPageBmp)
-                    val latestNextBmp by rememberUpdatedState(nextPageBmp)
-
+                    val showsClock = (typography.showHeader &&
+                        (typography.headerLeft == HeaderSlot.TIME || typography.headerRight == HeaderSlot.TIME)) ||
+                        (typography.showFooter && listOf(typography.footerLeft, typography.footerCenter, typography.footerRight)
+                            .contains(FooterSlot.TIME))
+                    val bitmapClock = if (showsClock) clockText else ""
+                    // Observe mutation of the non-state image cache, while identifying
+                    // only this page's image contents for a render key.
+                    @Suppress("UNUSED_EXPRESSION")
+                    imageRefreshTick
                     fun bmpKey(pg: LaidOutPage?): String? {
                         if (pg == null) return null
+                        val pageImageHash = pg.images.fold(1) { hash, placement ->
+                            val bitmap = imageCache[placement.zipEntryPath]
+                            31 * hash + (bitmap?.let { System.identityHashCode(it) + it.generationId } ?: 0)
+                        }
                         val annHash = annotationsByChapter[pg.chapterIndex]?.hashCode() ?: 0
                         val crHash = if (coReadEnabled) coReadByChapter[pg.chapterIndex]?.hashCode() ?: 0 else -1
-                        val bgHash = "${typography.customBgImagePath}_${typography.customBgDarkMode}_${typography.customBgScrimAlpha}".hashCode()
+                        val bgHash = "${typography.customBgImagePath}_${typography.customBgDarkMode}_${typography.customBgScrimAlpha}_${customBgBitmap?.generationId}".hashCode()
                         val hfHash = "${typography.showHeader}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
-                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${typography.paper.key}_${clockText}_${wInt}_${hInt}_${imageRefreshTick}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
+                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${pg.startCharOffset}_${pg.endCharOffset}_${pg.totalPagesInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${paper.key}_${bitmapClock}_${wInt}_${hInt}_${scaledD}_${pageImageHash}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
                     }
 
                     val curKey = bmpKey(currentPage)
                     val prevKey = bmpKey(prevPage)
                     val nextKey = bmpKey(nextPage)
-                    LaunchedEffect(curKey, prevKey, nextKey) {
-                        if (currentPage == null || curKey == null) return@LaunchedEffect
-                        val existingCur = curPageBmp
-                        val existingPrev = prevPageBmp
-                        val existingNext = nextPageBmp
+                    // Hold the accepted current/target frames for the duration of a curl.
+                    // Minute ticks or arriving image/annotation content cannot interrupt the
+                    // gesture; after commit/cancel the exact current keys are rendered again.
+                    val activeCurl = curlDirection != CurlDirection.NONE
+                    val validCurBitmap = curPageBmp?.takeIf { activeCurl || it.key == curKey }
+                    val validPrevBitmap = prevPageBmp?.takeIf { curlDirection == CurlDirection.PREV || it.key == prevKey }
+                    val validNextBitmap = nextPageBmp?.takeIf { curlDirection == CurlDirection.NEXT || it.key == nextKey }
+                    val latestCurBmp by rememberUpdatedState(validCurBitmap)
+                    val latestPrevBmp by rememberUpdatedState(validPrevBitmap)
+                    val latestNextBmp by rememberUpdatedState(validNextBitmap)
+                    LaunchedEffect(curKey, prevKey, nextKey, activeCurl) {
+                        if (activeCurl || currentPage == null || curKey == null) return@LaunchedEffect
+                        // Keep only bitmaps for the three actual positions. A stale previous
+                        // page bitmap must never masquerade as a newly selected current page.
+                        val existing = listOfNotNull(curPageBmp, prevPageBmp, nextPageBmp)
+                            .filter { it.key in listOf(curKey, prevKey, nextKey) }
+                        curPageBmp = existing.firstOrNull { it.key == curKey }
+                        nextPageBmp = existing.firstOrNull { it.key == nextKey }
+                        prevPageBmp = existing.firstOrNull { it.key == prevKey }
+                        val requiredImages = listOfNotNull(currentPage, nextPage, prevPage)
+                            .flatMap { it.images }.mapTo(hashSetOf()) { it.zipEntryPath }
+                        val imagesSnapshot = requiredImages.mapNotNull { path -> imageCache[path]?.let { path to it } }.toMap()
 
                         suspend fun ensureBmp(pg: LaidOutPage?, key: String?, existing: CachedPageBitmap?): CachedPageBitmap? {
                             if (pg == null || key == null) return null
                             if (existing?.key == key) return existing
-                            return withContext(Dispatchers.Default) {
+                            return withContext(renderDispatcher) {
                                 val bmp = PageSheetRenderer.renderPageToBitmap(
                                     widthPx = wInt, heightPx = hInt,
                                     topMetaPx = topMetaPx, bottomMetaPx = bottomMetaPx,
@@ -730,20 +930,36 @@ fun ReaderScreen(
                                     progressPercent = pagePercent(pg),
                                     pageLabel = formatPageLabel(pg),
                                     clockText = clockText, typography = typography,
-                                    imageCache = imageCache, context = context,
+                                    imageCache = imagesSnapshot, context = context,
                                     density = density.density, scaledDensity = scaledD,
                                     chapterAnnotations = annotationsByChapter[pg.chapterIndex].orEmpty(),
                                     chapterCoReadAnnotations = coReadByChapter[pg.chapterIndex].orEmpty(),
                                     coReadEnabled = coReadEnabled,
                                     customBgBitmap = customBgBitmap
                                 )
+                                // Prepares native texture upload before the first animated frame.
+                                bmp.prepareToDraw()
                                 CachedPageBitmap(key, bmp)
                             }
                         }
 
-                        ensureBmp(currentPage, curKey, existingCur)?.let { curPageBmp = it }
-                        prevPageBmp = ensureBmp(prevPage, prevKey, existingPrev)
-                        nextPageBmp = ensureBmp(nextPage, nextKey, existingNext)
+                        try {
+                            ensureBmp(currentPage, curKey, curPageBmp)?.let { curPageBmp = it }
+                            nextPageBmp = ensureBmp(nextPage, nextKey, nextPageBmp)
+                            prevPageBmp = ensureBmp(prevPage, prevKey, prevPageBmp)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.e("DengyeReader", "Curl page rendering failed", e)
+                            curPageBmp = null; prevPageBmp = null; nextPageBmp = null
+                            curlDegraded = true
+                            onShowToast("仿真翻页不可用，本次阅读暂用覆盖翻页")
+                        } catch (e: OutOfMemoryError) {
+                            android.util.Log.e("DengyeReader", "Insufficient memory for curl bitmaps", e)
+                            curPageBmp = null; prevPageBmp = null; nextPageBmp = null
+                            curlDegraded = true
+                            onShowToast("设备内存不足，本次阅读暂用覆盖翻页")
+                        }
                     }
 
                     fun commitNextSynchronously() {
@@ -768,38 +984,39 @@ fun ReaderScreen(
 
                     fun animateCurlTurn(delta: Int, fromY: Float) {
                         if (isAnimatingCurl || latestCurPage == null) return
-                        val hasTarget = if (delta > 0) (latestNextPage != null && latestNextBmp != null) else (latestPrevPage != null && latestPrevBmp != null)
+                        val hasTarget = latestCurBmp != null && if (delta > 0) (latestNextPage != null && latestNextBmp != null)
+                            else (latestPrevPage != null && latestPrevBmp != null)
                         if (!hasTarget) {
-                            if ((delta > 0 && latestNextPage == null) || (delta < 0 && latestPrevPage == null)) {
-                                onShowToast(if (delta > 0) "已至全书末页" else "已至全书首页")
-                            }
+                            // Prefetch/bitmap creation is optional. A quick boundary turn should
+                            // request the real neighboring chapter, not claim the book has ended.
+                            latestStepPage(delta)
                             return
                         }
                         isAnimatingCurl = true
                         clampSpineForCurl = false
                         val corner = if (fromY < fullHeightPx * 0.40f) 0f else fullHeightPx
                         curlCornerY = corner
-                        scope.launch {
+                        turnScope.launch {
                             if (delta > 0) {
                                 curlDirection = CurlDirection.NEXT
                                 val startY = if (corner > 1f) (fullHeightPx - 36f * density.density) else (36f * density.density)
-                                curlTouchX.snapTo(fullWidthPx * 0.94f)
-                                curlTouchY.snapTo(startY)
-                                val jobX = launch { curlTouchX.animateTo(-fullWidthPx * 0.96f, tween(340, easing = FastOutSlowInEasing)) }
+                                curlTouchX = fullWidthPx * 0.94f
+                                curlTouchY = startY
+                                val jobX = launch { animateCurlX(-fullWidthPx * 0.96f, 340) }
                                 val midArcY = if (corner > 1f) fullHeightPx * 0.72f else fullHeightPx * 0.28f
-                                curlTouchY.animateTo(midArcY, tween(150, easing = FastOutSlowInEasing))
-                                curlTouchY.animateTo(if (corner > 1f) fullHeightPx - 18f else 18f, tween(190, easing = FastOutSlowInEasing))
+                                animateCurlY(midArcY, 150)
+                                animateCurlY(if (corner > 1f) fullHeightPx - 18f else 18f, 190)
                                 jobX.join()
                                 commitNextSynchronously()
                             } else {
                                 curlDirection = CurlDirection.PREV
                                 val startY = if (corner > 1f) fullHeightPx - 20f else 20f
-                                curlTouchX.snapTo(-fullWidthPx * 0.96f)
-                                curlTouchY.snapTo(startY)
-                                val jobX = launch { curlTouchX.animateTo(fullWidthPx, tween(320, easing = FastOutSlowInEasing)) }
+                                curlTouchX = -fullWidthPx * 0.96f
+                                curlTouchY = startY
+                                val jobX = launch { animateCurlX(fullWidthPx, 320) }
                                 val midArcY = if (corner > 1f) fullHeightPx * 0.76f else fullHeightPx * 0.24f
-                                curlTouchY.animateTo(midArcY, tween(140, easing = FastOutSlowInEasing))
-                                curlTouchY.animateTo(if (corner > 1f) fullHeightPx - 12f else 12f, tween(180, easing = FastOutSlowInEasing))
+                                animateCurlY(midArcY, 140)
+                                animateCurlY(if (corner > 1f) fullHeightPx - 12f else 12f, 180)
                                 jobX.join()
                                 commitPrevSynchronously()
                             }
@@ -850,9 +1067,7 @@ fun ReaderScreen(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             activeFootnote = null
                                             showChrome = false
-                                            showAppearancePanel = false
-                                            showLayoutPanel = false
-                                            showStatsPanel = false
+                                            showPanel = false
                                             showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(
                                                 chapterIndex = latestSafeChapterIdx,
@@ -901,7 +1116,7 @@ fun ReaderScreen(
                                             // ===== 单击 =====
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
                                             if (latestShowAnySubPanel || latestShowLibraryDrawer) {
-                                                showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture
+                                                showPanel = false; showLibraryDrawer = false; return@awaitEachGesture
                                             }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
@@ -964,10 +1179,11 @@ fun ReaderScreen(
                                         }
 
                                         2 -> {
+                                            try {
                                             // ===== 120Hz 真 3D 仿真拖拽翻页 =====
                                             if (latestActiveFootnote != null) activeFootnote = null
                                             if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) {
-                                                showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
+                                                showChrome = false; showPanel = false; showLibraryDrawer = false
                                             }
                                             var dragAccumX = lastPos.x - downPos.x
                                             var lastDragDx = dragAccumX
@@ -976,7 +1192,7 @@ fun ReaderScreen(
                                             curlCornerY = corner
 
                                             fun updateCurl(curPos: Offset) {
-                                                if (activeDir == CurlDirection.NONE && abs(dragAccumX) > 4f) {
+                                                if (activeDir == CurlDirection.NONE && latestCurBmp != null && abs(dragAccumX) > 4f) {
                                                     if (dragAccumX < 0f && latestNextPage != null && latestNextBmp != null) {
                                                         activeDir = CurlDirection.NEXT
                                                         curlDirection = CurlDirection.NEXT
@@ -990,10 +1206,8 @@ fun ReaderScreen(
                                                 if (activeDir == CurlDirection.NEXT) {
                                                     val targetX = if (downPos.x > fullWidthPx * 0.72f) curPos.x else (fullWidthPx + dragAccumX * 1.15f)
                                                     val targetY = curPos.y.coerceIn(14f, fullHeightPx - 14f)
-                                                    scope.launch {
-                                                        curlTouchX.snapTo(targetX.coerceIn(-fullWidthPx * 0.90f, fullWidthPx - 1f))
-                                                        curlTouchY.snapTo(targetY)
-                                                    }
+                                                    curlTouchX = targetX.coerceIn(-fullWidthPx * 0.90f, fullWidthPx - 1f)
+                                                    curlTouchY = targetY
                                                 } else if (activeDir == CurlDirection.PREV) {
                                                     val rawTravel = if (downPos.x < fullWidthPx * 0.35f) curPos.x else dragAccumX
                                                     val progress = (rawTravel / fullWidthPx).coerceIn(0f, 1f)
@@ -1003,10 +1217,8 @@ fun ReaderScreen(
                                                         if (corner > 1f) fullHeightPx - 14f else fullHeightPx * 0.52f
                                                     )
                                                     clampSpineForCurl = false
-                                                    scope.launch {
-                                                        curlTouchX.snapTo(targetX)
-                                                        curlTouchY.snapTo(targetY)
-                                                    }
+                                                    curlTouchX = targetX
+                                                    curlTouchY = targetY
                                                 }
                                             }
                                             updateCurl(lastPos)
@@ -1024,24 +1236,30 @@ fun ReaderScreen(
 
                                             if (activeDir == CurlDirection.NONE) {
                                                 curlDirection = CurlDirection.NONE
+                                                val enoughLeft = dragAccumX < -fullWidthPx * .26f ||
+                                                    (lastDragDx < -14f * density.density && dragAccumX < -fullWidthPx * .06f)
+                                                val enoughRight = dragAccumX > fullWidthPx * .28f ||
+                                                    (lastDragDx > 14f * density.density && dragAccumX > fullWidthPx * .08f)
+                                                if (enoughLeft && lastDragDx <= 5f * density.density) latestStepPage(1)
+                                                else if (enoughRight && lastDragDx >= -5f * density.density) latestStepPage(-1)
                                                 return@awaitEachGesture
                                             }
                                             isAnimatingCurl = true
                                             clampSpineForCurl = false
-                                            scope.launch {
+                                            turnScope.launch {
                                                 when (activeDir) {
                                                     CurlDirection.NEXT -> {
                                                         val fastLeftFlick = lastDragDx < -14f * density.density && dragAccumX < -fullWidthPx * 0.06f
                                                         val pullingBackRight = lastDragDx > 5f * density.density
                                                         val commit = !pullingBackRight && (dragAccumX < -fullWidthPx * 0.26f || fastLeftFlick)
                                                         if (commit && latestNextBmp != null) {
-                                                            val jx = launch { curlTouchX.animateTo(-0.98f * fullWidthPx, tween(280, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(if (corner > 1f) corner - 18f else 18f, tween(280, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(-0.98f * fullWidthPx, 280) }
+                                                            animateCurlY(if (corner > 1f) corner - 18f else 18f, 280)
                                                             jx.join()
                                                             commitNextSynchronously()
                                                         } else {
-                                                            val jx = launch { curlTouchX.animateTo(fullWidthPx, tween(230, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(corner, tween(230, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(fullWidthPx, 230) }
+                                                            animateCurlY(corner, 230)
                                                             jx.join()
                                                             curlDirection = CurlDirection.NONE
                                                         }
@@ -1053,13 +1271,13 @@ fun ReaderScreen(
                                                         val pullingBackLeft = lastDragDx < -5f * density.density
                                                         val commit = !pullingBackLeft && (progress > 0.28f || fastRightFlick)
                                                         if (commit && latestPrevBmp != null) {
-                                                            val jx = launch { curlTouchX.animateTo(fullWidthPx, tween(260, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(corner, tween(260, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(fullWidthPx, 260) }
+                                                            animateCurlY(corner, 260)
                                                             jx.join()
                                                             commitPrevSynchronously()
                                                         } else {
-                                                            val jx = launch { curlTouchX.animateTo(-0.96f * fullWidthPx, tween(240, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(if (corner > 1f) corner - 14f else 14f, tween(240, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(-0.96f * fullWidthPx, 240) }
+                                                            animateCurlY(if (corner > 1f) corner - 14f else 14f, 240)
                                                             jx.join()
                                                             curlDirection = CurlDirection.NONE
                                                         }
@@ -1068,23 +1286,26 @@ fun ReaderScreen(
                                                 }
                                                 isAnimatingCurl = false
                                             }
+                                            } finally {
+                                                if (!isAnimatingCurl) curlDirection = CurlDirection.NONE
+                                            }
                                         }
                                     }
                                 }
                             }
                     ) {
-                        val cb = curPageBmp?.bitmap
-                        val nb = nextPageBmp?.bitmap
-                        val pb = prevPageBmp?.bitmap
+                        val cb = validCurBitmap?.bitmap
+                        val nb = validNextBitmap?.bitmap
+                        val pb = validPrevBitmap?.bitmap
                         if (cb != null) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val nc = drawContext.canvas.nativeCanvas
                                 when {
                                     curlDirection == CurlDirection.NEXT && nb != null -> {
-                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX.value, curlTouchY.value, curlCornerY, cb, nb, paper, density.density, clampSpineForCurl)
+                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX, curlTouchY, curlCornerY, cb, nb, paper, density.density, clampSpineForCurl)
                                     }
                                     curlDirection == CurlDirection.PREV && pb != null -> {
-                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX.value, curlTouchY.value, curlCornerY, pb, cb, paper, density.density, clampSpineForCurl)
+                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX, curlTouchY, curlCornerY, pb, cb, paper, density.density, clampSpineForCurl)
                                     }
                                     else -> nc.drawBitmap(cb, 0f, 0f, null)
                                 }
@@ -1093,7 +1314,8 @@ fun ReaderScreen(
                             FullVectorPageSheet(currentPage, doc.title, currentPct, formatPageLabel(currentPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                         }
                     }
-                } else if (typography.turnMode == PageTurnMode.SCROLL) {
+                    } // keyed curl render/gesture scope
+                } else if (turnMode == PageTurnMode.SCROLL) {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safePageIdx)
                     LaunchedEffect(safeChapterIdx) { listState.scrollToItem(0) }
                     LaunchedEffect(listState.firstVisibleItemIndex, curPages.size) {
@@ -1161,7 +1383,7 @@ fun ReaderScreen(
                                                     null -> Unit
                                                 }
                                                 if (latestActiveFootnote != null) activeFootnote = null
-                                                else if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
+                                                else if (latestShowAnySubPanel || latestShowLibraryDrawer) { showPanel = false; showLibraryDrawer = false }
                                                 else showChrome = !latestShowChrome
                                             }
                                         }
@@ -1224,19 +1446,28 @@ fun ReaderScreen(
                     }
                 } else {
                     // ===== 覆盖 / 平移 模式：统一 awaitEachGesture 状态机 + 自由滑动选字 =====
-                    val dragOffsetPx = remember { Animatable(0f) }
+                    key(turnMode, fullWidthPx, fullHeightPx) {
+                    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+                    var turnPreview by remember { mutableIntStateOf(0) }
                     var isAnimatingTurn by remember { mutableStateOf(false) }
+                    val turnScope = rememberCoroutineScope()
+                    suspend fun animateTurnOffset(target: Float, millis: Int) =
+                        animate(dragOffsetPx, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            dragOffsetPx = value
+                        }
 
                     fun animateTurn(delta: Int) {
                         if (isAnimatingTurn || latestCurPage == null) return
                         val hasTarget = if (delta > 0) latestNextPage != null else latestPrevPage != null
-                        if (!hasTarget) { onShowToast(if (delta > 0) "已至全书末页" else "已至全书首页"); return }
+                        if (!hasTarget) { latestStepPage(delta); return }
                         isAnimatingTurn = true
-                        scope.launch {
+                        turnPreview = delta
+                        turnScope.launch {
                             val target = if (delta > 0) -fullWidthPx else fullWidthPx
-                            dragOffsetPx.animateTo(target, tween(durationMillis = 230, easing = FastOutSlowInEasing))
+                            animateTurnOffset(target, 230)
                             latestStepPage(delta)
-                            dragOffsetPx.snapTo(0f)
+                            dragOffsetPx = 0f
+                            turnPreview = 0
                             isAnimatingTurn = false
                         }
                     }
@@ -1244,7 +1475,7 @@ fun ReaderScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(typography.turnMode, fullWidthPx, fullHeightPx) {
+                            .pointerInput(turnMode, fullWidthPx, fullHeightPx) {
                                 val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1272,7 +1503,7 @@ fun ReaderScreen(
                                             val anchorOff = anchorHit.charOffset
                                             var lastOff = anchorOff
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            activeFootnote = null; showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
+                                            activeFootnote = null; showChrome = false; showPanel = false; showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(latestSafeChapterIdx, anchorOff, anchorOff + 1, latestLastColor, latestLastStyle, isSweeping = true, activeDragSide = 2, fingerTipX = downPos.x, fingerTipY = downPos.y)
                                             while (true) {
                                                 val event = awaitPointerEvent()
@@ -1297,7 +1528,7 @@ fun ReaderScreen(
                                         }
                                         1 -> {
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
-                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
+                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) { showPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
                                             val localY = downPos.y - pageOffsetY
@@ -1337,17 +1568,17 @@ fun ReaderScreen(
                                             }
                                         }
                                         2 -> {
+                                            try {
                                             if (latestActiveFootnote != null) activeFootnote = null
-                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
+                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showPanel = false; showLibraryDrawer = false }
                                             var accum = lastPos.x - downPos.x
-                                            scope.launch {
-                                                val bounded = when {
-                                                    accum < 0f && latestNextPage == null -> accum * 0.25f
-                                                    accum > 0f && latestPrevPage == null -> accum * 0.25f
-                                                    else -> accum
-                                                }.coerceIn(-fullWidthPx, fullWidthPx)
-                                                dragOffsetPx.snapTo(bounded)
-                                            }
+                                            val firstOffset = when {
+                                                accum < 0f && latestNextPage == null -> accum * 0.25f
+                                                accum > 0f && latestPrevPage == null -> accum * 0.25f
+                                                else -> accum
+                                            }.coerceIn(-fullWidthPx, fullWidthPx)
+                                            turnPreview = if (firstOffset < 0f) 1 else if (firstOffset > 0f) -1 else 0
+                                            dragOffsetPx = firstOffset
                                             while (true) {
                                                 val event = awaitPointerEvent()
                                                 val ch = event.changes.firstOrNull { it.id == downId } ?: break
@@ -1360,36 +1591,49 @@ fun ReaderScreen(
                                                     accum > 0f && latestPrevPage == null -> accum * 0.25f
                                                     else -> accum
                                                 }.coerceIn(-fullWidthPx, fullWidthPx)
-                                                scope.launch { dragOffsetPx.snapTo(bounded) }
+                                                turnPreview = if (bounded < 0f) 1 else if (bounded > 0f) -1 else 0
+                                                dragOffsetPx = bounded
                                             }
                                             val threshold = fullWidthPx * 0.16f
-                                            scope.launch {
-                                                isAnimatingTurn = true
+                                            isAnimatingTurn = true
+                                            turnScope.launch {
                                                 when {
                                                     accum < -threshold && latestNextPage != null -> {
-                                                        dragOffsetPx.animateTo(-fullWidthPx, tween(220, easing = FastOutSlowInEasing))
+                                                        animateTurnOffset(-fullWidthPx, 220)
                                                         latestStepPage(1)
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                     }
                                                     accum > threshold && latestPrevPage != null -> {
-                                                        dragOffsetPx.animateTo(fullWidthPx, tween(220, easing = FastOutSlowInEasing))
+                                                        animateTurnOffset(fullWidthPx, 220)
                                                         latestStepPage(-1)
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                     }
-                                                    else -> dragOffsetPx.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                                                    accum < -threshold -> {
+                                                        dragOffsetPx = 0f
+                                                        latestStepPage(1)
+                                                    }
+                                                    accum > threshold -> {
+                                                        dragOffsetPx = 0f
+                                                        latestStepPage(-1)
+                                                    }
+                                                    else -> animateTurnOffset(0f, 200)
                                                 }
+                                                turnPreview = 0
                                                 isAnimatingTurn = false
+                                            }
+                                            } finally {
+                                                if (!isAnimatingTurn) { dragOffsetPx = 0f; turnPreview = 0 }
                                             }
                                         }
                                     }
                                 }
                             }
                     ) {
-                        val isCover = typography.turnMode == PageTurnMode.COVER
-                        if (nextPage != null) {
+                        val isCover = turnMode == PageTurnMode.COVER
+                        if (nextPage != null && turnPreview > 0) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     alpha = if (dx < 0f) 1f else 0f
                                     translationX = if (isCover) 0f else fullWidthPx + dx
                                 }.background(paper.bgColor)
@@ -1400,7 +1644,7 @@ fun ReaderScreen(
                         if (currentPage != null) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     translationX = when { dx < 0f -> dx; dx > 0f && !isCover -> dx; else -> 0f }
                                 }.background(paper.bgColor)
                             ) {
@@ -1408,16 +1652,16 @@ fun ReaderScreen(
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
-                                            .graphicsLayer { alpha = if (dragOffsetPx.value < -2f) 1f else 0f }
+                                            .graphicsLayer { alpha = if (dragOffsetPx < -2f) 1f else 0f }
                                             .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = if (paper.isDark) 0.45f else 0.16f), Color.Transparent)))
                                     )
                                 }
                             }
                         }
-                        if (prevPage != null) {
+                        if (prevPage != null && turnPreview < 0) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     alpha = if (dx > 0f) 1f else 0f
                                     translationX = dx - fullWidthPx
                                 }.background(paper.bgColor)
@@ -1426,13 +1670,14 @@ fun ReaderScreen(
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
-                                            .graphicsLayer { alpha = if (dragOffsetPx.value > 2f) 1f else 0f }
+                                            .graphicsLayer { alpha = if (dragOffsetPx > 2f) 1f else 0f }
                                             .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = if (paper.isDark) 0.45f else 0.16f), Color.Transparent)))
                                     )
                                 }
                             }
                         }
                     }
+                    } // keyed vector render/gesture scope
                 }
             } // end hazeSource
 
@@ -1784,7 +2029,7 @@ fun ReaderScreen(
                         },
                         onSearch = {
                             val quote = curChapter.extractTextRange(sel.startOffset, sel.endOffset).take(12)
-                            searchInitialQuery = quote
+                            searchQuery = quote
                             showSearchSheet = true
                             activeSelection = null
                         }
@@ -1793,19 +2038,6 @@ fun ReaderScreen(
             }
 
             // ===== 微信读书进度领先跳转悬浮胶囊 =====
-            val currentDisplayPct = currentPage?.let { pagePercent(it) } ?: book.progress
-            val showWeReadAheadBanner = !dismissedWeReadHint &&
-                book.wereadProgress > 0f &&
-                book.wereadProgress >= currentDisplayPct + 5f &&
-                !showChrome &&
-                activeSelection == null &&
-                noteComposer == null &&
-                !showAppearancePanel &&
-                !showLayoutPanel &&
-                !showStatsPanel &&
-                !showLibraryDrawer &&
-                !showSearchSheet &&
-                activeCoReadDiscussionId == null
             AnimatedVisibility(
                 visible = showWeReadAheadBanner,
                 enter = slideInVertically(spring(stiffness = 340f, dampingRatio = 0.86f)) { it / 2 } + fadeIn(tween(180)),
@@ -1881,32 +2113,31 @@ fun ReaderScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 ReaderGlassTopBar(
-                    title = "${doc.title} · ${curChapter.title}",
+                    title = doc.title,
+                    chapterTitle = curChapter.title,
+                    allowCoRead = !book.isPrivateImport,
                     paper = paper,
                     isBookmarked = isCurrentPageBookmarked,
                     coReadEnabled = coReadEnabled,
                     hazeState = readerHazeState,
+                    backdrop = chromeBackdrop,
                     onBack = onBack,
                     onToggleCoRead = {
                         coReadEnabled = !coReadEnabled
                         onShowToast(if (coReadEnabled) "已开启书内共读层" else "已切至纯净独读")
                     },
-                    onOpenSearch = { searchInitialQuery = ""; showChrome = false; showSearchSheet = true },
+                    onOpenSearch = { showChrome = false; showSearchSheet = true },
                     onToggleBookmark = {
                         val pg = currentPage ?: return@ReaderGlassTopBar
                         val excerpt = curChapter.extractTextRange(pg.startCharOffset, pg.endCharOffset).take(48)
                         onToggleBookmark(safeChapterIdx, curChapter.title, pg.startCharOffset, excerpt)
                     },
-                    onToggleNight = {
-                        val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
-                        onTypographyChange(typography.copy(paper = nextPaper))
-                    }
                 )
             }
 
             // ===== 底部浮岛（百分比进度条 + 目录 / 统计 / 外观 / 排版 / 夜读）=====
             AnimatedVisibility(
-                visible = showChrome && !showAppearancePanel && !showLayoutPanel && !showStatsPanel && !showLibraryDrawer,
+                visible = showChrome && !showPanel && !showLibraryDrawer,
                 enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.86f)) { it } + fadeIn(tween(160)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1919,15 +2150,16 @@ fun ReaderScreen(
                     sliderValue = chapterSliderValue,
                     paper = paper,
                     hazeState = readerHazeState,
+                    backdrop = chromeBackdrop,
                     onChapterScrub = { newIdx ->
                         if (newIdx != safeChapterIdx && newIdx in doc.chapters.indices) {
                             chapterIndex = newIdx; pageIndexInChapter = 0; anchorCharOffset = 0
                         }
                     },
                     onOpenToc = { showLibraryDrawer = true },
-                    onOpenStats = { onRefreshBookStats(); showStatsPanel = true },
-                    onOpenAppearance = { showAppearancePanel = true },
-                    onOpenLayout = { showLayoutPanel = true },
+                    onOpenStats = { onRefreshBookStats(); openPanel(ReaderPanel.Stats) },
+                    onOpenAppearance = { openPanel(ReaderPanel.Appearance) },
+                    onOpenLayout = { openPanel(ReaderPanel.Layout) },
                     onToggleNight = {
                         if (typography.customBgImagePath != null) {
                             onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
@@ -1939,68 +2171,51 @@ fun ReaderScreen(
                 )
             }
 
-            // ===== 独立分栏 1：外观面板 =====
+            // One inspector host: switching paper and layout preserves the overlay instead of
+            // stacking two separately animated, touchable sheets during transitions.
             AnimatedVisibility(
-                visible = showAppearancePanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
+                visible = showPanel,
+                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = .85f)) { it / 2 } + fadeIn(tween(160)),
+                exit = slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderAppearancePanel(
-                        config = typography,
-                        customBgBitmap = customBgBitmap,
-                        hazeState = readerHazeState,
-                        onChange = onTypographyChange,
-                        onToggleNight = {
-                            if (typography.customBgImagePath != null) {
-                                onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
-                            } else {
-                                val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
-                                onTypographyChange(typography.copy(paper = nextPaper))
-                            }
-                        },
-                        onPickCustomBackground = onPickCustomBackground,
-                        onClearCustomBackground = { onTypographyChange(typography.copy(customBgImagePath = null)) },
-                        onPickCustomFont = onPickCustomFont,
-                        onDone = { showAppearancePanel = false }
-                    )
-                }
-            }
-
-            // ===== 独立分栏 2：排版面板 =====
-            AnimatedVisibility(
-                visible = showLayoutPanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderLayoutPanel(
-                        config = typography,
-                        hazeState = readerHazeState,
-                        onChange = onTypographyChange,
-                        onDone = { showLayoutPanel = false }
-                    )
-                }
-            }
-
-            // ===== 独立分栏 3：阅读统计面板 =====
-            AnimatedVisibility(
-                visible = showStatsPanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderStatsPanel(
-                        bookTitle = doc.title,
-                        summary = bookStatSummary,
-                        sessionSeconds = sessionAccumSec,
-                        config = typography,
-                        hazeState = readerHazeState,
-                        onDone = { showStatsPanel = false }
-                    )
+                    when (panel) {
+                        ReaderPanel.Appearance -> ReaderAppearancePanel(
+                            config = typography,
+                            customBgBitmap = customBgBitmap,
+                            hazeState = readerHazeState,
+                            onChange = onTypographyChange,
+                            onToggleNight = {
+                                if (typography.customBgImagePath != null) {
+                                    onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
+                                } else {
+                                    val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
+                                    onTypographyChange(typography.copy(paper = nextPaper))
+                                }
+                            },
+                            onPickCustomBackground = onPickCustomBackground,
+                            onClearCustomBackground = { onTypographyChange(typography.copy(customBgImagePath = null)) },
+                            onPickCustomFont = onPickCustomFont,
+                            onSwitchToLayout = { panel = ReaderPanel.Layout },
+                            onDone = { showPanel = false }
+                        )
+                        ReaderPanel.Layout -> ReaderLayoutPanel(
+                            config = typography,
+                            hazeState = readerHazeState,
+                            onChange = onTypographyChange,
+                            onSwitchToAppearance = { panel = ReaderPanel.Appearance },
+                            onDone = { showPanel = false }
+                        )
+                        ReaderPanel.Stats -> ReaderStatsPanel(
+                            bookTitle = doc.title,
+                            summary = bookStatSummary,
+                            sessionSeconds = sessionAccumSec,
+                            config = typography,
+                            hazeState = readerHazeState,
+                            onDone = { showPanel = false }
+                        )
+                    }
                 }
             }
 
@@ -2020,6 +2235,8 @@ fun ReaderScreen(
             ) {
                 ReaderLibraryDrawer(
                     doc = doc,
+                    allowCoRead = !book.isPrivateImport,
+                    onSearch = { showLibraryDrawer = false; showChrome = false; showSearchSheet = true },
                     currentChapterIdx = safeChapterIdx,
                     annotations = bookAnnotations,
                     coReadAnnotations = coReadAnnotations,
@@ -2057,7 +2274,7 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { activeFootnote = null }
                 ) {
-                    FootnoteGlassPopover(fnState, paper, readerHazeState)
+                    FootnoteGlassPopover(fnState, paper, readerHazeState) { activeFootnote = null }
                 }
             }
 
@@ -2098,7 +2315,7 @@ fun ReaderScreen(
             }
 
             // ===== 书友共读想法与防剧透讨论弹窗 =====
-            val activeCr = activeCoReadDiscussionId?.let { id -> coReadAnnotations.firstOrNull { it.id == id } }
+            val activeCr = activeCoReadDiscussionId?.takeUnless { book.isPrivateImport }?.let { id -> coReadAnnotations.firstOrNull { it.id == id } }
             activeCr?.let { cr ->
                 val isOverlap = bookAnnotations.any { my ->
                     my.isAnchored && my.chapterIndex == cr.chapterIndex &&
@@ -2135,7 +2352,8 @@ fun ReaderScreen(
             if (showSearchSheet) {
                 ReaderSearchSheet(
                     doc = doc,
-                    initialQuery = searchInitialQuery,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
                     paper = paper,
                     hazeState = readerHazeState,
                     onDismiss = { showSearchSheet = false },
@@ -2278,18 +2496,20 @@ private fun ReaderPageCanvas(
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val quotePaint = remember(typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
+    // Load the multi-megabyte citation font only on pages containing citations.
+    val hasQuoteLines = page.lines.any { it.kind == LineKind.QUOTE || it.kind == LineKind.ATTRIBUTION }
+    val quotePaint = remember(hasQuoteLines, typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.96f * density.fontScale * density.density
-            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography)
+            typeface = if (hasQuoteLines) ReaderTypefaceProvider.quoteTypeface(context, typography) else bodyPaint.typeface
             color = quoteArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val attrPaint = remember(typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
+    val attrPaint = remember(hasQuoteLines, typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.93f * density.fontScale * density.density
-            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography)
+            typeface = if (hasQuoteLines) ReaderTypefaceProvider.quoteTypeface(context, typography) else bodyPaint.typeface
             color = quoteArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
@@ -2389,25 +2609,13 @@ private fun createUnifiedBubbleShape(
 private fun FootnoteGlassPopover(
     fnState: ActiveFootnoteState,
     paper: PaperTheme,
-    hazeState: HazeState
+    hazeState: HazeState,
+    onClose: () -> Unit
 ) {
     val density = LocalDensity.current
     val badge = fnState.badge
     val popAnim = remember(badge.id) { Animatable(0f) }
     LaunchedEffect(badge.id) { popAnim.animateTo(1f, spring(stiffness = 500f, dampingRatio = 0.78f)) }
-
-    val hazeStyle = remember(paper.isDark) {
-        HazeStyle(
-            backgroundColor = Color.Transparent,
-            tint = HazeTint(if (paper.isDark) Color(0x821B1F28) else Color(0x6CFFFDF8)),
-            blurRadius = 22.dp,
-            noiseFactor = 0.025f
-        )
-    }
-    val rimBrush = remember(paper.isDark) {
-        if (paper.isDark) Brush.linearGradient(0f to Color.White.copy(alpha = 0.34f), 0.4f to Color.White.copy(alpha = 0.08f), 0.7f to Color.White.copy(alpha = 0.05f), 1f to Color.White.copy(alpha = 0.22f))
-        else Brush.linearGradient(0f to Color.White.copy(alpha = 0.94f), 0.42f to Color.White.copy(alpha = 0.40f), 0.72f to Color(0xFF221E1A).copy(alpha = 0.08f), 1f to Color.White.copy(alpha = 0.62f))
-    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenWpx = with(density) { maxWidth.toPx() }
@@ -2416,7 +2624,7 @@ private fun FootnoteGlassPopover(
         val anchorY = fnState.pageTopOffsetPx + badge.centerY
         val badgeRadiusPx = badge.radius
 
-        val cardWidthDp = minOf(maxWidth - 36.dp, 292.dp)
+        val cardWidthDp = minOf((maxWidth - 36.dp).coerceAtLeast(1.dp), 320.dp)
         val cardWidthPx = with(density) { cardWidthDp.toPx() }
         val marginPx = with(density) { 18.dp.toPx() }
         val beakHdp = 10.dp
@@ -2432,14 +2640,14 @@ private fun FootnoteGlassPopover(
 
         var measuredHeightPx by remember(badge.id) { mutableIntStateOf(0) }
         val effectiveH = if (measuredHeightPx > 0) measuredHeightPx.toFloat() else with(density) { 96.dp.toPx() }
-        val cardTopPx = if (placeBelow) (anchorY + badgeRadiusPx + gapPx).coerceAtMost(screenHpx - effectiveH - marginPx)
+        val cardTopPx = if (placeBelow) (anchorY + badgeRadiusPx + gapPx).coerceAtMost((screenHpx - effectiveH - marginPx).coerceAtLeast(marginPx))
         else (anchorY - badgeRadiusPx - gapPx - effectiveH).coerceAtLeast(marginPx)
 
         val bubbleShape = remember(cornerRadiusPx, beakWPx, beakHPx, beakCenterLocalPx, placeBelow) {
             createUnifiedBubbleShape(cornerRadiusPx, beakWPx, beakHPx, beakCenterLocalPx, placeBelow)
         }
 
-        Box(
+        Column(
             modifier = Modifier
                 .offset { IntOffset(cardLeftPx.roundToInt(), cardTopPx.roundToInt()) }
                 .width(cardWidthDp)
@@ -2450,88 +2658,77 @@ private fun FootnoteGlassPopover(
                     scaleX = 0.90f + 0.10f * p; scaleY = 0.90f + 0.10f * p; alpha = p.coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin((beakCenterLocalPx / cardWidthPx).coerceIn(0.12f, 0.88f), if (placeBelow) 0f else 1f)
                 }
-                .shadow(if (paper.isDark) 20.dp else 14.dp, bubbleShape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) 0.55f else 0.14f))
-                .clip(bubbleShape)
-                .hazeEffect(state = hazeState, style = hazeStyle)
-                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (paper.isDark) 0.10f else 0.34f), Color.Transparent), startY = 0f, endY = 36f))
-                .border(1.dp, rimBrush, bubbleShape)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .readerGlass(paper, hazeState, bubbleShape).readerSurfaceInput()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 18.dp, end = 18.dp, top = if (placeBelow) 14.dp + beakHdp else 14.dp, bottom = if (placeBelow) 14.dp else 14.dp + beakHdp)
         ) {
-            Text(badge.content, color = if (paper.isDark) Color(0xFFF2ECE0) else Color(0xFF211C17), fontSize = 14.sp, lineHeight = 22.5.sp, fontFamily = VresoSans)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("注释", Modifier.weight(1f), color = paper.mutedColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                ReaderIconAction("关闭注释", onClose) { CloseIcon(tint = paper.mutedColor, size = 15.dp) }
+            }
+            Text(badge.content, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = VresoSans)
         }
     }
 }
 
-private fun readerGlassStyle(paper: PaperTheme, strong: Boolean = false): HazeStyle = HazeStyle(
-    backgroundColor = Color.Transparent,
-    tint = HazeTint(
-        if (paper.isDark) { if (strong) Color(0x9E191C22) else Color(0x7A171A20) }
-        else { if (strong) Color(0xB8FFFDF9) else Color(0x8EFAF7F2) }
-    ),
-    blurRadius = if (strong) 22.dp else 18.dp,
-    noiseFactor = 0.02f
-)
-
 @Composable
-private fun ReaderGlassTopBar(
+internal fun ReaderGlassTopBar(
     title: String,
+    chapterTitle: String,
+    allowCoRead: Boolean,
     paper: PaperTheme,
     isBookmarked: Boolean,
     coReadEnabled: Boolean,
     hazeState: HazeState,
+    backdrop: MochiBackdrop? = null,
     onBack: () -> Unit,
     onToggleCoRead: () -> Unit,
     onOpenSearch: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onToggleNight: () -> Unit
+    onToggleBookmark: () -> Unit
 ) {
-    val coReadTint = if (coReadEnabled) {
-        if (paper.isDark) Color(0xFF6CB596) else Color(0xFF2F7D63)
-    } else paper.mutedColor
-    Box(modifier = Modifier.fillMaxWidth().hazeEffect(state = hazeState, style = readerGlassStyle(paper))) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onBack), contentAlignment = Alignment.Center) {
-                BackIcon(tint = paper.textColor, size = 19.dp)
+    val accent = paper.titleAccentColor
+    DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
+        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.size(48.dp), radius = 24.dp) {
+                ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 21.dp) }
             }
-            Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (coReadEnabled) coReadTint.copy(alpha = 0.16f) else Color.Transparent)
-                    .tapScale(onToggleCoRead),
-                contentAlignment = Alignment.Center
-            ) {
-                CoReadIcon(tint = coReadTint, active = coReadEnabled, size = 17.5.dp)
-            }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onOpenSearch), contentAlignment = Alignment.Center) {
-                SearchIcon(tint = paper.textColor, size = 17.dp)
-            }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onToggleBookmark), contentAlignment = Alignment.Center) {
-                BookmarkIcon(tint = if (isBookmarked) paper.titleAccentColor else paper.textColor, filled = isBookmarked, size = 17.dp)
-            }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onToggleNight), contentAlignment = Alignment.Center) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 17.5.dp) else MoonIcon(tint = paper.textColor, size = 17.5.dp)
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.weight(1f).heightIn(min = 48.dp),
+                radius = 24.dp, frosted = true) {
+                Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 3.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(title, color = paper.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (chapterTitle != title) Text(chapterTitle, color = paper.mutedColor, fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (allowCoRead) ReaderIconAction(if (coReadEnabled) "关闭共读层" else "打开共读层", onToggleCoRead) {
+                        Box(Modifier.size(31.dp).clip(CircleShape)
+                            .background(if (coReadEnabled) accent.copy(alpha = .13f) else Color.Transparent),
+                            contentAlignment = Alignment.Center) {
+                            CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
+                        }
+                    }
+                    ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
+                        BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 20.dp)
+                    }
+                }
             }
         }
-        HorizontalDivider(modifier = Modifier.align(Alignment.BottomCenter), thickness = 0.6.dp, color = paper.popoverBorderColor)
     }
 }
 
 @Composable
-private fun ReaderGlassBottomIsland(
+internal fun ReaderGlassBottomIsland(
     percentText: String,
     chapterLabel: String,
     chapterCount: Int,
     sliderValue: Float,
     paper: PaperTheme,
     hazeState: HazeState,
+    backdrop: MochiBackdrop? = null,
     onChapterScrub: (Int) -> Unit,
     onOpenToc: () -> Unit,
     onOpenStats: () -> Unit,
@@ -2539,56 +2736,69 @@ private fun ReaderGlassBottomIsland(
     onOpenLayout: () -> Unit,
     onToggleNight: () -> Unit
 ) {
-    val shape = RoundedCornerShape(28.dp)
     var localSlider by remember(sliderValue) { mutableFloatStateOf(sliderValue) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .shadow(if (paper.isDark) 20.dp else 12.dp, shape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) 0.50f else 0.14f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = readerGlassStyle(paper, strong = true))
-            .border(0.9.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 问题 5：阅读进度处清晰显示百分比，外部页脚显示可自定义页数
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(percentText, color = paper.titleAccentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 42.dp))
-            Slider(
-                value = localSlider,
-                onValueChange = { localSlider = it },
-                onValueChangeFinished = { if (chapterCount > 1) onChapterScrub(localSlider.roundToInt().coerceIn(0, chapterCount - 1)) },
-                valueRange = 0f..(chapterCount - 1).coerceAtLeast(1).toFloat(),
-                enabled = chapterCount > 1,
-                colors = SliderDefaults.colors(thumbColor = paper.titleAccentColor, activeTrackColor = paper.titleAccentColor, inactiveTrackColor = paper.dividerColor),
-                modifier = Modifier.weight(1f).height(26.dp)
-            )
-            Text(chapterLabel, color = paper.mutedColor, fontSize = 11.sp)
-        }
-        // 5 枚独立入口：目录 | 统计 | 外观 | 排版 | 夜读
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            ReaderToolButton("目录", paper.textColor, onOpenToc) { TocIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("统计", paper.textColor, onOpenStats) { StatsIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("外观", paper.textColor, onOpenAppearance) { AppearanceIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("排版", paper.textColor, onOpenLayout) { LayoutTuneIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 18.5.dp) else MoonIcon(tint = paper.textColor, size = 18.5.dp)
+    val chapterText = if (localSlider != sliderValue) "第 ${localSlider.roundToInt() + 1} / $chapterCount 章" else chapterLabel
+    val scrubber: @Composable (Modifier) -> Unit = { sliderModifier ->
+        ReaderMochiSlider(
+            value = localSlider,
+            onValueChange = { localSlider = it },
+            onValueChangeFinished = { if (chapterCount > 1) onChapterScrub(localSlider.roundToInt().coerceIn(0, chapterCount - 1)) },
+            valueRange = 0f..(chapterCount - 1).coerceAtLeast(1).toFloat(),
+            enabled = chapterCount > 1,
+            paper = paper,
+            keyboardStep = 1f,
+            modifier = sliderModifier.semantics { contentDescription = "章节位置" }
+        )
+    }
+    DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
+        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            // A frosted progress inset and a separate optical tool island. Reading stays visible
+            // through the narrow gap, rather than a single large opaque settings slab.
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 23.dp, frosted = true) {
+                if (LocalDensity.current.fontScale <= 1.25f) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(chapterText, color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        scrubber(Modifier.weight(1f).heightIn(min = 44.dp))
+                        Text(percentText, color = paper.titleAccentColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(chapterText, color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(percentText, color = paper.titleAccentColor, fontSize = 13.sp)
+                        }
+                        scrubber(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 27.dp) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
+                    ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 21.dp) }
+                    ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 21.dp) }
+                    ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight, Modifier.weight(1f)) {
+                        if (paper.isDark) SunIcon(tint = paper.textColor, size = 20.dp) else MoonIcon(tint = paper.textColor, size = 20.dp)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, modifier: Modifier, icon: @Composable () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).tapScale(onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 44.dp).padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         icon()
-        Text(text = label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

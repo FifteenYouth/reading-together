@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -140,6 +138,8 @@ data class ServerCoReadItemDto(
     val authorAvatarUrl: String? = null
 )
 
+data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long)
+
 data class ServerProfileStatsDto(
     val localSeconds: Long,
     val wereadSeconds: Long,
@@ -160,13 +160,8 @@ class DengyeApiClient(
     val baseUrl: String = normalizeBaseUrl(baseUrl)
 
     companion object {
-        fun normalizeBaseUrl(raw: String): String {
-            var s = raw.trim().trimEnd('/')
-            if (s.isNotEmpty() && !s.startsWith("http://", true) && !s.startsWith("https://", true)) {
-                s = "http://$s"
-            }
-            return s
-        }
+        fun normalizeBaseUrl(raw: String): String = ServerAddressPolicy.normalizeBaseUrl(raw)
+        fun isSameOrigin(base: String, target: String): Boolean = ServerAddressPolicy.isSameOrigin(base, target)
 
         suspend fun checkHealth(rawBaseUrl: String): ServerHealthDto {
             val client = DengyeApiClient(rawBaseUrl, "")
@@ -358,8 +353,8 @@ class DengyeApiClient(
         chapterCount: Int,
         coreadFeatured: Boolean,
         wereadBookId: String?,
-        bookBytes: ByteArray?,
-        bookFileName: String?,
+        bookFile: File,
+        bookFileName: String,
         coverBytes: ByteArray?
     ): ServerBookDto {
         val fields = linkedMapOf(
@@ -376,10 +371,8 @@ class DengyeApiClient(
         )
         if (!wereadBookId.isNullOrBlank()) fields["wereadBookId"] = wereadBookId
         val files = mutableListOf<MultipartFile>()
-        if (bookBytes != null && !bookFileName.isNullOrBlank()) {
-            val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
-            files.add(MultipartFile("file", bookFileName, mime, bookBytes))
-        }
+        val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
+        files.add(MultipartFile("file", bookFileName, mime, file = bookFile))
         if (coverBytes != null && coverBytes.isNotEmpty()) {
             files.add(MultipartFile("cover", "cover.jpg", "image/jpeg", coverBytes))
         }
@@ -412,6 +405,7 @@ class DengyeApiClient(
         if (baseUrl.isBlank()) throw DengyeApiException(0, "no_server", "未配置服务器地址")
         val conn = (URL("$baseUrl/api/books/${encodeSegment(bookId)}/file").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = 45_000
             if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
@@ -421,10 +415,26 @@ class DengyeApiClient(
             if (code !in 200..299) {
                 throw parseError(code, conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
             }
+            val limitBytes = if (destFile.name.endsWith(".txt", true)) 24L * 1024 * 1024 else 512L * 1024 * 1024
+            val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull()
+            require(contentLength == null || contentLength in 1..limitBytes) { "服务器正文为空或超过下载大小限制" }
+            val contentType = conn.contentType.orEmpty().substringBefore(';').lowercase(java.util.Locale.ROOT)
+            require(contentType !in setOf("text/html", "application/json", "application/problem+json")) { "服务器没有返回电子书正文" }
             destFile.parentFile?.mkdirs()
+            var copied = 0L
             conn.inputStream.use { input ->
-                destFile.outputStream().use { out -> input.copyTo(out, 32 * 1024) }
+                destFile.outputStream().use { out ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val size = input.read(buffer)
+                        if (size == -1) break
+                        copied += size
+                        require(copied <= limitBytes) { "服务器正文超过下载大小限制" }
+                        out.write(buffer, 0, size)
+                    }
+                }
             }
+            require(copied > 0 && (contentLength == null || copied == contentLength)) { "正文下载不完整，请重试" }
             destFile
         } finally {
             conn.disconnect()
@@ -439,7 +449,10 @@ class DengyeApiClient(
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                if (token.isNotBlank() && isSameOrigin(baseUrl, target)) {
+                    instanceFollowRedirects = false
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
             try {
                 if (conn.responseCode !in 200..299) null else conn.inputStream.use { it.readBytes() }
@@ -449,7 +462,93 @@ class DengyeApiClient(
         }.getOrNull()
     }
 
+    // ==================== Authenticated Book Reviews ====================
+
+    suspend fun fetchBookReviews(bookId: String, kind: ReviewKind? = null, offset: Int = 0,
+                                 limit: Int = BookReviewValidation.DEFAULT_PAGE_SIZE): BookReviewPage {
+        BookReviewValidation.requirePage(offset, limit)
+        val route = "/api/books/${encodeSegment(bookId)}/reviews?offset=$offset&limit=$limit" +
+            (kind?.let { "&kind=${it.key}" } ?: "")
+        val json = requestReviewJson("GET", route, null)
+        return parseReviewResponse {
+            val rows = json.getJSONArray("reviews")
+            val reviews = List(rows.length()) { parseBookReview(rows.getJSONObject(it), bookId) }
+            val shortCount = json.getInt("shortCount")
+            val longCount = json.getInt("longCount")
+            require(shortCount >= 0 && longCount >= 0 && reviews.size <= limit &&
+                (kind == null || reviews.all { it.kind == kind }) && reviews.map { it.id }.distinct().size == reviews.size)
+            require(json.has("nextOffset"))
+            val next = if (json.isNull("nextOffset")) null else json.getInt("nextOffset")
+            require(next == null || (reviews.isNotEmpty() && next == offset + reviews.size))
+            BookReviewPage(reviews, shortCount, longCount, next)
+        }
+    }
+
+    suspend fun createBookReview(bookId: String, kind: ReviewKind, title: String, content: String): BookReview {
+        val body = reviewDraft(kind, title, content)
+        val json = requestReviewJson("POST", "/api/books/${encodeSegment(bookId)}/reviews", body)
+        return parseReviewResponse { parseBookReview(json.getJSONObject("review"), bookId).also { require(it.isMine && it.kind == kind) } }
+    }
+
+    suspend fun updateBookReview(bookId: String, reviewId: String, kind: ReviewKind, title: String, content: String): BookReview {
+        val body = reviewDraft(kind, title, content)
+        val json = requestReviewJson("PUT", "/api/books/${encodeSegment(bookId)}/reviews/${encodeSegment(reviewId)}", body)
+        return parseReviewResponse {
+            parseBookReview(json.getJSONObject("review"), bookId).also { require(it.isMine && it.kind == kind && it.id == reviewId) }
+        }
+    }
+
+    suspend fun deleteBookReview(bookId: String, reviewId: String) {
+        requestReviewJson("DELETE", "/api/books/${encodeSegment(bookId)}/reviews/${encodeSegment(reviewId)}", null)
+    }
+
+    private fun reviewDraft(kind: ReviewKind, title: String, content: String): JSONObject {
+        BookReviewValidation.requireValid(kind, title, content)
+        return JSONObject().put("kind", kind.key).put("title", title.trim()).put("content", content.trim())
+    }
+
+    private suspend fun requestReviewJson(method: String, path: String, body: JSONObject?): JSONObject = try {
+        requestJson(method, path, body, authRequired = true)
+    } catch (err: DengyeApiException) {
+        // Older server distributions have no reviews routes. Never treat that as an empty library,
+        // and never fall back to a pretend public review stored locally.
+        if (err.statusCode == 404 && err.errorCode in setOf("not_found", "http_404")) {
+            throw DengyeApiException(404, "review_api_unavailable", "服务器版本尚不支持书评，请升级服务器后重试")
+        }
+        throw err
+    }
+
+    private fun <T> parseReviewResponse(parse: () -> T): T = try { parse() } catch (err: Exception) {
+        throw DengyeApiException(0, "invalid_review_response", "服务器返回的书评数据不完整，请稍后重试")
+    }
+
+    private fun parseBookReview(o: JSONObject, bookId: String): BookReview {
+        require(o.getString("bookId") == bookId)
+        val kind = requireNotNull(ReviewKind.fromKey(o.getString("kind")))
+        val title = o.getString("title")
+        val content = o.getString("content")
+        BookReviewValidation.requireValid(kind, title, content)
+        val id = o.getString("id")
+        val authorId = o.getString("authorId")
+        val authorName = o.getString("authorName")
+        val createdAt = o.getLong("createdAt")
+        val updatedAt = o.getLong("updatedAt")
+        require(id.isNotBlank() && authorId.isNotBlank() && authorName.isNotBlank() && createdAt > 0 && updatedAt >= createdAt)
+        return BookReview(id, bookId, kind, title, content, authorId, authorName, o.getString("authorInitial"),
+            o.optString("authorAccentLamp", "maple"), o.optNullableString("authorAvatarUrl"), o.getBoolean("isMine"),
+            createdAt, updatedAt, false)
+    }
+
     // ==================== Reading State & Stats ====================
+
+    suspend fun fetchBookReadingStats(bookId: String): BookReadingTime {
+        val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/reading-stats", null, authRequired = true)
+        return try {
+            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L))
+        } catch (err: Exception) {
+            throw DengyeApiException(0, "invalid_reading_stats", "服务器返回的本书阅读时长不完整")
+        }
+    }
 
     suspend fun updateShelf(bookId: String, inShelf: Boolean) {
         val body = JSONObject().apply { put("inShelf", inShelf) }
@@ -740,7 +839,8 @@ class DengyeApiClient(
         val fieldName: String,
         val fileName: String,
         val contentType: String,
-        val bytes: ByteArray
+        val bytes: ByteArray? = null,
+        val file: File? = null
     )
 
     private suspend fun requestJson(
@@ -757,7 +857,8 @@ class DengyeApiClient(
             connectTimeout = 12_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/json")
-            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            instanceFollowRedirects = false
+            if (authRequired && token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -794,40 +895,44 @@ class DengyeApiClient(
         if (token.isBlank()) throw DengyeApiException(401, "unauthorized", "请先登录云端账号")
 
         val boundary = "----DengyeBoundary${UUID.randomUUID().toString().replace("-", "")}"
-        val payload = ByteArrayOutputStream()
-        val dos = DataOutputStream(payload)
-        val crlf = "\r\n"
-
-        for ((k, v) in fields) {
-            dos.writeBytes("--$boundary$crlf")
-            dos.writeBytes("Content-Disposition: form-data; name=\"$k\"$crlf")
-            dos.writeBytes("Content-Type: text/plain; charset=UTF-8$crlf$crlf")
-            dos.write(v.toByteArray(Charsets.UTF_8))
-            dos.writeBytes(crlf)
+        val fieldsPart = buildString {
+            for ((k, v) in fields) {
+                append("--$boundary\r\nContent-Disposition: form-data; name=\"$k\"\r\n")
+                append("Content-Type: text/plain; charset=UTF-8\r\n\r\n$v\r\n")
+            }
+        }.toByteArray(Charsets.UTF_8)
+        val parts = files.map { f ->
+            val safeName = f.fileName.replace(Regex("[\r\n\"]"), "_")
+            val header = ("--$boundary\r\nContent-Disposition: form-data; name=\"${f.fieldName}\"; " +
+                "filename=\"$safeName\"\r\nContent-Type: ${f.contentType}\r\n\r\n").toByteArray(Charsets.UTF_8)
+            header to f
         }
-        for (f in files) {
-            val safeName = f.fileName.replace("\"", "_")
-            dos.writeBytes("--$boundary$crlf")
-            dos.writeBytes("Content-Disposition: form-data; name=\"${f.fieldName}\"; filename=\"$safeName\"$crlf")
-            dos.writeBytes("Content-Type: ${f.contentType}$crlf$crlf")
-            dos.write(f.bytes)
-            dos.writeBytes(crlf)
+        val crlf = "\r\n".toByteArray()
+        val end = "--$boundary--\r\n".toByteArray()
+        val length = fieldsPart.size.toLong() + end.size + parts.sumOf { (header, f) ->
+            header.size + (f.file?.length() ?: requireNotNull(f.bytes).size.toLong()) + crlf.size
         }
-        dos.writeBytes("--$boundary--$crlf")
-        dos.flush()
-        val bytes = payload.toByteArray()
-
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             doOutput = true
             connectTimeout = 15_000
             readTimeout = 60_000
-            setFixedLengthStreamingMode(bytes.size)
+            setFixedLengthStreamingMode(length)
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         try {
-            conn.outputStream.use { it.write(bytes) }
+            conn.outputStream.buffered().use { out ->
+                out.write(fieldsPart)
+                parts.forEach { (header, f) ->
+                    out.write(header)
+                    if (f.file != null) f.file.inputStream().use { it.copyTo(out, 32 * 1024) }
+                    else out.write(requireNotNull(f.bytes))
+                    out.write(crlf)
+                }
+                out.write(end)
+            }
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)
@@ -868,7 +973,7 @@ class DengyeApiClient(
         motto = o.optString("motto", ""),
         avatarUrl = o.optNullableString("avatarUrl"),
         accentLamp = o.optString("accentLamp", "maple"),
-        themeMode = o.optString("themeMode", "light"),
+        themeMode = o.optString("themeMode", AppThemeMode.SYSTEM.wireKey),
         defaultCoreadOn = o.optBoolean("defaultCoreadOn", true),
         isAdmin = o.optBoolean("isAdmin", false),
         wereadConnected = o.optBoolean("wereadConnected", false),
