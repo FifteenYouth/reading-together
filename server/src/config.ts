@@ -68,7 +68,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): ServerConfig {
   }
 
   const port = overrides.port ?? (process.env.PORT !== undefined ? Number(process.env.PORT) : 8787);
-  const maxBookMb = parsePositiveNumber(process.env.MAX_BOOK_MB, 100);
+  const maxBookMb = parsePositiveNumber(process.env.MAX_BOOK_MB, 250);
   const maxAvatarMb = parsePositiveNumber(process.env.MAX_AVATAR_MB, 5);
   const sessionTtlDays = overrides.sessionTtlDays ?? parsePositiveNumber(process.env.SESSION_TTL_DAYS, 30);
 

@@ -136,6 +136,7 @@ import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.ReaderBackgroundDrawer
 import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
+import com.readingtogether.reader.reader.parser.DocumentRenderMode
 import com.readingtogether.reader.reader.parser.LocalBookRepository
 import com.readingtogether.reader.reader.parser.ReaderDocument
 import com.readingtogether.reader.reader.parser.extractTextRange
@@ -372,6 +373,7 @@ fun ReaderScreen(
     var dismissedWeReadHint by remember(book.id) { mutableStateOf(false) }
     var coReadEnabled by remember(book.id) { mutableStateOf(!book.isPrivateImport && initialCoReadEnabled) }
     var activeCoReadDiscussionId by remember { mutableStateOf<String?>(null) }
+    var lightboxImage by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
 
     // Rendering failure should never turn a readable document into an application crash.
     // Restrict the fallback to this reader instance; the saved preference remains unchanged.
@@ -391,6 +393,7 @@ fun ReaderScreen(
 
     BackHandler {
         when {
+            lightboxImage != null -> lightboxImage = null
             activeCoReadDiscussionId != null -> activeCoReadDiscussionId = null
             noteComposer != null -> noteComposer = null
             activeSelection != null -> activeSelection = null
@@ -403,7 +406,7 @@ fun ReaderScreen(
         }
     }
 
-    val epubPath = document?.epubFilePath
+    val sourcePath = document?.effectiveSourcePath
     val imageCache = remember(book.id) { linkedMapOf<String, Bitmap>() }
     var imageRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -431,6 +434,45 @@ fun ReaderScreen(
         }
 
         val doc = document!!
+        // 固定版式 PDF 与漫画画册自动路由至对应原生渲染引擎，同时共享前台读时心跳
+        if (doc.renderMode == DocumentRenderMode.FIXED_PDF) {
+            LaunchedEffect(doc.bookId) { hasReadablePage = true }
+            PdfReaderView(
+                book = book,
+                document = doc,
+                initialPageIndex = (initialChapterIndex ?: book.currentChapter).coerceAtLeast(0),
+                typography = typography,
+                bookAnnotations = bookAnnotations,
+                bookBookmarks = bookBookmarks,
+                bookStatSummary = bookStatSummary,
+                sessionSeconds = sessionAccumSec,
+                onRefreshBookStats = onRefreshBookStats,
+                onProgressSave = onProgressSave,
+                onToggleBookmark = onToggleBookmark,
+                onDeleteBookmark = onDeleteBookmark,
+                onBack = onBack
+            )
+            return@Box
+        }
+        if (doc.renderMode == DocumentRenderMode.COMIC) {
+            LaunchedEffect(doc.bookId) { hasReadablePage = true }
+            ComicReaderView(
+                book = book,
+                document = doc,
+                initialPageIndex = (initialChapterIndex ?: book.currentChapter).coerceAtLeast(0),
+                typography = typography,
+                repository = repository,
+                bookBookmarks = bookBookmarks,
+                bookStatSummary = bookStatSummary,
+                sessionSeconds = sessionAccumSec,
+                onRefreshBookStats = onRefreshBookStats,
+                onProgressSave = onProgressSave,
+                onToggleBookmark = onToggleBookmark,
+                onDeleteBookmark = onDeleteBookmark,
+                onBack = onBack
+            )
+            return@Box
+        }
         val safeChapterIdx = chapterIndex.coerceIn(0, doc.chapters.lastIndex)
         if (safeChapterIdx != chapterIndex) chapterIndex = safeChapterIdx
         val curChapter = doc.chapters[safeChapterIdx]
@@ -691,14 +733,19 @@ fun ReaderScreen(
                 return null
             }
 
-            LaunchedEffect(currentPage, epubPath) {
-                if (epubPath == null || currentPage == null) return@LaunchedEffect
+            LaunchedEffect(currentPage, sourcePath) {
+                if (currentPage == null || currentPage.images.isEmpty()) return@LaunchedEffect
                 var loadedAny = false
                 for (img in currentPage.images) {
                     val cached = imageCache.remove(img.zipEntryPath)
                     if (cached != null) imageCache[img.zipEntryPath] = cached
                     else {
-                        val bmp = repository.loadBitmapFromEpub(epubPath, img.zipEntryPath, contentWidthPx.roundToInt())
+                        val bmp = repository.loadBookImage(
+                            sourceFilePath = sourcePath,
+                            entryPath = img.zipEntryPath,
+                            localFilePath = img.localFilePath,
+                            maxWidthPx = contentWidthPx.roundToInt()
+                        )
                         if (bmp != null) {
                             imageCache[img.zipEntryPath] = bmp
                             loadedAny = true
@@ -1127,6 +1174,14 @@ fun ReaderScreen(
                                                 activeFootnote = ActiveFootnoteState(hitFn, pageOffsetY)
                                                 return@awaitEachGesture
                                             }
+                                            val hitImg = pg.images.firstOrNull { it.destRect.contains(downPos.x, localY) }
+                                            if (hitImg != null) {
+                                                val bmp = imageCache[hitImg.zipEntryPath]
+                                                if (bmp != null) {
+                                                    lightboxImage = bmp to hitImg.caption
+                                                    return@awaitEachGesture
+                                                }
+                                            }
                                             if (latestCoReadEnabled) {
                                                 val hitCr = findHitCoRead(pg, downPos.x, localY, latestCurCoRead)
                                                 if (hitCr != null) {
@@ -1537,6 +1592,14 @@ fun ReaderScreen(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 activeFootnote = ActiveFootnoteState(hitFn, pageOffsetY)
                                                 return@awaitEachGesture
+                                            }
+                                            val hitImg = pg.images.firstOrNull { it.destRect.contains(downPos.x, localY) }
+                                            if (hitImg != null) {
+                                                val bmp = imageCache[hitImg.zipEntryPath]
+                                                if (bmp != null) {
+                                                    lightboxImage = bmp to hitImg.caption
+                                                    return@awaitEachGesture
+                                                }
                                             }
                                             if (latestCoReadEnabled) {
                                                 val hitCr = findHitCoRead(pg, downPos.x, localY, latestCurCoRead)
@@ -2360,6 +2423,15 @@ fun ReaderScreen(
                     onSelectHit = { hit -> jumpToLocation(hit.chapterIndex, hit.charOffset) }
                 )
             }
+
+            // ===== 全屏插图灯箱（双指缩放查看高清插图与图注） =====
+            lightboxImage?.let { (bmp, caption) ->
+                ImageLightboxOverlay(
+                    bitmap = bmp,
+                    caption = caption,
+                    onDismiss = { lightboxImage = null }
+                )
+            }
         }
     }
 }
@@ -2496,6 +2568,28 @@ private fun ReaderPageCanvas(
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
+    val subHeadingPaint = remember(typography.fontSizeSp, textArgb, density.fontScale, density.density) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = typography.fontSizeSp * 1.12f * density.fontScale * density.density
+            typeface = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+            color = textArgb
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+    }
+    val codePaint = remember(typography.fontSizeSp, textArgb, density.fontScale, density.density) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (typography.fontSizeSp * 0.84f * density.fontScale * density.density).coerceAtLeast(11f * density.fontScale * density.density)
+            typeface = ReaderTypefaceProvider.monoTypeface()
+            color = typography.effectiveTextColor.copy(alpha = 0.90f).toArgb()
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+    }
+    val codeBoxBgPaint = remember(paper.dividerColor, paper.isDark) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = paper.dividerColor.copy(alpha = if (paper.isDark) 0.45f else 0.36f).toArgb()
+        }
+    }
     // Load the multi-megabyte citation font only on pages containing citations.
     val hasQuoteLines = page.lines.any { it.kind == LineKind.QUOTE || it.kind == LineKind.ATTRIBUTION }
     val quotePaint = remember(hasQuoteLines, typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
@@ -2529,6 +2623,10 @@ private fun ReaderPageCanvas(
 
         AnnotationCanvasDrawer.drawHighlightsBackground(nc, page, chapterAnnotations, paper, density.density, chapterCoReadAnnotations, coReadEnabled)
 
+        for (box in page.codeBoxes) {
+            val r = 8f * density.density
+            nc.drawRoundRect(box.rect, r, r, codeBoxBgPaint)
+        }
         for (div in page.dividers) nc.drawLine(div.startX, div.y, div.endX, div.y, dividerPaint)
         for (img in page.images) {
             val bmp = imageCache[img.zipEntryPath] ?: continue
@@ -2546,9 +2644,11 @@ private fun ReaderPageCanvas(
             }
             val paint = when (line.kind) {
                 LineKind.CHAPTER_TITLE -> titlePaint
-                LineKind.BODY -> bodyPaint
+                LineKind.SUB_HEADING -> subHeadingPaint
+                LineKind.BODY, LineKind.LIST_ITEM -> bodyPaint
                 LineKind.QUOTE -> quotePaint
                 LineKind.ATTRIBUTION -> attrPaint
+                LineKind.CODE -> codePaint
             }
             val txt = line.text
             for (i in txt.indices) {

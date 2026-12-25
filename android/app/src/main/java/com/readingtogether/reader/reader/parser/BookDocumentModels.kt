@@ -13,10 +13,32 @@ data class InlineFootnote(
 
 const val FOOTNOTE_PLACEHOLDER_CHAR: Char = '\uFFFC'
 
+enum class DocumentRenderMode {
+    FLOW,
+    FIXED_PDF,
+    COMIC
+}
+
+data class ComicPageRef(
+    val pageIndex: Int,
+    val zipEntryPath: String,
+    val chapterTitle: String = "",
+    val widthHint: Int = 0,
+    val heightHint: Int = 0
+)
+
 sealed interface ReaderBlock {
     data class ChapterTitle(
         val title: String,
         val subtitle: String = ""
+    ) : ReaderBlock
+
+    /**
+     * 节内小标题（H2–H6）：用于 Markdown / DOCX / HTML / 技术类 EPUB 层次区分。
+     */
+    data class SubHeading(
+        val text: String,
+        val level: Int = 2
     ) : ReaderBlock
 
     data class Paragraph(
@@ -39,6 +61,24 @@ sealed interface ReaderBlock {
      */
     data class AttributionBlock(
         val text: String
+    ) : ReaderBlock
+
+    /**
+     * 列表项（有序 / 无序 / 任务列表）：悬挂缩进排版。
+     */
+    data class ListItem(
+        val marker: String,
+        val text: String,
+        val indentLevel: Int = 0,
+        val footnotes: List<InlineFootnote> = emptyList()
+    ) : ReaderBlock
+
+    /**
+     * 代码块（Markdown / HTML / 技术类文档）：等宽字体与淡雅底纹卡。
+     */
+    data class CodeBlock(
+        val code: String,
+        val language: String = ""
     ) : ReaderBlock
 
     data class ImageBlock(
@@ -71,8 +111,16 @@ data class ReaderDocument(
     val author: String,
     val chapters: List<ParsedChapter>,
     val epubFilePath: String? = null,
-    val tocNodes: List<TocNode> = emptyList()
+    val tocNodes: List<TocNode> = emptyList(),
+    val format: String = "EPUB",
+    val renderMode: DocumentRenderMode = DocumentRenderMode.FLOW,
+    val sourceFilePath: String? = epubFilePath,
+    val totalPageCount: Int = 0,
+    val comicPages: List<ComicPageRef> = emptyList()
 ) {
+    val effectiveSourcePath: String?
+        get() = sourceFilePath ?: epubFilePath
+
     fun resolvedTocNodes(): List<TocNode> =
         if (tocNodes.isNotEmpty()) tocNodes
         else chapters.map { ch ->
@@ -102,14 +150,31 @@ fun ParsedChapter.canonicalPlainText(): String {
     for (block in blocks) {
         when (block) {
             is ReaderBlock.ChapterTitle -> sb.append(block.title)
+            is ReaderBlock.SubHeading -> sb.append(block.text)
             is ReaderBlock.Paragraph -> sb.append(block.text)
             is ReaderBlock.QuoteBlock -> sb.append(block.text)
             is ReaderBlock.AttributionBlock -> sb.append(block.text)
+            is ReaderBlock.ListItem -> sb.append(block.marker).append(' ').append(block.text)
+            is ReaderBlock.CodeBlock -> sb.append(block.code)
             is ReaderBlock.ImageBlock -> sb.append(FOOTNOTE_PLACEHOLDER_CHAR)
             ReaderBlock.Divider -> Unit
         }
     }
     return sb.toString()
+}
+
+fun blocksCharCount(blocks: List<ReaderBlock>): Int = blocks.sumOf { block ->
+    when (block) {
+        is ReaderBlock.ChapterTitle -> block.title.length
+        is ReaderBlock.SubHeading -> block.text.length
+        is ReaderBlock.Paragraph -> block.text.length
+        is ReaderBlock.QuoteBlock -> block.text.length
+        is ReaderBlock.AttributionBlock -> block.text.length
+        is ReaderBlock.ListItem -> block.marker.length + 1 + block.text.length
+        is ReaderBlock.CodeBlock -> block.code.length
+        is ReaderBlock.ImageBlock -> 1
+        ReaderBlock.Divider -> 0
+    }
 }
 
 fun ParsedChapter.extractTextRange(startOffset: Int, endOffset: Int): String {

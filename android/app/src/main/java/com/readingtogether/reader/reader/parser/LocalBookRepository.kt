@@ -65,9 +65,9 @@ private data class CoverPalette(
 /**
  * 本地电子书仓库：
  * - 统一管理 app 私有目录 `filesDir/dengye_books/`
- * - 支持 Android SAF (content://) 导入 EPUB / TXT 并提取封面
+ * - 支持 Android SAF (content://) 导入全格式电子书与文档（EPUB / TXT / PDF / MD / MOBI / AZW3 / DOCX / FB2 / HTML / RTF / CBZ）
  * - 持久化已导入书目列表与全部书籍的阅读进度（chapterIndex + charOffset + percent）
- * - 提供 EPUB 内嵌插图安全降采样加载
+ * - 提供多格式统一内嵌插图安全降采样加载（EPUB / DOCX / CBZ / FB2 / MOBI / AZW3 / Markdown / HTML）
  */
 class LocalBookRepository(private val context: Context) {
 
@@ -290,11 +290,11 @@ class LocalBookRepository(private val context: Context) {
     suspend fun inspectUri(uri: Uri): Result<Pair<ImportedBookMeta, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val displayName = queryDisplayName(uri).orEmpty()
-            val ext = detectExtension(displayName, uri)
-            val tmpFile = File.createTempFile("inspect_", ".$ext", context.cacheDir)
+            val format = detectBookFormat(displayName, uri)
+            val tmpFile = File.createTempFile("inspect_", ".${format.extension}", context.cacheDir)
             try {
-                copyBookAndHash(uri, tmpFile, ext)
-                inspectBook(tmpFile, ext, displayName) to displayName
+                copyBookAndHash(uri, tmpFile, format)
+                inspectBook(tmpFile, format, displayName) to displayName
             } finally {
                 tmpFile.delete()
             }
@@ -342,14 +342,15 @@ class LocalBookRepository(private val context: Context) {
     ): Result<BookItem> = withContext(Dispatchers.IO) {
         runCatching {
             val displayName = queryDisplayName(uri).orEmpty()
-            val ext = detectExtension(displayName, uri)
+            val format = detectBookFormat(displayName, uri)
+            val ext = format.extension
             val id = (if (privateImport) "private-" else "local-") + UUID.randomUUID()
             val bookDir = File(rootDir, id)
             check(bookDir.mkdir()) { "无法创建本地存储目录" }
             var keep = false
             try {
                 val dest = File(bookDir, "book.$ext")
-                val digest = copyBookAndHash(uri, dest, ext)
+                val digest = copyBookAndHash(uri, dest, format)
                 // Pre-upgrade private books acquire their digest lazily; IDs, notes and progress stay intact.
                 if (privateImport) {
                     val same = existingBooks.firstOrNull { candidate ->
@@ -363,7 +364,7 @@ class LocalBookRepository(private val context: Context) {
                     }
                     if (same != null) return@runCatching same.copy(inShelf = true, contentSha256 = digest)
                 }
-                val meta = inspectBook(dest, ext, displayName)
+                val meta = inspectBook(dest, format, displayName)
                 val coverPath = (overrideCoverBytes?.takeIf { it.isNotEmpty() } ?: meta.coverBytes)?.let { bytes ->
                     File(bookDir, "cover_original").also { it.writeBytes(bytes) }.absolutePath
                 }
@@ -376,7 +377,7 @@ class LocalBookRepository(private val context: Context) {
                     publisher = overridePublisher?.trim()?.ifBlank { null } ?: meta.publisher,
                     words = meta.wordCountText,
                     category = category,
-                    kicker = "${ext.uppercase(Locale.ROOT)} EDITION",
+                    kicker = "${format.code} EDITION",
                     bgTop = palette.bgTop, bgBottom = palette.bgBottom, spineBg = palette.spine,
                     aura = palette.aura, motif = palette.motif,
                     inShelf = true, progress = 0f, lastRead = "尚未翻开",
@@ -384,7 +385,7 @@ class LocalBookRepository(private val context: Context) {
                     intro = overrideIntro?.trim()?.ifBlank { null } ?: meta.intro,
                     localFilePath = dest.absolutePath,
                     coverImagePath = coverPath,
-                    format = ext.uppercase(Locale.ROOT),
+                    format = format.code,
                     chapterCount = meta.chapterCount,
                     wereadBookId = wereadBookId,
                     isPrivateImport = privateImport,
@@ -396,17 +397,20 @@ class LocalBookRepository(private val context: Context) {
         }
     }
 
-    private fun inspectBook(file: File, ext: String, displayName: String): ImportedBookMeta {
-        val fallbackTitle = displayName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "未命名书籍" }
-        return if (ext == "txt") TxtParser.inspectMeta(file, fallbackTitle).getOrThrow()
-        else EpubParser.inspectMeta(file, fallbackTitle).getOrThrow()
+    private fun inspectBook(file: File, format: BookFormat, displayName: String): ImportedBookMeta {
+        val rawBase = displayName.substringAfterLast('/').substringAfterLast('\\')
+        val cleanName = if (rawBase.lowercase(Locale.ROOT).endsWith(".fb2.zip")) {
+            rawBase.dropLast(8)
+        } else {
+            rawBase.substringBeforeLast('.')
+        }
+        val fallbackTitle = cleanName.ifBlank { "未命名书籍" }
+        return BookFormatRegistry.inspectMeta(format, file, fallbackTitle).getOrThrow()
     }
 
-    private fun copyBookAndHash(uri: Uri, dest: File, ext: String): String {
+    private fun copyBookAndHash(uri: Uri, dest: File, format: BookFormat): String {
         val input = context.contentResolver.openInputStream(uri) ?: error("无法打开所选文件")
-        // TXT is decoded into memory by the typesetter. Stream EPUB (including large illustrated editions).
-        val limit = if (ext == "txt") 24L * 1024 * 1024 else 512L * 1024 * 1024
-        return input.use { src -> dest.outputStream().use { out -> hashAndCopy(src, out, limit) } }
+        return input.use { src -> dest.outputStream().use { out -> hashAndCopy(src, out, format.maxBytes) } }
     }
 
     private fun hashAndCopy(input: java.io.InputStream, output: OutputStream?, limitBytes: Long): String {
@@ -450,7 +454,8 @@ class LocalBookRepository(private val context: Context) {
                 }
             }
             require(book.isRemoteBook && !book.isPrivateImport) { "本地正文不可用，请重新导入原文件" }
-            val ext = if (book.format.equals("TXT", true)) "txt" else "epub"
+            val format = BookFormatRegistry.resolveBookFormat(book.format, book.localFilePath)
+            val ext = format.extension
             require(book.id.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { "书籍标识无效" }
             val dir = File(rootDir, book.id)
             check(dir.isDirectory || dir.mkdirs()) { "无法创建本地正文目录" }
@@ -472,7 +477,10 @@ class LocalBookRepository(private val context: Context) {
                 val parsed = readDocument(book.copy(localFilePath = temporary.absolutePath))
                 // Same-directory rename is atomic on Android/Linux; no reader can observe a partial file.
                 check(temporary.renameTo(dest)) { "无法保存已下载的正文" }
-                val installed = parsed.copy(epubFilePath = if (ext == "epub") dest.absolutePath else null)
+                val installed = parsed.copy(
+                    epubFilePath = if (format in setOf(BookFormat.EPUB, BookFormat.DOCX, BookFormat.CBZ)) dest.absolutePath else null,
+                    sourceFilePath = dest.absolutePath
+                )
                 lastDocument = CachedDocument(dest.path, dest.length(), dest.lastModified(), installed)
                 book.copy(localFilePath = dest.absolutePath, chapterCount = installed.chapters.size)
             } finally {
@@ -485,9 +493,8 @@ class LocalBookRepository(private val context: Context) {
     private fun readDocument(book: BookItem): ReaderDocument {
         val file = requireNotNull(book.localFilePath?.let(::File)) { "本地正文尚未下载" }
         require(file.isFile && file.length() > 0) { "本地正文不存在或为空" }
-        val isTxt = book.format.equals("TXT", true) || file.name.endsWith(".txt", true)
-        val limit = if (isTxt) 24L * 1024 * 1024 else 512L * 1024 * 1024
-        require(file.length() <= limit) { "正文文件过大" }
+        val format = BookFormatRegistry.resolveBookFormat(book.format, file.name)
+        require(file.length() <= format.maxBytes) { "正文文件过大" }
         val hit = lastDocument?.takeIf {
             it.path == file.absolutePath && it.size == file.length() && it.modified == file.lastModified() &&
                 it.document.bookId == book.id
@@ -496,8 +503,7 @@ class LocalBookRepository(private val context: Context) {
         // Release the previous novel before allocating a new one.
         lastDocument = null
         val parsed = try {
-            if (isTxt) TxtParser.parseDocument(book.id, book.title, file).getOrThrow()
-            else EpubParser.parseDocument(book.id, file).getOrThrow()
+            BookFormatRegistry.parseDocument(format, book.id, book.title, file).getOrThrow()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (memory: OutOfMemoryError) {
@@ -505,7 +511,7 @@ class LocalBookRepository(private val context: Context) {
         } catch (depth: StackOverflowError) {
             throw IllegalArgumentException("电子书结构过深，无法安全读取", depth)
         } catch (err: Exception) {
-            throw IllegalArgumentException("正文无法阅读，文件可能已损坏或格式不受支持", err)
+            throw IllegalArgumentException(err.message ?: "正文无法阅读，文件可能已损坏或格式不受支持", err)
         }
         require(parsed.chapters.isNotEmpty()) { "正文没有可阅读的章节" }
         lastDocument = CachedDocument(file.absolutePath, file.length(), file.lastModified(), parsed)
@@ -513,22 +519,69 @@ class LocalBookRepository(private val context: Context) {
     }
 
     suspend fun loadBitmapFromEpub(epubPath: String, entryPath: String, maxWidthPx: Int): Bitmap? =
+        loadBitmapFromZip(epubPath, entryPath, maxWidthPx)
+
+    /**
+     * 统一多格式插图按需降采样加载：
+     * - 支持 data:image Base64 内嵌图（Markdown / HTML）
+     * - 支持本地相对路径图（Markdown）
+     * - 支持 FB2 `<binary>` 按需解码 (`fb2://id`)
+     * - 支持 MOBI / AZW3 PalmDB 图片记录按需读取 (`mobi-img://recordIdx`)
+     * - 支持 EPUB / DOCX / CBZ Zip 条目读取
+     */
+    suspend fun loadBookImage(
+        sourceFilePath: String?,
+        entryPath: String,
+        localFilePath: String?,
+        maxWidthPx: Int
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes: ByteArray? = when {
+                entryPath.startsWith("data:image/", ignoreCase = true) -> {
+                    val b64 = entryPath.substringAfter("base64,", "")
+                    if (b64.isNotEmpty()) java.util.Base64.getDecoder().decode(b64.replace(Regex("\\s+"), "")) else null
+                }
+                !localFilePath.isNullOrBlank() && File(localFilePath).isFile -> {
+                    File(localFilePath).readBytes()
+                }
+                entryPath.startsWith(Fb2Parser.BINARY_URI_PREFIX) && !sourceFilePath.isNullOrBlank() -> {
+                    Fb2Parser.readEmbeddedBinary(File(sourceFilePath), entryPath)
+                }
+                entryPath.startsWith(MobiAzw3Parser.IMAGE_URI_PREFIX) && !sourceFilePath.isNullOrBlank() -> {
+                    MobiAzw3Parser.readImageRecord(File(sourceFilePath), entryPath)
+                }
+                !sourceFilePath.isNullOrBlank() -> {
+                    ZipFile(File(sourceFilePath)).use { zip -> EpubParser.readEntryBytes(zip, entryPath) }
+                }
+                else -> null
+            }
+            if (bytes == null || bytes.isEmpty()) return@withContext null
+            decodeDownsampledBitmap(bytes, maxWidthPx)
+        }.getOrNull()
+    }
+
+    private suspend fun loadBitmapFromZip(zipPath: String, entryPath: String, maxWidthPx: Int): Bitmap? =
         withContext(Dispatchers.IO) {
             runCatching {
-                ZipFile(File(epubPath)).use { zip ->
+                ZipFile(File(zipPath)).use { zip ->
                     val bytes = EpubParser.readEntryBytes(zip, entryPath) ?: return@use null
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    var sample = 1
-                    val targetW = maxWidthPx.coerceAtLeast(320)
-                    while (bounds.outWidth / sample > targetW * 1.5f) {
-                        sample *= 2
-                    }
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    decodeDownsampledBitmap(bytes, maxWidthPx)
                 }
             }.getOrNull()
         }
+
+    private fun decodeDownsampledBitmap(bytes: ByteArray, maxWidthPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        val targetW = maxWidthPx.coerceAtLeast(320)
+        while (bounds.outWidth / sample > targetW * 1.5f) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
 
     suspend fun importCustomBackgroundImage(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -621,7 +674,7 @@ class LocalBookRepository(private val context: Context) {
                     oldDir.deleteRecursively()
                 }
             }
-            val bookFile = listOf("epub", "txt").map { File(newDir, "book.$it") }.firstOrNull { it.exists() }
+            val bookFile = BookFormat.ALL_EXTENSIONS.map { File(newDir, "book.$it") }.firstOrNull { it.exists() }
             val coverFile = newDir.listFiles()?.firstOrNull { it.name.startsWith("cover_") && it.isFile }
             bookFile?.absolutePath to coverFile?.absolutePath
         }
@@ -645,15 +698,8 @@ class LocalBookRepository(private val context: Context) {
         }.getOrNull() ?: uri.lastPathSegment
     }
 
-    private fun detectExtension(displayName: String, uri: Uri): String {
-        val lowerName = displayName.lowercase(Locale.ROOT)
-        if (lowerName.endsWith(".txt")) return "txt"
-        if (lowerName.endsWith(".epub")) return "epub"
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase(Locale.ROOT)
-        return when (mime.substringBefore(';').trim()) {
-            "text/plain" -> "txt"
-            "application/epub+zip" -> "epub"
-            else -> throw IllegalArgumentException("仅支持 EPUB 和 TXT 电子书")
-        }
+    private fun detectBookFormat(displayName: String, uri: Uri): BookFormat {
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return BookFormatRegistry.detectFormat(displayName, mime)
     }
 }

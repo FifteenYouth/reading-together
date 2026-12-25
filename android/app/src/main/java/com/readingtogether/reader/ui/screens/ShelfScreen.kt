@@ -244,7 +244,7 @@ fun ShelfScreen(
                 item("empty") {
                     val first = shelf.isEmpty() && state.shelfFilter == "all" && query.isBlank()
                     CollectionEmpty(when { first -> "你的第一本藏书"; hidden && query.isBlank() -> "没有隐藏的书"; else -> "未找到书籍" },
-                        when { first -> "从设备选择 EPUB 或 TXT，即可离线阅读。书籍和封面保存在本机，不会发布到公共书库。"
+                        when { first -> "从设备选择电子书或文档（支持 EPUB、TXT、PDF、MD、MOBI、AZW3、DOCX、FB2、HTML、RTF、CBZ），即可离线阅读。书籍和封面保存在本机，不会发布到公共书库。"
                             hidden -> "在书架中选择书籍后可将其隐藏，也可以在这里恢复。"; else -> "换个关键词，或返回全部藏书查看。" }) {
                         if (first) {
                             CollectionAction("导入本地书籍", onImportLocalBook, primary = true, enabled = !state.isImportingBook)

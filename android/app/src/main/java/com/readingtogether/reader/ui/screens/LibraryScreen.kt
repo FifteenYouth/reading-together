@@ -261,7 +261,7 @@ fun UploadBookSheet(
 
     val fileLabel = when {
         stagedMeta != null -> "已读取：${stagedName ?: stagedMeta.title}（${stagedMeta.wordCountText} · ${stagedMeta.chapterCount} 章）"
-        else -> "点此选取本地 EPUB / TXT 文件"
+        else -> "点此选取本地电子书（EPUB / TXT / PDF / MD / MOBI / AZW3 / DOCX / FB2 / CBZ 等）"
     }
 
     GlassOverlaySheet(

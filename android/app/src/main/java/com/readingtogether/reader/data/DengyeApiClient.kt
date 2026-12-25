@@ -1,5 +1,7 @@
 package com.readingtogether.reader.data
 
+import com.readingtogether.reader.reader.parser.BookFormat
+import com.readingtogether.reader.reader.parser.BookFormatRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -371,8 +373,8 @@ class DengyeApiClient(
         )
         if (!wereadBookId.isNullOrBlank()) fields["wereadBookId"] = wereadBookId
         val files = mutableListOf<MultipartFile>()
-        val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
-        files.add(MultipartFile("file", bookFileName, mime, file = bookFile))
+        val resolvedFmt = BookFormatRegistry.resolveBookFormat(format, bookFileName)
+        files.add(MultipartFile("file", bookFileName, resolvedFmt.primaryMime, file = bookFile))
         if (coverBytes != null && coverBytes.isNotEmpty()) {
             files.add(MultipartFile("cover", "cover.jpg", "image/jpeg", coverBytes))
         }
@@ -415,11 +417,17 @@ class DengyeApiClient(
             if (code !in 200..299) {
                 throw parseError(code, conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
             }
-            val limitBytes = if (destFile.name.endsWith(".txt", true)) 24L * 1024 * 1024 else 512L * 1024 * 1024
+            val targetFormat = BookFormat.fromFileName(destFile.name) ?: BookFormat.EPUB
+            val limitBytes = targetFormat.maxBytes
             val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull()
             require(contentLength == null || contentLength in 1..limitBytes) { "服务器正文为空或超过下载大小限制" }
             val contentType = conn.contentType.orEmpty().substringBefore(';').lowercase(java.util.Locale.ROOT)
-            require(contentType !in setOf("text/html", "application/json", "application/problem+json")) { "服务器没有返回电子书正文" }
+            val rejectedTypes = if (targetFormat == BookFormat.HTML) {
+                setOf("application/json", "application/problem+json")
+            } else {
+                setOf("text/html", "application/json", "application/problem+json")
+            }
+            require(contentType !in rejectedTypes) { "服务器没有返回电子书正文" }
             destFile.parentFile?.mkdirs()
             var copied = 0L
             conn.inputStream.use { input ->

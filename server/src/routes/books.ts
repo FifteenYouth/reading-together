@@ -15,6 +15,33 @@ import {
 import type { RouteContext } from "../http.ts";
 import { detectImageType, randomId, sha256Hex } from "../crypto.ts";
 
+const SUPPORTED_BOOK_FORMATS: Record<string, { ext: string; code: string; mime: string }> = {
+  epub: { ext: "epub", code: "EPUB", mime: "application/epub+zip" },
+  txt: { ext: "txt", code: "TXT", mime: "text/plain; charset=utf-8" },
+  md: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
+  markdown: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
+  pdf: { ext: "pdf", code: "PDF", mime: "application/pdf" },
+  mobi: { ext: "mobi", code: "MOBI", mime: "application/x-mobipocket-ebook" },
+  prc: { ext: "mobi", code: "MOBI", mime: "application/x-mobipocket-ebook" },
+  azw3: { ext: "azw3", code: "AZW3", mime: "application/vnd.amazon.ebook" },
+  azw: { ext: "azw3", code: "AZW3", mime: "application/vnd.amazon.ebook" },
+  kf8: { ext: "azw3", code: "AZW3", mime: "application/vnd.amazon.ebook" },
+  docx: { ext: "docx", code: "DOCX", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+  fb2: { ext: "fb2", code: "FB2", mime: "application/x-fictionbook+xml" },
+  html: { ext: "html", code: "HTML", mime: "application/octet-stream" },
+  htm: { ext: "html", code: "HTML", mime: "application/octet-stream" },
+  xhtml: { ext: "html", code: "HTML", mime: "application/octet-stream" },
+  rtf: { ext: "rtf", code: "RTF", mime: "application/rtf" },
+  cbz: { ext: "cbz", code: "CBZ", mime: "application/vnd.comicbook+zip" },
+};
+
+function resolveFormatSpec(fileNameOrFormat: string) {
+  const clean = fileNameOrFormat.trim().toLowerCase();
+  if (clean.endsWith(".fb2.zip")) return SUPPORTED_BOOK_FORMATS.fb2;
+  const key = clean.includes(".") ? clean.slice(clean.lastIndexOf(".") + 1) : clean;
+  return SUPPORTED_BOOK_FORMATS[key] ?? null;
+}
+
 interface BookRow {
   id: string;
   title: string;
@@ -225,9 +252,9 @@ export async function handleCreateBook(ctx: RouteContext): Promise<void> {
       if (bookEntry.size > ctx.config.maxBookBytes) {
         throw new HttpError(413, "book_too_large", `电子书超过大小上限（${Math.round(ctx.config.maxBookBytes / 1024 / 1024)} MB）`);
       }
-      const lower = bookEntry.name.toLowerCase();
-      const ext = lower.endsWith(".txt") ? "txt" : "epub";
-      format = ext.toUpperCase();
+      const spec = resolveFormatSpec(bookEntry.name) ?? resolveFormatSpec(format) ?? SUPPORTED_BOOK_FORMATS.epub;
+      const ext = spec.ext;
+      format = spec.code;
       const buf = Buffer.from(await bookEntry.arrayBuffer());
       fileName = `${bookId}.${ext}`;
       fileSize = buf.length;
@@ -419,8 +446,9 @@ export async function handleDownloadBookFile(ctx: RouteContext): Promise<void> {
     .get(bookId) as { title: string; format: string; file_name: string | null; file_sha256: string } | undefined;
   if (!row || !row.file_name) throw new HttpError(404, "not_found", "该书籍暂无可下载文件");
 
-  const ext = row.format.toLowerCase() === "txt" ? "txt" : "epub";
-  const mime = ext === "txt" ? "text/plain; charset=utf-8" : "application/epub+zip";
+  const spec = resolveFormatSpec(row.file_name) ?? resolveFormatSpec(row.format) ?? SUPPORTED_BOOK_FORMATS.epub;
+  const ext = spec.ext;
+  const mime = spec.mime;
   const filePath = path.join(ctx.config.booksDir, path.basename(row.file_name));
   sendFileWithEtag(ctx, filePath, mime, {
     etag: row.file_sha256 ? `"${row.file_sha256}"` : undefined,

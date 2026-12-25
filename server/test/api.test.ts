@@ -407,6 +407,34 @@ test("Dengye server full end-to-end API workflow", async () => {
     hotBackupSqlite(app.db, backupFile);
     assert.equal(fs.existsSync(backupFile), true);
     assert.ok(fs.statSync(backupFile).size > 0);
+
+    // 15. Multi-format book upload & download (MD / PDF / CBZ)
+    for (const sample of [
+      { fileName: "notes.md", format: "MD", mime: "text/markdown", expectedMime: "text/markdown", bytes: Buffer.from("# Title\nBody", "utf8") },
+      { fileName: "paper.pdf", format: "PDF", mime: "application/pdf", expectedMime: "application/pdf", bytes: Buffer.from("%PDF-1.4\n%%EOF", "latin1") },
+      { fileName: "vol1.cbz", format: "CBZ", mime: "application/vnd.comicbook+zip", expectedMime: "application/vnd.comicbook+zip", bytes: Buffer.from("PK\x03\x04cbz-sample", "latin1") },
+    ]) {
+      const mf = new FormData();
+      mf.append("title", `Multi ${sample.format}`);
+      mf.append("author", "测试作者");
+      mf.append("format", sample.format);
+      mf.append("file", new Blob([sample.bytes], { type: sample.mime }), sample.fileName);
+      const up = await fetch(`${baseUrl}/api/books`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: mf,
+      });
+      assert.equal(up.status, 201);
+      const upJson = (await up.json()) as { book: { id: string; format: string } };
+      assert.equal(upJson.book.format, sample.format);
+
+      const dl = await fetch(`${baseUrl}/api/books/${upJson.book.id}/file`, {
+        headers: { Authorization: `Bearer ${memberToken}` },
+      });
+      assert.equal(dl.status, 200);
+      assert.ok((dl.headers.get("content-type") ?? "").includes(sample.expectedMime));
+      assert.deepEqual(Buffer.from(await dl.arrayBuffer()), sample.bytes);
+    }
   } finally {
     await app.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
