@@ -199,11 +199,10 @@ class MainActivity : ComponentActivity() {
             val systemDark = isSystemInDarkTheme()
             val appDark = state.themeMode.resolve(systemDark)
             LaunchedEffect(systemDark) { viewModel.onSystemDarkChanged(systemDark) }
-            val effectiveDarkBars = if (state.activeReaderBook != null) {
-                state.readerTypography.effectiveIsDark
-            } else {
-                appDark
-            }
+            // Reader paper follows the same live app appearance, including system
+            // theme changes. The device-resolved value is never persisted as a
+            // separate reader night-mode preference.
+            val effectiveDarkBars = appDark
 
             LaunchedEffect(effectiveDarkBars) {
                 val style = if (effectiveDarkBars) {
@@ -1087,10 +1086,15 @@ private fun DengyeApp(
             exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.96f)
         ) {
             state.activeReaderBook?.let { book ->
+                // Capture the verified reader session owner, not the owner of a
+                // later login. The final disposal heartbeat still counts locally.
+                val readingSessionOwner = remember(book.id) { state.statsOwnerForBook(book) }
                 ReaderScreen(
                     book = book,
                     initialChapterIndex = state.activeReaderChapterIndex,
-                    typography = state.readerTypography,
+                    typography = state.readerTypography.copy(appAppearanceDark = colors.isDark),
+                    appThemeMode = state.themeMode,
+                    onSelectAppThemeMode = viewModel::setThemeMode,
                     repository = viewModel.bookRepository,
                     bookAnnotations = state.activeBookAnnotations,
                     bookBookmarks = state.activeBookBookmarks,
@@ -1110,7 +1114,7 @@ private fun DengyeApp(
                     onDeleteBookmark = { id -> viewModel.deleteBookmark(book.id, id) },
                     onAddCoReadReply = { annId, content -> viewModel.addCoReadReply(book.id, annId, content) },
                     onDeleteCoReadReply = { replyId -> viewModel.deleteCoReadReply(book.id, replyId) },
-                    onRecordReadingSeconds = { secs -> viewModel.recordReadingSeconds(book.id, secs) },
+                    onRecordReadingSeconds = { secs -> viewModel.recordReadingSeconds(book.id, secs, readingSessionOwner) },
                     onBack = viewModel::closeReader,
                     onShowToast = viewModel::showToast
                 )

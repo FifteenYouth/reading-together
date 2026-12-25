@@ -164,6 +164,38 @@ function migrateSchema(db: DatabaseSync): void {
       PRIMARY KEY (user_id, book_id, date_key)
     );
 
+    -- Preserve reading provenance if an administrator truly removes a catalogue book.
+    -- These archived rows are deliberately independent of the catalogue FK and never
+    -- participate in the current-shelf total or public book lookup.
+    CREATE TABLE IF NOT EXISTS archived_book_reading_stats (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      book_id TEXT NOT NULL,
+      reader_seconds INTEGER NOT NULL DEFAULT 0,
+      weread_seconds INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+    CREATE TABLE IF NOT EXISTS archived_weread_book_daily (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      book_id TEXT NOT NULL,
+      date_key TEXT NOT NULL,
+      weread_seconds INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id, date_key)
+    );
+    CREATE TRIGGER IF NOT EXISTS preserve_book_reading_history BEFORE DELETE ON books
+    BEGIN
+      INSERT INTO archived_book_reading_stats(user_id, book_id, reader_seconds, weread_seconds, updated_at)
+        SELECT user_id, book_id, reader_seconds, weread_seconds, updated_at FROM book_reading_stats WHERE book_id = OLD.id
+        ON CONFLICT(user_id, book_id) DO UPDATE SET
+          reader_seconds = MAX(reader_seconds, excluded.reader_seconds),
+          weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = MAX(updated_at, excluded.updated_at);
+      INSERT INTO archived_weread_book_daily(user_id, book_id, date_key, weread_seconds, updated_at)
+        SELECT user_id, book_id, date_key, weread_seconds, updated_at FROM weread_book_daily WHERE book_id = OLD.id
+        ON CONFLICT(user_id, book_id, date_key) DO UPDATE SET
+          weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = MAX(updated_at, excluded.updated_at);
+    END;
+
     CREATE TABLE IF NOT EXISTS coread_annotations (
       id TEXT PRIMARY KEY,
       book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,

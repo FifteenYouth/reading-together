@@ -5,6 +5,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.Color
 import com.readingtogether.reader.data.BookItem
+import com.readingtogether.reader.data.BookReadingTime
 import com.readingtogether.reader.data.CoReadRound
 import com.readingtogether.reader.data.CoReadAnnotation
 import com.readingtogether.reader.data.ReaderUiState
@@ -56,11 +57,16 @@ class AccountInteractionTest {
     @Test fun profileShowsRealReadingMetricsAndCloudEntryTogether() {
         val stats = ProfileReadingStats(localSeconds = 1800, wereadSeconds = 900, streakDays = 3,
             totalAnnotations = 7, totalNotes = 2, heatmapLevels = List(84) { if (it < 3) 2 else 0 })
+        val book = BookItem(id = "profile-fixture", title = "史料札记", author = "作者", publisher = "", words = "",
+            category = "", kicker = "", bgTop = Color.Gray, bgBottom = Color.Gray, spineBg = Color.Gray, aura = Color.White,
+            inShelf = true, progress = 0f, lastRead = "", intro = "", isPrivateImport = true)
+        var state by mutableStateOf(ReaderUiState(profileDeviceHistory = stats, books = listOf(book),
+            profileDeviceBookTimes = mapOf(book.id to BookReadingTime(1800, 900)), serverBaseUrl = "http://fixture.invalid"))
         var openedProfile = 0
         var signIn = 0
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
-                ProfileScreen(state = ReaderUiState(profileStats = stats, serverBaseUrl = "http://fixture.invalid"),
+                ProfileScreen(state = state,
                     onOpenAuth = { signIn++ }, onOpenSettings = {}, onPickAvatar = { openedProfile++ }, onSyncCloud = {},
                     onSyncWeRead = {}, onOpenWeReadConfig = {})
             }
@@ -69,10 +75,19 @@ class AccountInteractionTest {
         ui.onAllNodesWithText("3 天").assertCountEquals(2)
         ui.onNodeWithText("7 条划线").assertIsDisplayed()
         ui.onNodeWithText("2 个想法").assertIsDisplayed()
-        ui.onNodeWithText("最近十二周").assertIsDisplayed()
         ui.onNodeWithText("http://fixture.invalid").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(hiddenBookIds = setOf(book.id)) }
+        ui.onNodeWithText("45 分钟").assertExists()
+        ui.runOnIdle { state = state.copy(books = listOf(book.copy(inShelf = false))) }
+        ui.onNodeWithText("45 分钟").assertDoesNotExist()
+        ui.onAllNodesWithText("30 分钟").assertCountEquals(2)
+        ui.runOnIdle { state = state.copy(books = listOf(book)) }
+        ui.onNodeWithText("45 分钟").assertExists()
+        ui.onNodeWithText("最近十二周").assertExists()
         ui.onNodeWithText("离线读者").performClick()
-        ui.onNodeWithText("登录云端书房").performClick()
+        // Summary details move the connection card below the initial viewport.
+        ui.onNode(hasScrollAction()).performScrollToNode(hasText("登录云端书房"))
+        ui.onNodeWithText("登录云端书房").assertIsDisplayed().performClick()
         assertEquals(1, openedProfile)
         assertEquals(1, signIn)
     }

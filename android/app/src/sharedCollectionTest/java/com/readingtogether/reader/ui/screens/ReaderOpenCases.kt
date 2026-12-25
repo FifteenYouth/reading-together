@@ -9,11 +9,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.readingtogether.reader.reader.engine.PageTurnMode
+import com.readingtogether.reader.reader.engine.HeaderSlot
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.LocalBookRepository
 import com.readingtogether.reader.ui.theme.AccentLamp
@@ -27,8 +29,30 @@ import org.junit.Test
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+/** Deterministically pause actual native worker dispatch, not substitute a page
+ * renderer. Releasing dispatch runs the unmodified production layout/render path. */
+private class ReaderTestDispatchGate(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
+    private val lock = Any()
+    @Volatile private var paused = false
+    private val pending = mutableListOf<Pair<CoroutineContext, Runnable>>()
+    fun pause() { synchronized(lock) { paused = true } }
+    fun resume() {
+        val queued = synchronized(lock) { paused = false; pending.toList().also { pending.clear() } }
+        queued.forEach { (context, task) -> delegate.dispatch(context, task) }
+    }
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = paused || delegate.isDispatchNeeded(context)
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        synchronized(lock) {
+            if (paused) { pending += context to block; return }
+        }
+        delegate.dispatch(context, block)
+    }
+}
 
 /** Exercise the actual detail-to-reader route, document parsing, layout engine and Canvas. */
 abstract class ReaderOpenCases {
@@ -98,10 +122,15 @@ abstract class ReaderOpenCases {
         assertTrue(file.delete()) // The reader must use the persisted app-private copy.
         val prepared = runBlocking { repository.prepareReadableBook(book, download = null) }
         assertEquals(book.localFilePath, prepared.localFilePath)
-        assertEquals(2, runBlocking { repository.loadDocument(prepared).chapters.size })
+        val actualDocument = runBlocking { repository.loadDocument(prepared) }
+        assertEquals(2, actualDocument.chapters.size)
         val saves = AtomicInteger()
+        val typographyWrites = AtomicInteger()
+        val lastProgress = AtomicReference<Triple<Int, Int, Float>?>(null)
+        val dispatchGate = ReaderTestDispatchGate(renderDispatcher)
         val toasts = mutableListOf<String>()
-        val config = mutableStateOf(ReaderTypographyConfig())
+        val config = mutableStateOf(if (completedDownload) ReaderTypographyConfig()
+            else ReaderTypographyConfig(headerRight = HeaderSlot.BATTERY))
         var opening by mutableStateOf(false)
         var requestedChapter by mutableStateOf<Int?>(null)
         try {
@@ -118,12 +147,14 @@ abstract class ReaderOpenCases {
                         } else {
                             ReaderScreen(book = book, initialChapterIndex = requestedChapter, typography = config.value,
                                 repository = repository, bookAnnotations = emptyList(), bookBookmarks = emptyList(),
-                                onTypographyChange = { config.value = it }, onProgressSave = { _, _, percent ->
+                                onTypographyChange = { config.value = it; typographyWrites.incrementAndGet() },
+                                onProgressSave = { chapter, offset, percent ->
                                     assertTrue(percent > 0f && percent <= 100f)
+                                    lastProgress.set(Triple(chapter, offset, percent))
                                     saves.incrementAndGet()
                                 }, onUpsertAnnotation = {}, onDeleteAnnotation = {}, onToggleBookmark = { _, _, _, _ -> },
                                 onDeleteBookmark = {}, onRecordReadingSeconds = {}, onBack = { opening = false },
-                                onShowToast = { toasts.add(it) }, renderDispatcher = renderDispatcher)
+                                onShowToast = { toasts.add(it) }, renderDispatcher = dispatchGate)
                         }
                     }
                 }
@@ -192,11 +223,123 @@ abstract class ReaderOpenCases {
             }
             revealChrome()
             if (!completedDownload) reviewFrame("16-reader-chrome")
-            ui.onNodeWithText("排版").assertIsDisplayed().performClick()
+            if (!completedDownload) {
+                ui.onNodeWithText("外观").assertIsDisplayed().performClick()
+                reviewFrame("32-reader-compact-appearance")
+                ui.onNodeWithText("排版").assertIsDisplayed().performClick()
+            } else {
+                ui.onNodeWithText("排版").assertIsDisplayed().performClick()
+            }
+            if (!completedDownload) {
+                ui.onNodeWithContentDescription("字距").performScrollTo().assertIsDisplayed()
+                reviewFrame("23-reader-typography-spacing")
+                mark("hold native reflow and drag real character-spacing slider")
+                fun bodyNode() = ui.onNodeWithContentDescription("阅读正文").fetchSemanticsNode().config
+                val before = bodyNode()
+                val beforeAnchor = before[ReaderLogicalAnchorKey]
+                val beforeStart = before[ReaderPageStartKey]
+                val beforeEnd = before[ReaderPageEndKey]
+                val beforeProgress = lastProgress.get()
+                val beforeWrites = typographyWrites.get()
+                assertTrue("Forward page must use a real nonzero canonical offset", beforeAnchor > 0)
+                assertTrue(before[ReaderBatteryLabelKey].startsWith("电量 "))
+                val letterSlider = ui.onNodeWithContentDescription("字距")
+                letterSlider.performScrollTo().assertIsDisplayed()
+                dispatchGate.pause()
+                try {
+                    letterSlider.performTouchInput {
+                        down(center)
+                        moveTo(center + Offset(width * .14f, 0f))
+                        moveTo(center + Offset(width * .34f, 0f))
+                    }
+                    assertEquals("Draft drag must not repaginate", beforeWrites, typographyWrites.get())
+                    assertEquals(0f, config.value.letterSpacingEm, .0001f)
+                    letterSlider.performTouchInput { up() }
+                    ui.waitForIdle()
+                    assertEquals(beforeWrites + 1, typographyWrites.get())
+                    assertTrue(config.value.letterSpacingEm > 0f)
+                    // The actual target has changed, but native layout is paused.
+                    // The old real body and exact old geometry must still exist.
+                    ui.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
+                    assertEquals(0f, bodyNode()[ReaderAppliedTrackingKey], .0001f)
+                    assertEquals(beforeStart, bodyNode()[ReaderPageStartKey])
+                    assertEquals(beforeEnd, bodyNode()[ReaderPageEndKey])
+                    assertEquals(beforeAnchor, bodyNode()[ReaderLogicalAnchorKey])
+
+                    // Supersede the outstanding typography request with an actual
+                    // accessible line-spacing commit. Still no fake/blank preview.
+                    ui.onNodeWithContentDescription("行距").performScrollTo()
+                        .performSemanticsAction(SemanticsActions.SetProgress) { it(2.45f) }
+                    ui.waitForIdle()
+                    assertEquals(beforeWrites + 2, typographyWrites.get())
+                    assertEquals(2.45f, config.value.lineHeightMultiplier, .0001f)
+                    assertEquals(before[ReaderAppliedLineHeightKey], bodyNode()[ReaderAppliedLineHeightKey], .0001f)
+                    assertEquals(beforeProgress, lastProgress.get())
+                    reviewFrame("24-reader-old-page-during-reflow")
+                } finally { dispatchGate.resume() }
+                mark("publish latest native spacing at original logical anchor")
+                ui.waitUntil(30_000) {
+                    whenHierarchyExists {
+                        val node = bodyNode()
+                        kotlin.math.abs(node[ReaderAppliedTrackingKey] - config.value.letterSpacingEm) < .0001f &&
+                            kotlin.math.abs(node[ReaderAppliedLineHeightKey] - 2.45f) < .0001f
+                    } == true
+                }
+                val after = bodyNode()
+                assertEquals(beforeAnchor, after[ReaderLogicalAnchorKey])
+                assertTrue("New actual glyph page must contain the old canonical anchor",
+                    beforeAnchor in after[ReaderPageStartKey] until after[ReaderPageEndKey])
+                assertEquals("Layout changes must not rewrite logical reading progress", beforeProgress, lastProgress.get())
+                assertReaderFrame()
+                reviewFrame("25-reader-applied-reflow")
+                mark("change actual reader header through compact inline options")
+                ui.onNodeWithContentDescription("页眉左").performScrollTo().performClick()
+                ui.onNodeWithContentDescription("页眉左：书名").performScrollTo().assertIsDisplayed()
+                reviewFrame("31-reader-metadata-inline-in-context")
+                ui.onNodeWithContentDescription("页眉左：书名").performClick()
+                assertEquals(HeaderSlot.BOOK, config.value.headerLeft)
+                ui.onNodeWithContentDescription("页眉左").performScrollTo().performClick()
+                ui.onNodeWithContentDescription("页眉左：章名").performScrollTo().assertIsDisplayed().performClick()
+                assertEquals(HeaderSlot.CHAPTER, config.value.headerLeft)
+                assertEquals(beforeAnchor, bodyNode()[ReaderLogicalAnchorKey])
+            }
             ui.onNodeWithText("翻页动画").performScrollTo().assertIsDisplayed()
             if (!completedDownload) reviewFrame("17-reader-layout")
             ui.onNodeWithText("完成").performClick()
             if (ui.onAllNodesWithContentDescription("搜索全书").fetchSemanticsNodes().isNotEmpty()) {
+                ui.onNodeWithContentDescription("阅读正文").performTouchInput { click(center) }
+            }
+            if (!completedDownload) {
+                reviewFrame("30-reader-page-after-spacing")
+                // Actual whole-book progress and seek use the same canonical
+                // character coordinate, not a separate chapter index.
+                mark("seek real EPUB by whole-book percentage")
+                revealChrome()
+                val slider = ui.onNode(hasContentDescription("阅读进度") and
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+                fun assertActualThumb() {
+                    val saved = requireNotNull(lastProgress.get())
+                    val thumb = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+                    assertEquals("Actual persisted reading progress is the slider position", saved.third, thumb, .05f)
+                    ui.onNodeWithText(String.format(java.util.Locale.US, "%.1f%%", thumb)).assertIsDisplayed()
+                }
+                assertActualThumb()
+                reviewFrame("34-reader-progress-synced")
+                slider.performSemanticsAction(SemanticsActions.SetProgress) { it(100f) }
+                ui.waitUntil(30_000) { lastProgress.get()?.let { it.first == actualDocument.chapters.lastIndex && it.third >= 99.99f } == true }
+                waitActualReader("Seek to actual final page")
+                if (ui.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isEmpty()) revealChrome()
+                assertActualThumb()
+                slider.performSemanticsAction(SemanticsActions.SetProgress) { it(40f) }
+                val target = (actualDocument.chapters.sumOf { it.totalChars.toLong() } * .4).toInt()
+                ui.waitUntil(30_000) {
+                    lastProgress.get()?.let { it.first == 0 && kotlin.math.abs(it.second - target) <= 1 } == true
+                }
+                waitActualReader("Seek to actual logical offset inside first chapter")
+                if (ui.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isEmpty()) revealChrome()
+                assertActualThumb()
+                reviewFrame("35-reader-after-percent-seek")
+                // Subsequent reading gestures must target the page, not the HUD.
                 ui.onNodeWithContentDescription("阅读正文").performTouchInput { click(center) }
             }
             for (mode in PageTurnMode.entries) {
@@ -230,6 +373,7 @@ abstract class ReaderOpenCases {
                 runCatching { ui.activityRule.scenario.state }.getOrNull() + "; opened=$opening; toasts=$toasts; " +
                 hierarchySummary() + workerStacks(), failure)
         } finally {
+            dispatchGate.resume()
             // Cleanup must not replace the original failure if the host has already closed.
             runCatching { ui.runOnUiThread { opening = false } }
             runCatching { ui.waitForIdle() }

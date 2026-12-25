@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.GlassPanel
+import com.readingtogether.reader.ui.components.vresoDropdownAppearance
+import com.readingtogether.reader.ui.components.vresoDropdownWidth
 import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.ShelfIcon
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
@@ -60,6 +62,7 @@ import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiItemLayout
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.theme.MochiHostTheme
 import ui.feice.mochi.theme.MochiTheme
@@ -320,21 +323,22 @@ internal fun CollectionMenu(
     items: List<MochiItem>, onItemClick: (Int) -> Unit, icon: @Composable () -> Unit
 ) {
     val c = LocalDengyeColors.current
-    // Distinct fallback colour even when the GPU can't perform the refraction pass.
-    // On capable devices real thick menu glass samples the source page via MochiPageMenuHost.
-    val menuSurface = lerp(c.bgSolid, c.text, if (c.isDark) .115f else .055f)
-    val materials = MochiTheme.materials.copy(menu = MochiGlass(
-        style = MochiGlassStyle.Thick, tint = menuSurface.copy(alpha = .30f),
-        adaptive = false, fallback = menuSurface))
+    // MochiPageMenuHost creates a source only when its overlay needs one.
+    // Do not supply a captured LazyColumn as LocalMochiBackdrop: the search
+    // and controls inside it must never sample their own recording.
+    val appearance = vresoDropdownAppearance(c.bgSolid, c.text, c.isDark)
+    val width = vresoDropdownWidth(items)
+    val materials = MochiTheme.materials.copy(menu = appearance.glass)
     MochiMaterialsScope(materials) {
         observeCollectionControlBackdrop(label)
         MochiIconDropdown(
             expanded = expanded, onExpandedChange = onExpandedChange, items = items.toImmutableList(),
             onItemClick = onItemClick, modifier = Modifier.semantics { contentDescription = label },
-            menuWidth = 176.dp, size = 38.dp,
+            menuWidth = width, size = 38.dp,
+            behavior = MochiDropdownDefaults.iconBehavior().copy(itemLayout = MochiItemLayout.Ios),
             colors = MochiDropdownDefaults.dropdownColors(
                 buttonColor = Color.Transparent, buttonContentColor = c.text2,
-                panelColor = menuSurface, panelContentColor = c.text,
+                panelColor = appearance.fallback, panelContentColor = c.text,
                 selectedColor = c.accentSoft, selectedContentColor = c.text,
                 shadowColor = Color.Black.copy(alpha = if (c.isDark) .82f else .57f)
             ),

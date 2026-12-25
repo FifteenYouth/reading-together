@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import ui.feice.mochi.theme.MochiGraphics
@@ -101,12 +103,34 @@ class EditorialRenderTest {
         }
     }
 
+    private fun compactCollectionMenu(item: String, maxHeightDp: Float = 330f) {
+        ui.onNodeWithText(item).assertIsDisplayed()
+        val pane = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle) and
+            hasAnyDescendant(hasText(item)), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val density = ui.activity.resources.displayMetrics.density
+        val width = pane.width / density
+        val height = pane.height / density
+        assertTrue("Actual collection menu width $width dp", width in 158f..209f)
+        assertTrue("Actual collection menu height $height dp", height > 40f && height <= maxHeightDp)
+    }
+
+    private fun dismissCollectionMenu(item: String) {
+        // The native popup has its own full-window Compose root. Inject the outside tap there.
+        ui.onNode(isRoot() and hasAnyDescendant(hasText(item))).performTouchInput {
+            click(Offset(width * .05f, height * .92f))
+        }
+        ui.waitForIdle()
+        ui.onNodeWithText(item).assertDoesNotExist()
+    }
+
     @Test fun actualPopulatedShelfAndRectangularCovers() {
         val fixture = editorialBooks(ui.activity)
+        var sort: String? = null
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 EditorialBrowsePreview(AppTab.SHELF) {
-                    ShelfScreen(ReaderUiState(books = fixture), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                    ShelfScreen(ReaderUiState(books = fixture), {}, {}, {}, {}, {}, {}, {}, {}, {},
+                        onShelfSort = { sort = it })
                 }
             }
         }
@@ -118,6 +142,17 @@ class EditorialRenderTest {
         val cover = ui.onNodeWithTag("shelf-cover-editorial-0", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue(kotlin.math.abs(cover.width / cover.height - 2f / 3f) < .025f)
         shot("01-shelf")
+        val trigger = ui.onNodeWithContentDescription("排序与书架显示")
+        trigger.performClick()
+        compactCollectionMenu("按书名排序")
+        shot("32-shelf-liquid-menu")
+        dismissCollectionMenu("按书名排序")
+        ui.runOnIdle { assertNull(sort) }
+        trigger.performClick()
+        ui.onNodeWithText("按书名排序").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("按书名排序").assertDoesNotExist()
+        ui.runOnIdle { assertEquals("title", sort) }
     }
 
     @Test fun actualCoversKeepNaturalProportionsWithinUniformSlots() {
@@ -166,14 +201,20 @@ class EditorialRenderTest {
         ui.onAllNodesWithText("纸灯小径").onFirst().assertIsDisplayed()
         shot("02-library")
         ui.onAllNodesWithContentDescription("更多书目操作").onFirst().performClick()
-        ui.onNodeWithText("管理书目").assertIsDisplayed()
+        compactCollectionMenu("管理书目", maxHeightDp = 160f)
         shot("03-library-menu")
+        dismissCollectionMenu("管理书目")
+        ui.runOnIdle { assertNull(selected) }
+        ui.onAllNodesWithContentDescription("更多书目操作").onFirst().performClick()
         ui.onNodeWithText("管理书目").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("管理书目").assertDoesNotExist()
         ui.runOnIdle { assertEquals(fixture.first().id, selected) }
     }
 
     @Test fun actualEditorialDetailWithTocExpanded() {
         val book = editorialBooks(ui.activity).first()
+        var scrape = 0
         val chapters = listOf(
             ChapterPreview("第一卷 · 春日", 0, 0, 0, true),
             ChapterPreview("第一部 · 渡口", 0, 1, 0, true),
@@ -189,11 +230,22 @@ class EditorialRenderTest {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 BookDetailScreen(book, false, false, chaptersPreview = chapters,
                     onBack = {}, onToggleIntro = {}, onToggleShelf = {},
-                    onSyncWeRead = {}, onOpenScraper = {}, onStartRead = {})
+                    onSyncWeRead = {}, onOpenScraper = { scrape++ }, onStartRead = {})
             }
         }
         awaitCover(book.title)
         shot("04-detail")
+        val trigger = ui.onNodeWithContentDescription("更多书目操作")
+        trigger.performClick()
+        compactCollectionMenu("在线查找书目信息…", maxHeightDp = 220f)
+        shot("33-detail-liquid-menu")
+        dismissCollectionMenu("在线查找书目信息…")
+        ui.runOnIdle { assertEquals(0, scrape) }
+        trigger.performClick()
+        ui.onNodeWithText("在线查找书目信息…").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("在线查找书目信息…").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(1, scrape) }
         val list = ui.onNodeWithTag("book-detail-content")
         list.performScrollToNode(hasContentDescription("展开：第一卷 · 春日"))
         ui.onNodeWithContentDescription("展开：第一卷 · 春日").performClick()
@@ -274,21 +326,41 @@ class EditorialRenderTest {
     }
 
     @Test fun actualProfileAndReadingStats() {
-        val stats = ProfileReadingStats(localSeconds = 8175, wereadSeconds = 3650, streakDays = 6,
+        val stats = ProfileReadingStats(localSeconds = 8175, streakDays = 6,
             totalAnnotations = 18, totalNotes = 5, heatmapLevels = List(84) { i ->
                 if (i < 33) listOf(0, 2, 1, 3, 0, 4, 2, 0, 1)[i % 9] else 0
             })
+        val books = editorialBooks(ui.activity).take(2).mapIndexed { index, book ->
+            book.copy(isRemoteBook = false, isPrivateImport = true, inShelf = true,
+                wereadBookId = "synthetic-review-edition-$index")
+        }
+        val times = mapOf(books[0].id to com.readingtogether.reader.data.BookReadingTime(8175, 3650),
+            books[1].id to com.readingtogether.reader.data.BookReadingTime(0, 7200))
+        var removed by mutableStateOf(false)
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 EditorialBrowsePreview(AppTab.PROFILE) {
-                    ProfileScreen(ReaderUiState(profileStats = stats, serverBaseUrl = "https://example.invalid"),
+                    ProfileScreen(ReaderUiState(profileDeviceHistory = stats,
+                        books = books.mapIndexed { index, book -> if (index == 1 && removed) book.copy(inShelf = false) else book },
+                        profileDeviceBookTimes = times, serverBaseUrl = "https://example.invalid"),
                         onOpenAuth = {}, onOpenSettings = {}, onPickAvatar = {}, onSyncCloud = {},
                         onSyncWeRead = {}, onOpenWeReadConfig = {})
                 }
             }
         }
+        fun duration(hours: Double) = String.format(java.util.Locale.getDefault(), "%.1f 小时", hours)
         ui.onNodeWithText("最近十二周").assertIsDisplayed()
+        ui.onNodeWithText(duration(8175 / 3600.0)).assertIsDisplayed()
+        ui.onNodeWithText(duration((3650 + 7200) / 3600.0)).assertIsDisplayed()
         shot("09-profile")
+        shot("26-profile-before-removal")
+        // Same exact persisted synthetic map; only the actual shelf relation changes.
+        // This exercises production's computed state and ProfileScreen, not a drawn mock.
+        ui.runOnIdle { removed = true }
+        ui.onNodeWithText(duration(8175 / 3600.0)).assertIsDisplayed()
+        ui.onNodeWithText(duration(3650 / 3600.0)).assertIsDisplayed()
+        ui.onNodeWithText(duration((3650 + 7200) / 3600.0)).assertDoesNotExist()
+        shot("27-profile-after-removal")
     }
 
     @Test fun actualCompactSettingsIndex() {

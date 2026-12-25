@@ -435,18 +435,23 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
 
       if (affectedDates.size > 0) {
         const sumStmt = ctx.db.prepare(
-          `SELECT COALESCE(SUM(weread_seconds), 0) AS total
-           FROM weread_book_daily WHERE user_id = ? AND date_key = ?`
+          `SELECT COALESCE(SUM(seconds), 0) AS total FROM (
+             SELECT book_id, MAX(weread_seconds) AS seconds FROM (
+               SELECT book_id, weread_seconds FROM weread_book_daily WHERE user_id = ? AND date_key = ?
+               UNION ALL
+               SELECT book_id, weread_seconds FROM archived_weread_book_daily WHERE user_id = ? AND date_key = ?
+             ) GROUP BY book_id
+           )`
         );
         const upsertDaily = ctx.db.prepare(
           `INSERT INTO daily_reading_stats (user_id, date_key, reader_seconds, weread_seconds, updated_at)
            VALUES (?, ?, 0, ?, ?)
            ON CONFLICT(user_id, date_key) DO UPDATE SET
-             weread_seconds = excluded.weread_seconds,
+             weread_seconds = MAX(daily_reading_stats.weread_seconds, excluded.weread_seconds),
              updated_at = excluded.updated_at`
         );
         for (const dk of affectedDates) {
-          const sumRow = sumStmt.get(auth.user.id, dk) as { total: number };
+          const sumRow = sumStmt.get(auth.user.id, dk, auth.user.id, dk) as { total: number };
           upsertDaily.run(auth.user.id, dk, sumRow.total ?? 0, now);
         }
       }
@@ -478,7 +483,6 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
     .all(auth.user.id) as unknown as { date_key: string; reader_seconds: number; weread_seconds: number }[];
 
   let localSeconds = 0;
-  let dailyWeReadSum = 0;
   let todayLocalSeconds = 0;
   const combinedByDay = new Map<string, number>();
 
@@ -486,15 +490,29 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
     const rSec = Math.max(0, r.reader_seconds);
     const wSec = Math.max(0, r.weread_seconds);
     localSeconds += rSec;
-    dailyWeReadSum += wSec;
     combinedByDay.set(r.date_key, rSec + wSec);
     if (r.date_key === todayKey) todayLocalSeconds = rSec;
   }
 
-  const bookWeReadRow = ctx.db
-    .prepare("SELECT COALESCE(SUM(weread_seconds), 0) AS total FROM book_reading_stats WHERE user_id = ?")
-    .get(auth.user.id) as { total: number };
-  const wereadSeconds = Math.max(bookWeReadRow.total ?? 0, dailyWeReadSum);
+  // Exact per-book counters for this authenticated account, including books moved off
+  // the shelf. The client additionally knows its own hidden/locally changed membership.
+  const bookTimes = ctx.db.prepare(`SELECT s.book_id, s.reader_seconds, s.weread_seconds, b.weread_book_id,
+      CASE WHEN ub.in_shelf != 0 THEN 1 ELSE 0 END AS in_shelf
+    FROM book_reading_stats s JOIN books b ON b.id = s.book_id
+    LEFT JOIN user_books ub ON ub.user_id = s.user_id AND ub.book_id = s.book_id
+    WHERE s.user_id = ?`).all(auth.user.id) as unknown as {
+      book_id: string; reader_seconds: number; weread_seconds: number; weread_book_id: string | null; in_shelf: number;
+    }[];
+  // If two shelf editions explicitly link to the same WeRead book, they refer
+  // to overlapping cumulative reading records. Never merge by title or author.
+  const importedSources = new Map<string, number>();
+  for (const row of bookTimes) {
+    if (!row.in_shelf) continue;
+    const linked = row.weread_book_id?.trim();
+    const source = linked ? `weread:${linked}` : `book:${row.book_id}`;
+    importedSources.set(source, Math.max(importedSources.get(source) ?? 0, row.weread_seconds, 0));
+  }
+  const wereadSeconds = Array.from(importedSources.values()).reduce((sum, seconds) => sum + seconds, 0);
 
   const annRow = ctx.db
     .prepare(
@@ -535,6 +553,10 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
         totalAnnotations: annRow.total ?? 0,
         totalNotes: annRow.notes ?? 0,
         heatmapLevels,
+        // Read-time map is additive to the existing API. No other user's records are returned.
+        bookTimes: bookTimes.map(row => ({ bookId: row.book_id, readerSeconds: Math.max(0, row.reader_seconds),
+          wereadSeconds: Math.max(0, row.weread_seconds) })),
+        heatmapHistory: "all-history",
       },
     },
     ctx.config

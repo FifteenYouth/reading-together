@@ -389,7 +389,11 @@ class PrivateShelfImportTest {
             assertEquals("仅本机书评测试", privateReviews.reviews.single().content)
             assertEquals(2L, model.uiState.value.activeBookStatSummary.bookLocalSeconds)
             // Both sources intentionally overlap. Use the max per provenance, never sum them.
-            runBlocking { notes.recordReadingSeconds("bk_remote", 120); notes.upsertWeReadBookStats("bk_remote", 1200, emptyMap()) }
+            runBlocking {
+                val owner = readingStatsOwnerKey(server.url, "u")!!
+                notes.recordReadingSeconds("bk_remote", 120, owner)
+                notes.upsertWeReadBookStats("bk_remote", 1200, emptyMap(), owner)
+            }
             // Positive control: the real cloud client is live and observes scoped shared-book reads.
             model.openDetail("bk_remote")
             until { requests.any { it.startsWith("GET /api/books/bk_remote/coread") } &&

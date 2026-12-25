@@ -2,11 +2,15 @@ package com.readingtogether.reader.ui.screens
 
 import android.net.Uri
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.readingtogether.reader.MainActivity
 import com.readingtogether.reader.data.AppTab
+import com.readingtogether.reader.data.AppThemeMode
 import com.readingtogether.reader.data.ReaderViewModel
 import org.junit.Assert.*
 import org.junit.Rule
@@ -60,6 +64,43 @@ class MainActivityReaderDeviceTest {
             }
             app.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
             assertTrue(app.onRoot().captureToImage().height > 100)
+
+            // The actual MainActivity must keep app appearance as the only
+            // source of truth for reading paper, without replacing the user's
+            // selected body font or dropping the open page.
+            val priorMode = vm.uiState.value.themeMode
+            val priorBodyFont = vm.uiState.value.readerTypography.font
+            fun currentPage() = app.onNodeWithContentDescription("阅读正文").fetchSemanticsNode()
+                .config.getOrNull(SemanticsProperties.StateDescription)
+            val priorPage = requireNotNull(currentPage())
+            fun paperLuminance(): Float {
+                val bitmap = app.onRoot().captureToImage()
+                val pixels = bitmap.toPixelMap()
+                val samples = (1..5).flatMap { row ->
+                    listOf(.035f, .05f, .07f).map { x ->
+                        val c = pixels[(bitmap.width * x).toInt().coerceIn(0, bitmap.width - 1),
+                            (bitmap.height * (.15f + row * .12f)).toInt().coerceIn(0, bitmap.height - 1)]
+                        .2126f * c.red + .7152f * c.green + .0722f * c.blue
+                    }
+                }.sorted()
+                return samples[samples.size / 2]
+            }
+            try {
+                app.runOnIdle { vm.setThemeMode(AppThemeMode.DARK) }
+                app.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
+                app.waitUntil(15_000) { paperLuminance() < .40f }
+                assertEquals(priorPage, currentPage())
+                app.runOnIdle { vm.setThemeMode(AppThemeMode.LIGHT) }
+                app.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
+                app.waitUntil(15_000) { paperLuminance() > .60f }
+                assertEquals(priorPage, currentPage())
+                assertEquals(priorBodyFont, vm.uiState.value.readerTypography.font)
+                assertNull("Resolved runtime color mode must not overwrite saved reader preference",
+                    vm.uiState.value.readerTypography.appAppearanceDark)
+            } finally {
+                app.runOnIdle { vm.setThemeMode(priorMode) }
+            }
+
             app.onRoot().performTouchInput { click(center) }
             app.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
             app.waitUntil(10_000) { vm.uiState.value.activeReaderBookId == null }

@@ -30,6 +30,7 @@ import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -124,24 +125,47 @@ class ReaderNavigationTest {
         compose.runOnIdle { assertEquals(0, selectedChapter) }
     }
 
-    @Test fun nativeChapterSliderTapDragAndTalkBackCommitOnce() {
-        var current by mutableFloatStateOf(0f)
-        val commits = mutableListOf<Int>()
+    @Test fun nativeBookProgressSliderTapDragAndTalkBackCommitOnceAndMatchDisplayedPercent() {
+        var current by mutableFloatStateOf(25f)
+        val commits = mutableListOf<Float>()
         compose.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
-                ReaderGlassBottomIsland(percentText = "25%", chapterLabel = "第 1/2 章",
-                    chapterCount = 2, sliderValue = current, paper = PaperTheme.PAPER,
-                    hazeState = remember { HazeState() }, onChapterScrub = { current = it.toFloat(); commits += it },
-                    onOpenToc = {}, onOpenStats = {}, onOpenAppearance = {}, onOpenLayout = {}, onToggleNight = {})
+                ReaderGlassBottomIsland(progressPercent = current,
+                    paper = PaperTheme.PAPER, hazeState = remember { HazeState() },
+                    onSeekProgress = { current = it; commits += it },
+                    onOpenToc = {}, onOpenStats = {}, onOpenAppearance = {}, onOpenLayout = {}, onToggleAppTheme = {})
             }
         }
-        val slider = compose.onNode(hasContentDescription("章节位置") and SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        val slider = compose.onNode(hasContentDescription("阅读进度") and SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        val percent = compose.onNodeWithText("25.0%").assertIsDisplayed()
+        compose.onNodeWithText("第 1/2 章").assertDoesNotExist()
+        val sliderBounds = slider.fetchSemanticsNode().boundsInRoot
+        val percentBounds = percent.fetchSemanticsNode().boundsInRoot
+        val density = org.robolectric.RuntimeEnvironment.getApplication().resources.displayMetrics.density
+        assertTrue("Compact single-line progress meter aligns track and percentage vertically",
+            kotlin.math.abs(sliderBounds.center.y - percentBounds.center.y) <= 3f * density)
+        assertTrue("Percentage sits just beside the track, rather than another empty row",
+            (percentBounds.left - sliderBounds.right) / density in 0f..14f)
+        assertTrue("Keep the real slider's touch height while compacting the strip",
+            sliderBounds.height / density in 44f..49f)
+        compose.onNodeWithContentDescription("切换应用至深色主题").assertIsDisplayed()
+        fun thumb() = slider.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo].current
+        assertEquals(25f, thumb(), .001f)
         slider.assertIsDisplayed().performTouchInput { click(Offset(width * .94f, height / 2f)) }
-        compose.runOnIdle { assertEquals(listOf(1), commits) }
+        compose.runOnIdle { assertEquals(1, commits.size); assertTrue(commits.single() > 85f) }
+        assertEquals(current, thumb(), .001f)
         slider.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
-        compose.runOnIdle { assertEquals(listOf(1, 0), commits) }
-        slider.performTouchInput { swipe(Offset(width * .1f, height / 2f), Offset(width * .92f, height / 2f), 240) }
-        compose.runOnIdle { assertEquals(listOf(1, 0, 1), commits) }
+        compose.runOnIdle { assertEquals(2, commits.size); assertEquals(0f, commits.last(), .001f) }
+        slider.performTouchInput {
+            down(Offset(width * .10f, height / 2f))
+            moveTo(Offset(width * .92f, height / 2f))
+        }
+        compose.runOnIdle { assertEquals("Dragging must not commit yet", 2, commits.size) }
+        assertTrue("The actual thumb reports draft percent", thumb() > 75f)
+        slider.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(3, commits.size); assertTrue(commits.last() > 75f) }
+        assertEquals(current, thumb(), .001f)
+        compose.onNodeWithText(String.format(java.util.Locale.US, "%.1f%%", current)).assertIsDisplayed()
     }
 
     @Test fun spoilerIsAbsentFromAccessibilityUntilExplicitReveal() {
