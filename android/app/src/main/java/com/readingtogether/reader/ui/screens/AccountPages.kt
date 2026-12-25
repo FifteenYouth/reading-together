@@ -50,6 +50,7 @@ import com.readingtogether.reader.ui.components.BackIcon
 import com.readingtogether.reader.ui.components.GlassPanel
 import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.rememberGlassRimBrush
+import com.readingtogether.reader.ui.components.vresoBackdropCapture
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import kotlinx.collections.immutable.toImmutableList
@@ -61,7 +62,6 @@ import ui.feice.mochi.basic.MochiSegmentedDefaults
 import ui.feice.mochi.list.MochiListIconTile
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
-import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 
 /** Content and chrome have separate recording layers. Nothing samples a backdrop that includes itself. */
@@ -71,6 +71,8 @@ private val LocalAccountPaper = staticCompositionLocalOf<MochiBackdrop?> { null 
 @Composable
 internal fun AccountViewport(
     compactChrome: Boolean = false,
+    sharedBackdrop: MochiBackdrop? = null,
+    captureBackdrop: Boolean = true,
     chrome: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -80,8 +82,10 @@ internal fun AccountViewport(
     // Below API 33 GlassPanel uses its supported solid material path.
     // Do not install recording layers where no optical surface can sample them.
     val optical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val page = if (optical) rememberMochiBackdrop(c.bg) else null
-    val paper = if (optical) rememberMochiBackdrop(c.bg) else null
+    val page = if (optical && captureBackdrop) sharedBackdrop ?: rememberMochiBackdrop(c.bg) else null
+    // The grouped cards sit on a static paper ground: use the shared matte
+    // material fallback, not a second full-screen capture purely for texture.
+    val paper: MochiBackdrop? = null
     Box(
         Modifier.fillMaxSize().background(c.bg).pointerInput(Unit) { /* Block the page below. */ }
             .statusBarsPadding().navigationBarsPadding().imePadding(),
@@ -89,13 +93,17 @@ internal fun AccountViewport(
     ) {
         // Only this static ground is sampled by the individual content groups.
         // The independently captured scrolling page is sampled by the floating chrome.
-        AmbientBackdrop(Modifier.mochiBackdropSource(paper))
+        AmbientBackdrop()
         CompositionLocalProvider(LocalAccountHeaderInset provides chromeHeight + 10.dp,
-            LocalAccountPaper provides paper, LocalMochiBackdrop provides paper) {
-            Column(
-                Modifier.widthIn(max = 640.dp).fillMaxSize().mochiBackdropSource(page),
-                content = content
-            )
+            LocalAccountPaper provides paper, LocalMochiBackdrop provides page) {
+            // Body controls cannot sample a capture containing themselves; the
+            // floating header/menu outside this recording may use the page.
+            CompositionLocalProvider(LocalMochiBackdrop provides paper) {
+                Column(
+                    Modifier.widthIn(max = 640.dp).fillMaxSize().vresoBackdropCapture(page),
+                    content = content
+                )
+            }
             Box(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                 if (compactChrome) {
                     Box(Modifier.size(chromeHeight), contentAlignment = Alignment.Center) {

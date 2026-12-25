@@ -3,6 +3,12 @@ package com.readingtogether.reader.ui.components
 import com.readingtogether.reader.ui.theme.VresoSans
 
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap as AndroidBitmap
+import android.graphics.BitmapShader as AndroidBitmapShader
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.LinearGradient as AndroidLinearGradient
+import android.graphics.RadialGradient as AndroidRadialGradient
+import android.graphics.Paint as AndroidPaint
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -13,6 +19,10 @@ import androidx.compose.ui.window.DialogWindowProvider
 import java.util.function.Consumer
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.ContentScale
 import java.io.File
 import androidx.compose.animation.AnimatedVisibility
@@ -74,6 +84,7 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +125,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -126,6 +138,7 @@ import dev.chrisbanes.haze.HazeState
 import kotlinx.collections.immutable.toImmutableList
 import dev.chrisbanes.haze.hazeEffect
 import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.glass.MochiGlassSurface
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
@@ -155,34 +168,73 @@ private fun paperGrainTile(dark: Boolean): androidx.compose.ui.graphics.ImageBit
         android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
-/** Soft paper ground with quiet light pools and a cached, deterministic grain.
- * Place this inside any existing backdrop-source modifier rather than adding a
- * second recording layer. The actual reader's chosen paper remains independent. */
-@Composable
-fun Modifier.vresoPaperGround(): Modifier {
-    val c = LocalDengyeColors.current
-    val tile = remember(c.isDark) { paperGrainTile(c.isDark) }
-    return this.drawWithCache {
-        val ground = Brush.verticalGradient(listOf(
-            if (c.isDark) Color(0xFF202124) else Color(0xFFECE7DC), c.bg,
-            if (c.isDark) Color(0xFF161719) else Color(0xFFF5F1E8)))
-        val lightCenter = Offset(size.width * .18f, size.height * .12f)
-        val lightRadius = (size.width * .9f).coerceAtLeast(1f)
-        val light = Brush.radialGradient(listOf(if (c.isDark) Color(0x1AABB5C7) else Color(0xD4FFFAEE),
-            Color.Transparent), lightCenter, lightRadius)
-        val shadowCenter = Offset(size.width * .98f, size.height * .61f)
-        val shadowRadius = size.width.coerceAtLeast(1f)
-        val shadow = Brush.radialGradient(listOf(if (c.isDark) Color(0x103A4C63) else Color(0x0E9F9788),
-            Color.Transparent), shadowCenter, shadowRadius)
-        val grain = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
-        onDrawBehind {
-            drawRect(ground)
-            drawCircle(light, lightRadius, lightCenter)
-            drawCircle(shadow, shadowRadius, shadowCenter)
-            drawRect(grain)
+/** Bounded normalized paper texture. Its aspect class is stable even while
+ * IME insets or pager offsets change; no re-baking at each animated height. */
+internal fun paperRasterSize(width: Int, height: Int): IntSize =
+    if (width > height) IntSize(1280, 640) else IntSize(640, 1280)
+
+private data class PaperKey(val dark: Boolean, val baseArgb: Int, val landscape: Boolean)
+private val paperCache = LinkedHashMap<PaperKey, androidx.compose.ui.graphics.ImageBitmap>(4)
+
+private fun paperGroundRaster(dark: Boolean, baseArgb: Int, dimensions: IntSize): androidx.compose.ui.graphics.ImageBitmap {
+    val landscape = dimensions.width > dimensions.height
+    val key = PaperKey(dark, baseArgb, landscape)
+    synchronized(paperCache) {
+        // Refresh insertion order on hit: true bounded LRU.
+        paperCache.remove(key)?.let { cached -> paperCache[key] = cached; return cached }
+    }
+    val w = dimensions.width.toFloat()
+    val h = dimensions.height.toFloat()
+    val result = AndroidBitmap.createBitmap(dimensions.width, dimensions.height, AndroidBitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(result)
+    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    paint.shader = AndroidLinearGradient(0f, 0f, 0f, h,
+        intArrayOf(if (dark) 0xFF202124.toInt() else 0xFFECE7DC.toInt(), baseArgb,
+            if (dark) 0xFF161719.toInt() else 0xFFF5F1E8.toInt()), null, Shader.TileMode.CLAMP)
+    canvas.drawRect(0f, 0f, w, h, paint)
+    val lx = w * .18f; val ly = h * .12f; val lr = w * .9f
+    paint.shader = AndroidRadialGradient(lx, ly, lr,
+        intArrayOf(if (dark) 0x1AABB5C7 else 0xD4FFFAEE.toInt(), 0), null, Shader.TileMode.CLAMP)
+    canvas.drawCircle(lx, ly, lr, paint)
+    val sx = w * .98f; val sy = h * .61f
+    paint.shader = AndroidRadialGradient(sx, sy, w,
+        intArrayOf(if (dark) 0x103A4C63 else 0x0E9F9788, 0), null, Shader.TileMode.CLAMP)
+    canvas.drawCircle(sx, sy, w, paint)
+    val grain = paperGrainTile(dark).asAndroidBitmap()
+    paint.shader = AndroidBitmapShader(grain, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    canvas.drawRect(0f, 0f, w, h, paint)
+    paint.shader = null
+    return result.asImageBitmap().also { image ->
+        synchronized(paperCache) {
+            paperCache[key] = image
+            while (paperCache.size > 4) paperCache.remove(paperCache.keys.first())
         }
     }
 }
+
+/** The four paper brush layers are baked together once per orientation/theme
+ * (one 3.125 MiB raster, max four cache entries), then drawn as a single scaled
+ * image. The reader's chosen paper remains independent. */
+@Composable
+fun Modifier.vresoPaperGround(): Modifier {
+    val c = LocalDengyeColors.current
+    return this.drawWithCache {
+        val width = size.width.roundToInt().coerceAtLeast(1)
+        val height = size.height.roundToInt().coerceAtLeast(1)
+        val paper = paperGroundRaster(c.isDark, c.bg.toArgb(), paperRasterSize(width, height))
+        val destination = IntSize(width, height)
+        onDrawBehind {
+            drawImage(paper, dstSize = destination, filterQuality = FilterQuality.Low)
+        }
+    }
+}
+
+/** Mid explicitly disables the library's liquid shader; don't allocate a full
+ * page recording with no consumer. All supported High/Extra/legacy paths retain
+ * their real source and material. */
+@Composable
+fun Modifier.vresoBackdropCapture(backdrop: MochiBackdrop?): Modifier =
+    if (MochiGraphics.level >= MochiGraphicsLevel.High && backdrop != null) mochiBackdropSource(backdrop) else this
 
 @Composable
 fun AmbientBackdrop(modifier: Modifier = Modifier) {
@@ -555,10 +607,13 @@ fun GlassOverlaySheet(
 @Composable
 fun GlassToast(
     message: String?,
-    hazeState: HazeState,
-    modifier: Modifier = Modifier
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
+    modifier: Modifier = Modifier,
+    backdrop: MochiBackdrop? = null
 ) {
     val colors = LocalDengyeColors.current
+    var lastMessage by remember { mutableStateOf(message.orEmpty()) }
+    SideEffect { if (message != null) lastMessage = message }
     AnimatedVisibility(
         visible = message != null,
         enter = slideInVertically(
@@ -573,20 +628,17 @@ fun GlassToast(
             .statusBarsPadding()
             .padding(top = 12.dp, start = 20.dp, end = 20.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .shadow(16.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.16f))
-                .clip(CircleShape)
-                .hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong = true))
-                .border(0.8.dp, colors.glassBorder, CircleShape)
-                .padding(horizontal = 16.dp, vertical = 9.dp)
-        ) {
+        // Reuse the visible collection's backdrop. A toast over an unrelated
+        // reader/overlay uses the same legible optical fallback without reviving
+        // a second full-window Haze capture for one short-lived message.
+        GlassPanel(radius = 26.dp, backdrop = backdrop, strong = true) {
             Text(
-                text = message.orEmpty(),
+                text = message ?: lastMessage,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                 color = colors.text,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

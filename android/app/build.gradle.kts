@@ -1,7 +1,19 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// The public tester channel is opt-in. Ordinary debug, preview and release
+// builds never check the public feed or request package-install privileges.
+val isolatedPreview = providers.gradleProperty("isolatedPreview").orNull?.toBoolean() == true
+val previewSuffix = providers.gradleProperty("previewSuffix").orElse(".preview").get()
+val previewUpdateChannel = providers.gradleProperty("previewUpdateChannel").orNull?.toBoolean() == true
+require(!previewUpdateChannel || (isolatedPreview && previewSuffix == ".preview3")) {
+    "The public tester update channel requires -PisolatedPreview=true -PpreviewSuffix=.preview3"
 }
 
 android {
@@ -13,10 +25,38 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 5
-        versionName = "0.2.3"
+        versionCode = 6
+        versionName = "0.2.4"
+        buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (previewUpdateChannel) {
+            create("testerChannel") {
+                // Continuity with the V5 tester install is required. Never create
+                // or silently substitute a new keystore for a published update.
+                val storePath = providers.gradleProperty("previewSigningStore").orNull
+                    ?: providers.environmentVariable("ANDROID_USER_HOME").orNull?.let { "$it/debug.keystore" }
+                    ?: error("Provide the existing tester signing keystore outside the repository")
+                storeFile = file(storePath).canonicalFile
+                require(storeFile!!.isFile && !storeFile!!.toPath().startsWith(rootProject.projectDir.parentFile.canonicalFile.toPath())) {
+                    "Tester signing keystore must already exist outside the repository"
+                }
+                val keyStore = KeyStore.getInstance(storeFile!!, "android".toCharArray())
+                val certificate = keyStore.getCertificate("androiddebugkey")
+                    ?: error("The existing tester signing alias was not found")
+                val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                    .joinToString("") { "%02x".format(it) }
+                require(digest == "6df7f6ce45759b457169defd35a7c87149122fd8285b4e179a092e89eeaa7068") {
+                    "Tester signing certificate differs from the installed V5 preview; refusing to create an incompatible update"
+                }
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -31,15 +71,16 @@ android {
             initWith(getByName("debug"))
             // Optional review build: side-by-side install, never open the production app's data
             // or require uninstalling an existing build signed with another debug keystore.
-            if (providers.gradleProperty("isolatedPreview").orNull?.toBoolean() == true) {
-                val suffix = providers.gradleProperty("previewSuffix").orElse(".preview").get()
+            if (isolatedPreview) {
+                val suffix = previewSuffix
                 require(Regex("\\.preview[0-9]*").matches(suffix)) { "previewSuffix must be .preview or .preview followed by digits" }
                 applicationIdSuffix = suffix
                 manifestPlaceholders["appLabel"] = "Vreso 预览" + suffix.removePrefix(".preview")
             }
             isDebuggable = false
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (previewUpdateChannel) "testerChannel" else "debug")
+            buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", previewUpdateChannel.toString())
             matchingFallbacks += listOf("release", "debug")
         }
     }
@@ -47,6 +88,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    if (previewUpdateChannel) {
+        sourceSets.getByName("preview").manifest.srcFile("src/updateChannel/AndroidManifest.xml")
     }
 
     sourceSets.getByName("test").java.srcDir("src/sharedCollectionTest/java")
@@ -62,6 +107,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

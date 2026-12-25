@@ -19,9 +19,11 @@ import com.readingtogether.reader.reader.parser.BookMetaOverride
 import com.readingtogether.reader.reader.parser.ImportedBookMeta
 import com.readingtogether.reader.reader.parser.LocalBookRepository
 import com.readingtogether.reader.reader.parser.SavedBookProgress
+import com.readingtogether.reader.BuildConfig
 import com.readingtogether.reader.reader.sync.WeReadAnchoringEngine
 import com.readingtogether.reader.ui.theme.AccentLamp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,8 +37,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 @Immutable
 data class ReaderUiState(
@@ -194,8 +198,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     internal fun selectReviewKind(kind: ReviewKind?) = bookReviewCoordinator.select(kind)
     internal fun loadMoreReviews() = bookReviewCoordinator.loadMore()
     internal suspend fun saveReview(id: String?, kind: ReviewKind, title: String, content: String) =
-        bookReviewCoordinator.save(id, kind, title, content)
-    internal suspend fun deleteReview(id: String) = bookReviewCoordinator.delete(id)
+        withPreviewSensitiveWrite { bookReviewCoordinator.save(id, kind, title, content) }
+    internal suspend fun deleteReview(id: String) = withPreviewSensitiveWrite { bookReviewCoordinator.delete(id) }
 
     private data class BookStatScope(val bookId: String, val server: String = "", val account: String = "", val token: String = "") {
         val ownerKey: String get() = if (token.isBlank()) "device" else "${server.length}:$server$account"
@@ -208,6 +212,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val metaOverrides = mutableMapOf<String, BookMetaOverride>()
     private var toastJob: Job? = null
     private var persistProgressJob: Job? = null
+    // The installer waits for work already underway; it never creates a sync or
+    // writes reading time/progress of its own.
+    private val trackPreviewWrites = BuildConfig.PREVIEW_UPDATE_CHANNEL &&
+        application.packageName == "com.readingtogether.reader.preview3"
+    private val previewSensitiveWrites = AtomicInteger(0)
     private val diskWrites = Mutex()
     private val pendingLegacyReviewProtection = mutableSetOf<String>()
     private val themeWrites = Mutex()
@@ -583,7 +592,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun addCoReadReply(bookId: String, annotationId: String, content: String) {
         val clean = content.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             val meColor = _uiState.value.accentLamp.lightColor
             val argb = (
                 ((meColor.alpha * 255).toInt() and 0xFF).toLong() shl 24
@@ -625,7 +634,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteCoReadReply(bookId: String, replyId: String) {
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             annotationRepo.deleteCoReadReply(replyId)
             val coRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
             _uiState.update { it.copy(activeBookCoReadAnnotations = coRead) }
@@ -682,6 +691,33 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         return protectedBook
     }
 
+    private suspend fun <T> withPreviewSensitiveWrite(operation: suspend () -> T): T {
+        if (!trackPreviewWrites) return operation()
+        previewSensitiveWrites.incrementAndGet()
+        try { return operation() } finally { previewSensitiveWrites.decrementAndGet() }
+    }
+
+    private fun launchPreviewSensitiveWrite(block: suspend CoroutineScope.() -> Unit): Job {
+        if (!trackPreviewWrites) return viewModelScope.launch(block = block)
+        previewSensitiveWrites.incrementAndGet()
+        val job = viewModelScope.launch(block = block)
+        job.invokeOnCompletion { previewSensitiveWrites.decrementAndGet() }
+        return job
+    }
+
+    /** Called by the final synchronous installer guard as well as by idle preparation. */
+    internal fun previewLocalWritesPending(): Boolean =
+        previewSensitiveWrites.get() != 0 || !localRestore.isCompleted ||
+            persistProgressJob?.isActive == true || diskWrites.isLocked ||
+            themeWrites.isLocked || cloudThemeWrites.isLocked
+
+    /** Await existing operations only; timeout keeps the installer idle, not the reader. */
+    internal suspend fun awaitPreviewLocalIdle(): Boolean = withTimeoutOrNull(5000L) {
+        localRestore.join()
+        while (previewLocalWritesPending()) delay(80L)
+        true
+    } ?: false
+
     private suspend fun persistAll() {
         localRestore.join()
         diskWrites.withLock {
@@ -690,7 +726,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun upsertAnnotation(annotation: BookAnnotation) {
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             annotationRepo.upsertAnnotation(annotation)
             val anns = annotationRepo.getAnnotationsForBook(annotation.bookId)
             _uiState.update { it.copy(activeBookAnnotations = anns) }
@@ -702,7 +738,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteAnnotation(bookId: String, id: String) {
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             annotationRepo.deleteAnnotation(id)
             val anns = annotationRepo.getAnnotationsForBook(bookId)
             _uiState.update { it.copy(activeBookAnnotations = anns) }
@@ -721,7 +757,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         charOffset: Int,
         excerpt: String
     ) {
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             val existing = _uiState.value.activeBookBookmarks.firstOrNull {
                 it.chapterIndex == chapterIndex && kotlin.math.abs(it.charOffset - charOffset) <= 180
             }
@@ -752,7 +788,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteBookmark(bookId: String, id: String) {
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             annotationRepo.deleteBookmark(id)
             val bms = annotationRepo.getBookmarksForBook(bookId)
             _uiState.update { it.copy(activeBookBookmarks = bms) }
@@ -765,7 +801,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun recordReadingSeconds(bookId: String, seconds: Int) {
         if (seconds <= 0) return
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             try {
                 annotationRepo.recordReadingSeconds(bookId, seconds)
                 refreshProfileStats()
@@ -898,7 +934,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 activeReaderChapterIndex = null
             )
         }
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             try {
                 persistAll()
                 refreshProfileStats()
@@ -912,7 +948,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateReaderTypography(config: ReaderTypographyConfig) {
         _uiState.update { it.copy(readerTypography = config) }
-        viewModelScope.launch {
+        launchPreviewSensitiveWrite {
             prefs.saveReaderTypography(config)
         }
     }

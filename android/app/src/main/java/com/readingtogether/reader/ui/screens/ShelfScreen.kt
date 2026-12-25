@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +75,7 @@ import com.readingtogether.reader.ui.components.PlusIcon
 import com.readingtogether.reader.ui.components.TrashIcon
 import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.components.vresoPaperGround
+import com.readingtogether.reader.ui.components.vresoBackdropCapture
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
@@ -78,7 +83,7 @@ import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiPageMenuHost
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
-import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -96,12 +101,20 @@ fun ShelfScreen(
     onOpenAuth: () -> Unit = {},
     onSetShelfMode: (String) -> Unit = {},
     onShelfSort: (String) -> Unit = {},
-    onDismissImportFeedback: () -> Unit = {}
+    onDismissImportFeedback: () -> Unit = {},
+    sharedBackdrop: MochiBackdrop? = null,
+    captureBackdrop: Boolean = true,
+    movingInPager: Boolean = false,
+    onTransientMenuVisibility: (Boolean) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
-    LaunchedEffect(state.activeTab) { if (state.activeTab != AppTab.SHELF) menu = false }
+    var searchFocused by remember { mutableStateOf(false) }
+    val latestTransient = rememberUpdatedState(onTransientMenuVisibility)
+    LaunchedEffect(menu, searchFocused) { latestTransient.value(menu || searchFocused) }
+    DisposableEffect(Unit) { onDispose { latestTransient.value(false) } }
+    LaunchedEffect(state.activeTab, captureBackdrop) { if (state.activeTab != AppTab.SHELF || !captureBackdrop) menu = false }
     val hidden = state.shelfFilter == "hidden"
     val managing = state.isManagingShelf
     val roundsByBook = remember(state.allCoReadRounds) { state.allCoReadRounds.filter { it.isActive }.groupBy { it.bookId } }
@@ -149,13 +162,17 @@ fun ShelfScreen(
         val density = state.shelfVisibleRows.coerceIn(2, 4)
         val rows = remember(filtered, cols) { filtered.chunked(cols) }
         val headerHeight = CollectionNavHeight()
-        val backdrop = rememberMochiBackdrop(c.bg)
-        LazyColumn(Modifier.fillMaxSize().mochiBackdropSource(backdrop).vresoPaperGround(),
+        val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
+        val captured = if (captureBackdrop) backdrop else null
+        val listState = rememberLazyListState()
+        CompositionLocalProvider(LocalMochiBackdrop provides captured,
+            LocalCollectionMotion provides (movingInPager || listState.isScrollInProgress)) {
+        LazyColumn(Modifier.fillMaxSize().vresoBackdropCapture(captured).vresoPaperGround(), state = listState,
             contentPadding = PaddingValues(start = gutter, end = gutter, top = headerHeight + 11.dp, bottom = 115.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item("controls") {
                 Column(Modifier.fillMaxWidth().collectionDeck().padding(horizontal = 8.dp, vertical = 3.dp)) {
-                    CollectionCompactSearch(query, "搜索书架中的书名、作者") { query = it }
+                    CollectionCompactSearch(query, "搜索书架中的书名、作者", onChange = { query = it }, onFocus = { searchFocused = it })
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         Box(Modifier.weight(1f)) { CollectionFilterRow(filters, state.shelfFilter, onSetFilter) }
@@ -320,7 +337,7 @@ fun ShelfScreen(
         val order = sorts.firstOrNull { it.first == state.shelfSortBy }?.second ?: "默认"
         CollectionNavHeader(if (managing) "选择书籍" else "书架",
             if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${shelf.size} 本 · ${order}排序",
-            backdrop, Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = 5.dp),
+            captured, Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = 5.dp),
             left = {
                 if (managing) {
                     val all = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedShelfBookIds }
@@ -334,6 +351,7 @@ fun ShelfScreen(
                 else CollectionCompactAction("选择", { onEnterManage(null) }, enabled = visibleIds.isNotEmpty(), optical = true) { CheckIcon(c.text, size = 14.dp) }
             })
 
+        }
     }
     }
 }

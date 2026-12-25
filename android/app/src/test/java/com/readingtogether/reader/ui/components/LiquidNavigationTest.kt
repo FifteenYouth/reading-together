@@ -29,4 +29,22 @@ class LiquidNavigationTest {
         assertTrue(abs(a.width - b.width) < 0.001f && abs(a.height - b.height) < 0.001f)
         assertTrue(lensBounds(0f, 60f, 3, 1f, false, true).isEmpty)
     }
+
+    @Test fun liveFingerAndPendingReleaseTakePrecedenceOverLatePager() {
+        assertEquals(1.4f, resolveLiquidPosition(1.4f, 2, 1.8f, .2f), .001f)
+        assertEquals(1.8f, resolveLiquidPosition(Float.NaN, 2, 1.8f, .2f), .001f)
+        assertEquals(2f, resolveLiquidPosition(Float.NaN, 2, 2f, .2f), .001f)
+        assertEquals(.2f, resolveLiquidPosition(Float.NaN, -1, 2f, .2f), .001f)
+    }
+
+    @Test fun normalizedPaperRasterIsBoundedAndStableThroughImeResize() {
+        val portrait = paperRasterSize(1080, 2376)
+        assertEquals(portrait, paperRasterSize(1080, 1700))
+        assertEquals(portrait, paperRasterSize(360, 792))
+        val landscape = paperRasterSize(2376, 1080)
+        assertEquals(portrait.width, landscape.height)
+        assertEquals(portrait.height, landscape.width)
+        assertTrue(portrait.width * portrait.height * 4 <= 4 * 1024 * 1024)
+    }
+
 }

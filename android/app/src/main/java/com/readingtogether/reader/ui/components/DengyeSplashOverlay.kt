@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -57,29 +58,35 @@ private fun stage(value: Float, start: Float, end: Float) =
  * capture; launch animation must never be a prerequisite for the reader.
  */
 @Composable
-internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifier = Modifier) {
+internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifier = Modifier) =
+    VresoBrandFrame({ fraction }, isDark, modifier)
+
+/** Timeline reads occur only in draw/layer phases, not composition or text measurement. */
+@Composable
+private fun VresoBrandFrame(fraction: () -> Float, isDark: Boolean, modifier: Modifier) {
     val c = LocalDengyeColors.current
-    val t = fraction.coerceIn(0f, 1f)
-    val plaque = stage(t, 0f, .28f)
-    val back = stage(t, .045f, .42f)
-    val centre = stage(t, .12f, .58f)
-    val front = stage(t, .27f, .69f)
-    val word = stage(t, .47f, .76f)
-    val glint = stage(t, .16f, .70f)
+    val leafPaths = remember { Array(3) { Path() } }
     val backInk = if (isDark) Color(0xFF989C9F) else Color(0xFF2C3031)
     val frontInk = if (isDark) Color(0xFFEFEEE8) else Color(0xFF1D2123)
     Box(modifier.fillMaxSize().background(c.bg), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().drawWithCache {
             val center = Offset(size.width / 2, size.height * .43f)
-            drawRect(Brush.verticalGradient(listOf(
+            val radius = size.minDimension * .66f
+            val paperGradient = Brush.verticalGradient(listOf(
                 if (isDark) Color(0xFF202125) else Color(0xFFECE7DC), c.bg,
-                if (isDark) Color(0xFF111214) else Color(0xFFF6F2E8))))
-            drawCircle(Brush.radialGradient(listOf(
-                if (isDark) Color(0x255C687A) else Color(0xF0FFFBF1), Color.Transparent),
-                center, radius = size.minDimension * .66f), size.minDimension * .66f, center)
-        }
+                if (isDark) Color(0xFF111214) else Color(0xFFF6F2E8)))
+            val light = Brush.radialGradient(listOf(
+                if (isDark) Color(0x255C687A) else Color(0xF0FFFBF1), Color.Transparent), center, radius = radius)
+            onDrawBehind { drawRect(paperGradient); drawCircle(light, radius, center) }
+        })
         Column(Modifier.offset(y = (-21).dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.size(178.dp)) {
+                val t = fraction().coerceIn(0f, 1f)
+                val plaque = stage(t, 0f, .28f)
+                val back = stage(t, .045f, .42f)
+                val centre = stage(t, .12f, .58f)
+                val front = stage(t, .27f, .69f)
+                val glint = stage(t, .16f, .70f)
                 val u = size.width / 178f
                 val origin = Offset(size.width / 2, size.height / 2 - 4f * u)
                 // Continuous movement from a shallow secret seam to a tactile rounded tile.
@@ -106,7 +113,7 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                     CornerRadius(corner), style = Stroke(.85f * u))
                 // Each leaf turns from its own hinge. Arc-shaped leading edge and a
                 // moving highlight express the bend, instead of simply scaling a logo.
-                fun leaf(x0: Float, x1: Float, y0: Float, y1: Float, h: Float,
+                fun leaf(path: Path, x0: Float, x1: Float, y0: Float, y1: Float, h: Float,
                          hinge: Float, p: Float, stagger: Float): Path {
                     val spread = .035f + .965f * p
                     val bend = sin(p * PI).toFloat() * (if (x0 < hinge) -1 else 1) * 12f
@@ -114,7 +121,8 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                         origin.y + (y + (1f - p) * stagger) * u)
                     val a = point(x0, y0); val b = point(x1, y1)
                     val d = point(x0, y0 + h); val e = point(x1, y1 + h)
-                    return Path().apply {
+                    return path.apply {
+                        reset()
                         moveTo(a.x, a.y)
                         cubicTo(a.x + (b.x - a.x) * .36f, a.y - bend * u,
                             b.x - (b.x - a.x) * .20f, b.y - bend * .28f * u, b.x, b.y)
@@ -127,8 +135,9 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                 }
                 fun renderLeaf(path: Path, ink: List<Color>, drawShadow: Boolean) {
                     if (drawShadow) {
-                        val shadow = path.translateCopy(2.8f * u, 4.3f * u)
-                        drawPath(shadow, Color.Black.copy(alpha = if (isDark) .28f else .14f))
+                        translate(left = 2.8f * u, top = 4.3f * u) {
+                            drawPath(path, Color.Black.copy(alpha = if (isDark) .28f else .14f))
+                        }
                     }
                     drawPath(path, Brush.linearGradient(ink,
                         origin + Offset(-49f * u, -45f * u), origin + Offset(49f * u, 56f * u)))
@@ -141,11 +150,11 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                     origin.y - 54f * u, origin.y + 63f * u),
                     origin - Offset(0f, 54f * u), origin + Offset(0f, 63f * u), (1.4f + 2f * (1f - back)) * u)
                 if (back > .015f) {
-                    val path = leaf(-40f, -7f, -37f, -54f, 86f, -7f, back, -7f)
+                    val path = leaf(leafPaths[0], -40f, -7f, -37f, -54f, 86f, -7f, back, -7f)
                     renderLeaf(path, listOf(backInk.copy(alpha = .85f), backInk, backInk.copy(alpha = .98f)), true)
                 }
                 if (centre > .015f) {
-                    val path = leaf(-23f, 39f, -16f, -46f, 83f, -7f, centre, 7f)
+                    val path = leaf(leafPaths[1], -23f, 39f, -16f, -46f, 83f, -7f, centre, 7f)
                     val light = if (isDark) Color(0xFFB9C4CD) else Color(0xFFF9F8F5)
                     val shade = if (isDark) Color(0xFF59616A) else Color(0xFF90979C)
                     renderLeaf(path, listOf(shade.copy(alpha = .87f), light.copy(alpha = .88f),
@@ -162,7 +171,7 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                     drawPath(path, Color.White.copy(alpha = if (isDark) .21f else .51f), style = Stroke(.48f * u))
                 }
                 if (front > .015f) {
-                    val path = leaf(16f, 39f, 1f, -10f, 75f, 39f, front, 10f)
+                    val path = leaf(leafPaths[2], 16f, 39f, 1f, -10f, 75f, 39f, front, 10f)
                     renderLeaf(path, listOf(frontInk.copy(alpha = .87f), frontInk), true)
                     drawPath(path, Color.White.copy(alpha = if (isDark) .25f else .09f), style = Stroke(.45f * u))
                 }
@@ -171,6 +180,7 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
             Spacer(Modifier.height(12.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.graphicsLayer {
+                    val word = stage(fraction(), .47f, .76f)
                     alpha = word
                     translationY = (1f - word) * 8.dp.toPx()
                 }) {
@@ -178,18 +188,18 @@ internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifie
                     fontSize = 29.sp, lineHeight = 37.sp, letterSpacing = (-.35).sp)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Box(Modifier.width((12f + word * 8f).dp).height(.7.dp).background(c.accent.copy(alpha = .6f)))
+                    Box(Modifier.width(20.dp).height(.7.dp).graphicsLayer {
+                        scaleX = .60f + .40f * stage(fraction(), .47f, .76f)
+                    }.background(c.accent.copy(alpha = .6f)))
                     Text("灯页", Modifier.padding(horizontal = 8.dp), color = c.text2, fontFamily = VresoSans,
                         fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 3.sp)
-                    Box(Modifier.width((12f + word * 8f).dp).height(.7.dp).background(c.accent.copy(alpha = .6f)))
+                    Box(Modifier.width(20.dp).height(.7.dp).graphicsLayer {
+                        scaleX = .60f + .40f * stage(fraction(), .47f, .76f)
+                    }.background(c.accent.copy(alpha = .6f)))
                 }
             }
         }
     }
-}
-
-private fun Path.translateCopy(x: Float, y: Float): Path = Path().apply {
-    addPath(this@translateCopy, Offset(x, y))
 }
 
 @Composable
@@ -202,6 +212,9 @@ fun DengyeSplashOverlay(
     val finish by rememberUpdatedState(onFinished)
     val progress by rememberUpdatedState(onProgressChanged)
     val timeline = remember { Animatable(0f) }
+    // Once the wordmark has settled, the small icon and static background no longer
+    // redraw during the final whole-folio layer translation.
+    val brandFraction = remember { derivedStateOf { timeline.value.coerceAtMost(.76f) } }
     var finished by remember { mutableStateOf(false) }
     fun complete() {
         if (finished) return
@@ -212,18 +225,20 @@ fun DengyeSplashOverlay(
     LaunchedEffect(motion) {
         if (!motion) complete()
         else {
+            var lastExit = 0f
             timeline.animateTo(1f, tween(durationMillis = 1340, easing = LinearEasing)) {
-                progress(pageEase.transform(((value - .78f) / .22f).coerceIn(0f, 1f)))
+                val exit = pageEase.transform(((value - .78f) / .22f).coerceIn(0f, 1f))
+                if (exit != lastExit) { lastExit = exit; progress(exit) }
             }
             complete()
         }
     }
     if (!motion || finished) return
-    val exit = pageEase.transform(((timeline.value - .78f) / .22f).coerceIn(0f, 1f))
     Box(Modifier.fillMaxSize().clipToBounds()
         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() },
             role = Role.Button, onClickLabel = "跳过开场动画", onClick = ::complete)) {
-        VresoBrandFrame(timeline.value, isDark, Modifier.fillMaxSize().graphicsLayer {
+        VresoBrandFrame({ brandFraction.value }, isDark, Modifier.fillMaxSize().graphicsLayer {
+            val exit = pageEase.transform(((timeline.value - .78f) / .22f).coerceIn(0f, 1f))
             // The folio rolls back toward the edge, exposing the real underlying
             // app as it travels. No second bitmap or full window capture.
             transformOrigin = TransformOrigin(0f, .5f)

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +32,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +67,7 @@ import com.readingtogether.reader.ui.components.TrashIcon
 import com.readingtogether.reader.ui.components.UploadIcon
 import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.components.vresoPaperGround
+import com.readingtogether.reader.ui.components.vresoBackdropCapture
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
@@ -70,7 +75,8 @@ import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiPageMenuHost
 import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
-import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 
 @Composable
 fun LibraryScreen(
@@ -83,7 +89,11 @@ fun LibraryScreen(
     onOpenAuth: () -> Unit = {},
     onOpenUpload: () -> Unit = {},
     onManageBook: (String) -> Unit = {},
-    onRefreshCatalog: () -> Unit = {}
+    onRefreshCatalog: () -> Unit = {},
+    sharedBackdrop: MochiBackdrop? = null,
+    captureBackdrop: Boolean = true,
+    movingInPager: Boolean = false,
+    onTransientMenuVisibility: (Boolean) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     val catalog = state.catalogBooks
@@ -99,16 +109,28 @@ fun LibraryScreen(
         }
     }
     val admin = state.isCloudSignedIn && state.isCurrentUserAdmin
+    var openMenuId by remember { mutableStateOf<String?>(null) }
+    var searchFocused by remember { mutableStateOf(false) }
+    val latestTransient = rememberUpdatedState(onTransientMenuVisibility)
+    LaunchedEffect(openMenuId, searchFocused) { latestTransient.value(openMenuId != null || searchFocused) }
+    DisposableEffect(Unit) { onDispose { latestTransient.value(false) } }
+    LaunchedEffect(state.activeTab, captureBackdrop, filtered) {
+        if (state.activeTab != AppTab.LIBRARY || !captureBackdrop || filtered.none { it.id == openMenuId }) openMenuId = null
+    }
 
     MochiPageMenuHost(Modifier.fillMaxSize().statusBarsPadding()) {
     val headerHeight = CollectionNavHeight()
-    val backdrop = rememberMochiBackdrop(c.bg)
-    LazyColumn(Modifier.fillMaxSize().mochiBackdropSource(backdrop).vresoPaperGround(),
+    val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
+    val captured = if (captureBackdrop) backdrop else null
+    val listState = rememberLazyListState()
+    CompositionLocalProvider(LocalMochiBackdrop provides captured,
+        LocalCollectionMotion provides (movingInPager || listState.isScrollInProgress)) {
+    LazyColumn(Modifier.fillMaxSize().vresoBackdropCapture(captured).vresoPaperGround(), state = listState,
         contentPadding = PaddingValues(top = headerHeight + 11.dp, bottom = 115.dp, start = 18.dp, end = 18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("controls") {
             Column(Modifier.fillMaxWidth().collectionDeck().padding(horizontal = 8.dp, vertical = 3.dp)) {
-                CollectionCompactSearch(state.libQuery, "搜索公共书名、作者或译者", onQueryChange)
+                CollectionCompactSearch(state.libQuery, "搜索公共书名、作者或译者", onChange = onQueryChange, onFocus = { searchFocused = it })
                 CollectionFilterRow(categories.map { it to it }, state.libCategory, onSelectCategory)
             }
         }
@@ -137,8 +159,10 @@ fun LibraryScreen(
             }
         } else items(filtered, key = { it.id }) { book ->
             val round = rounds[book.id]
-            var menuOpen by remember(book.id) { mutableStateOf(false) }
-            LaunchedEffect(state.activeTab) { if (state.activeTab != AppTab.LIBRARY) menuOpen = false }
+            val menuOpen = openMenuId == book.id
+            if (menuOpen) DisposableEffect(book.id) {
+                onDispose { if (openMenuId == book.id) openMenuId = null }
+            }
             // One softly inset bibliographic panel: artwork, edition metadata, and actions.
             // Edges remain between cards, not around every on-screen label.
             Column(Modifier.fillMaxWidth().collectionDeck()) {
@@ -178,8 +202,8 @@ fun LibraryScreen(
                                     if (round != null && !round.hasMeJoined) add(MochiItem("加入共读", icon = { tint -> com.readingtogether.reader.ui.components.FlagSparkIcon(tint = tint, size = 18.dp) }) to { onJoinCoReadRound(round.id) })
                                     if (admin) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
                                 }
-                                CollectionMenu("更多书目操作", menuOpen, { menuOpen = it }, actions.map { it.first },
-                                    { index -> actions.getOrNull(index)?.second?.invoke(); menuOpen = false }) { MoreDotsIcon(c.text2, size = 18.dp) }
+                                CollectionMenu("更多书目操作", menuOpen, { openMenuId = if (it) book.id else null }, actions.map { it.first },
+                                    { index -> actions.getOrNull(index)?.second?.invoke(); openMenuId = null }) { MoreDotsIcon(c.text2, size = 18.dp) }
                             }
                         }
                     }
@@ -187,7 +211,7 @@ fun LibraryScreen(
             }
         }
     }
-    CollectionNavHeader("书库", "${catalog.size} 本共享藏书", backdrop,
+    CollectionNavHeader("书库", "${catalog.size} 本共享藏书", captured,
         Modifier.align(Alignment.TopCenter).padding(horizontal = 18.dp, vertical = 5.dp),
         left = {
             if (state.isCloudSignedIn) CollectionCompactAction("刷新", onRefreshCatalog, description = "刷新公共书库", optical = true) {
@@ -199,6 +223,7 @@ fun LibraryScreen(
                 UploadIcon(c.text, size = 14.dp)
             }
         })
+    }
     }
 }
 

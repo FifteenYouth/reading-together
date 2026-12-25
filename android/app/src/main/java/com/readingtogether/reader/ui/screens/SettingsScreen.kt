@@ -1,5 +1,9 @@
 package com.readingtogether.reader.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -20,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +48,8 @@ import com.readingtogether.reader.ui.components.LibraryIcon
 import com.readingtogether.reader.ui.components.ProfileIcon
 import com.readingtogether.reader.ui.components.ServerIcon
 import com.readingtogether.reader.ui.components.SettingsIcon
+import com.readingtogether.reader.ui.components.RefreshIcon
+import com.readingtogether.reader.updates.PreviewUpdater
 import com.readingtogether.reader.ui.components.ShieldIcon
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiSwitchDefaults
@@ -52,7 +59,7 @@ import com.readingtogether.reader.ui.theme.buildDengyeColors
 
 private enum class SettingsPage(val title: String) {
     ROOT("设置"), APPEARANCE("阅读外观"), SHELF("书架陈列"),
-    CLOUD("云端书房"), WEREAD("微信读书"), ADMIN("成员与注册"), ABOUT("存储与关于")
+    CLOUD("云端书房"), WEREAD("微信读书"), ADMIN("成员与注册"), UPDATES("应用更新"), ABOUT("存储与关于")
 }
 
 @Composable
@@ -64,7 +71,9 @@ fun SettingsScreen(
     onOpenRoles: () -> Unit, onLoadInviteCode: () -> Unit, onSaveInviteCode: (String) -> Unit, onClearCache: () -> Unit,
     onSetShelfViewMode: (String) -> Unit = {}, onSetShelfColumns: (Int) -> Unit = {}, onSetShelfVisibleRows: (Int) -> Unit = {},
     onToggleShelfHideFocusCard: () -> Unit = {}, onToggleShelfHideCoverMeta: () -> Unit = {},
-    onToggleShelfHideCoreadBanner: () -> Unit = {}, onOpenProfile: () -> Unit
+    onToggleShelfHideCoreadBanner: () -> Unit = {}, onOpenProfile: () -> Unit,
+    previewUpdater: PreviewUpdater? = null,
+    onPreviewUpdatePageVisibility: (Boolean) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     var pageName by rememberSaveable { mutableStateOf(SettingsPage.ROOT.name) }
@@ -75,6 +84,16 @@ fun SettingsScreen(
     var manualServer by remember(current) { mutableStateOf(false) }
     var invite by remember(state.adminInviteCode) { mutableStateOf(state.adminInviteCode) }
     val admin = state.isCurrentUserAdmin
+    val updateState = previewUpdater?.state?.collectAsStateWithLifecycle()?.value
+    val updatesAvailable = updateState?.eligible == true
+    val reportUpdatePage by rememberUpdatedState(onPreviewUpdatePageVisibility)
+    DisposableEffect(current, updatesAvailable) {
+        reportUpdatePage(current == SettingsPage.UPDATES && updatesAvailable)
+        onDispose { reportUpdatePage(false) }
+    }
+    LaunchedEffect(current, updatesAvailable) {
+        if (current == SettingsPage.UPDATES && !updatesAvailable) open(SettingsPage.ROOT)
+    }
     // Do not query privileged configuration just because Settings was opened.
     LaunchedEffect(current, admin, state.isCloudSignedIn) {
         if (current == SettingsPage.ADMIN) {
@@ -115,6 +134,10 @@ fun SettingsScreen(
                                 AccountRule()
                                 AccountRow("成员与注册", "${state.members.size} 位成员", { open(SettingsPage.ADMIN) }, leading = { AccountTile { ShieldIcon(c.text2, 16.dp) } })
                             }
+                        }
+                        if (updatesAvailable && updateState != null) AccountGroup {
+                            AccountRow("应用更新", updateState.summaryLabel(), { open(SettingsPage.UPDATES) },
+                                leading = { AccountTile { RefreshIcon(c.text2, 16.dp) } })
                         }
                         AccountGroup { AccountRow("存储与关于", action = { open(SettingsPage.ABOUT) },
                             leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } }) }
@@ -235,6 +258,29 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    SettingsPage.UPDATES -> if (updatesAvailable && updateState != null && previewUpdater != null) {
+                        val context = LocalContext.current
+                        val activity = remember(context) { context.previewActivity() }
+                        var activityError by remember { mutableStateOf(false) }
+                        PreviewUpdatePanel(
+                            state = updateState,
+                            onSetEnabled = previewUpdater::setEnabled,
+                            onCheck = previewUpdater::checkNow,
+                            onDownload = previewUpdater::downloadNow,
+                            onInstall = previewUpdater::installNow,
+                            onRetry = previewUpdater::retry,
+                            onCancel = previewUpdater::cancel,
+                            onOpenPermission = {
+                                if (activity == null) activityError = true
+                                else previewUpdater.openUnknownSourcesSettings(activity)
+                            },
+                            onConfirmInstall = {
+                                if (activity == null) activityError = true
+                                else previewUpdater.confirmInstall(activity)
+                            }
+                        )
+                        if (activityError) AccountError("当前无法打开系统页面，请返回应用后重试。")
+                    }
                     SettingsPage.ABOUT -> {
                         val context = LocalContext.current
                         val version = remember(context) {
@@ -351,4 +397,11 @@ private fun SettingsToggle(label: String, detail: String?, checked: Boolean, cha
         MochiSwitch(checked = checked, onCheckedChange = null,
             colors = MochiSwitchDefaults.colors(checkedTrack = c.accent, uncheckedTrack = c.track, thumb = c.bgSolid))
     }
+}
+
+
+private tailrec fun Context.previewActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> if (baseContext === this) null else baseContext.previewActivity()
+    else -> null
 }

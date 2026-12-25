@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.ui.components.FloatingGlassTabBar
+import com.readingtogether.reader.ui.components.LocalLiquidInkCompositionProbe
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import androidx.compose.ui.graphics.Color
@@ -58,6 +59,35 @@ abstract class CollectionInteractionCases {
         }
         screen.onNodeWithText("书架").assertIsSelected()
         screen.runOnIdle { assertEquals(AppTab.SHELF, current) }
+    }
+
+    @Test fun subDetentPagerFramesDoNotRecomposeNavigationInkEachFrame() {
+        var progress by mutableFloatStateOf(.04f)
+        val inkCompositions = java.util.concurrent.atomic.AtomicInteger(0)
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                val backdrop = rememberMochiBackdrop(Color.White)
+                CompositionLocalProvider(LocalLiquidInkCompositionProbe provides { inkCompositions.incrementAndGet(); Unit }) {
+                    Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize().mochiBackdropSource(backdrop).background(Color.White))
+                        FloatingGlassTabBar(AppTab.SHELF, { progress }, backdrop, onSelect = {},
+                            modifier = Modifier.align(Alignment.BottomCenter), pagerIsMoving = { true })
+                    }
+                }
+            }
+        }
+        screen.waitForIdle()
+        val before = inkCompositions.get()
+        assertTrue("Native composition probe must be attached", before > 0)
+        // Ten distinct real Compose state updates all in the same detent;
+        // lens geometry still reads the current value through draw/layout.
+        repeat(10) { n ->
+            screen.runOnIdle { progress = .05f + n * .035f }
+            screen.waitForIdle()
+        }
+        val during = inkCompositions.get() - before
+        assertTrue("Sub-detent motion should not recompose the label row per frame (actual: $during)", during <= 2)
+        screen.onNodeWithText("书架").assertIsSelected()
     }
 
     @Test fun shelfImportOffersRetryThenShowsTheRightBookWithoutPublishingOrEnteringReader() {

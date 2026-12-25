@@ -2,6 +2,7 @@ package com.readingtogether.reader.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,11 +16,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.lerp
@@ -67,7 +70,7 @@ import ui.feice.mochi.theme.MochiGlassStyle
 internal fun CollectionNavHeight(): Dp = if (LocalDensity.current.fontScale > 1.3f) 68.dp else 56.dp
 
 @Composable
-internal fun CollectionNavHeader(title: String, subtitle: String, backdrop: MochiBackdrop,
+internal fun CollectionNavHeader(title: String, subtitle: String, backdrop: MochiBackdrop?,
     modifier: Modifier = Modifier, left: @Composable () -> Unit, right: @Composable () -> Unit) {
     val c = LocalDengyeColors.current
     GlassPanel(modifier.fillMaxWidth(), radius = CollectionNavHeight() / 2f, backdrop = backdrop, strong = true) {
@@ -175,6 +178,10 @@ internal fun Modifier.collectionPanel(radius: Int = 24): Modifier {
 }
 
 
+/** During a real scroll/drag, only small body optics use the matching static
+ * colour/rim. Floating nav and refractive page chrome never use this flag. */
+internal val LocalCollectionMotion = staticCompositionLocalOf { false }
+
 /** Denser editorial toolbar actions. The visual label stays small; taps keep a 44dp target. */
 @Composable
 internal fun CollectionCompactAction(
@@ -184,13 +191,18 @@ internal fun CollectionCompactAction(
     icon: (@Composable () -> Unit)? = null
 ) {
     val c = LocalDengyeColors.current
-    val style = if (optical) MochiButtonStyle.Glass else MochiButtonStyle.Text
+    val moving = LocalCollectionMotion.current
+    val style = when {
+        optical && moving -> MochiButtonStyle.Tonal
+        optical -> MochiButtonStyle.Glass
+        else -> MochiButtonStyle.Text
+    }
     val fg = if (!enabled) c.text3 else if (optical || emphasis) c.text else c.text2
     // Glass-style body controls use Mochi's own isolated solid optical source,
     // not another capture of the scrolling root; no feedback/recursive blur.
     val surface = lerp(c.bgSolid, c.bg, if (c.isDark) .20f else .52f)
     val materials = MochiTheme.materials.let {
-        if (!optical) it else it.copy(control = MochiGlass(style = MochiGlassStyle.Regular,
+        if (!optical || moving) it else it.copy(control = MochiGlass(style = MochiGlassStyle.Regular,
             adaptive = false, tint = surface.copy(alpha = .10f), fallback = surface))
     }
     Box(modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
@@ -226,7 +238,7 @@ internal fun CollectionCompactAction(
 
 /** Real Mochi search field with native focus/cancel animation, inside a compact touch area. */
 @Composable
-internal fun CollectionCompactSearch(value: String, label: String, onChange: (String) -> Unit) {
+internal fun CollectionCompactSearch(value: String, label: String, onChange: (String) -> Unit, onFocus: (Boolean) -> Unit = {}) {
     val focus = LocalFocusManager.current
     val c = LocalDengyeColors.current
     val scheme = MochiTheme.colorScheme
@@ -237,7 +249,8 @@ internal fun CollectionCompactSearch(value: String, label: String, onChange: (St
         motionScheme = MochiTheme.motionScheme, materials = MochiTheme.materials, shadows = MochiTheme.shadows) {
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
             MochiSearchBar(query = value, onQueryChange = onChange, placeholder = label,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.hasFocus) }.focusGroup()
+                    .semantics { contentDescription = label },
                 height = if (LocalDensity.current.fontScale > 1.3f) 44.dp else 36.dp,
                 onSearch = { focus.clearFocus() }, onCancel = { focus.clearFocus() })
         }

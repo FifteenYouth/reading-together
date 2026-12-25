@@ -49,6 +49,7 @@
 - **版本交付与真机测试铁律（必做）**：
   - 用户每次测试版本时，习惯直接双击 [`android/双击安装到手机.bat`](./android/双击安装到手机.bat)（调用 [`android/install-only.ps1`](./android/install-only.ps1)）推送 APK 到真机。
   - **每次完成 Android 代码改动后，交付前必须执行 `android/run-android.ps1 -Task assemblePreview` 刷新 `app-preview.apk`**，确保用户双击推送脚本即可直接测试最新版本（勿只编 `assembleDebug` 而把 `app-preview.apk` 留在旧版本）。
+  - **公共 `.preview3` 测试更新频道**仅在显式启用且使用既有测试签名时构建，按 [Android 测试频道与更新交付](./docs/android-preview-updates.md) 生成 GitHub Release 资产；默认本机构建保持原约定，不发布普通或随机签名的 APK。
   - 若用户需要直接一键重编并推送，对应脚本为 [`android/双击编译并安装.bat`](./android/双击编译并安装.bat)（`run-android.ps1 -Task assemblePreview -Install`）。
   - `install-only.ps1` 应自动比较 `app-preview.apk` 与 `app-debug.apk` 的修改时间并推送**最新**构建产物，防止误推旧包。
 - 优先使用**实体安卓手机 USB 调试**，不安装重型 Android 模拟器（既省 15–20 GB 空间，也能验证真实 120Hz 手感）。

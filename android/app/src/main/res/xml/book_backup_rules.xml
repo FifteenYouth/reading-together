@@ -2,4 +2,6 @@
 <!-- Exclude the book payloads, covers and on-device index, not unrelated user preferences. -->
 <full-backup-content>
     <exclude domain="file" path="dengye_books/" />
+    <!-- Installer session IDs/nonces apply to this device only. -->
+    <exclude domain="sharedpref" path="preview_update_state.xml" />
 </full-backup-content>

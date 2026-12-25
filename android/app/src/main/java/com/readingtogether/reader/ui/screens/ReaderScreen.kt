@@ -13,6 +13,7 @@ import android.text.TextPaint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -65,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -160,6 +162,7 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -181,6 +184,28 @@ private data class CachedPageBitmap(
     val key: String,
     val bitmap: Bitmap
 )
+
+/** Keep recently visited illustration data bounded without recycling a bitmap that
+ * an existing Canvas/display list or a native render worker may still hold. */
+internal fun trimReaderImageCache(
+    images: MutableMap<String, Bitmap>,
+    protectedKeys: Set<String>,
+    budgetBytes: Long = 24L * 1024L * 1024L
+): Boolean {
+    var retained = images.values.sumOf { it.allocationByteCount.toLong() }
+    if (retained <= budgetBytes) return false
+    var removed = false
+    val entries = images.entries.iterator()
+    while (retained > budgetBytes && entries.hasNext()) {
+        val entry = entries.next()
+        if (entry.key !in protectedKeys) {
+            retained -= entry.value.allocationByteCount.toLong()
+            entries.remove()
+            removed = true
+        }
+    }
+    return removed
+}
 
 private data class ActiveSelectionState(
     val chapterIndex: Int,
@@ -379,7 +404,7 @@ fun ReaderScreen(
     }
 
     val epubPath = document?.epubFilePath
-    val imageCache = remember(book.id) { mutableMapOf<String, Bitmap>() }
+    val imageCache = remember(book.id) { linkedMapOf<String, Bitmap>() }
     var imageRefreshTick by remember { mutableIntStateOf(0) }
 
     Box(modifier = Modifier.fillMaxSize().background(paper.bgColor)) {
@@ -497,7 +522,8 @@ fun ReaderScreen(
                             bookId = doc.bookId, chapter = chapter,
                             contentWidthPx = contentWidthPx, contentHeightPx = contentHeightPx,
                             density = density.density, scaledDensity = scaledD,
-                            config = typography, context = context, horizontalPaddingPx = hPadPx
+                            config = typography, context = context, horizontalPaddingPx = hPadPx,
+                            checkCancelled = { coroutineContext.ensureActive() }
                         )
                     }
                 val computed = try {
@@ -669,7 +695,9 @@ fun ReaderScreen(
                 if (epubPath == null || currentPage == null) return@LaunchedEffect
                 var loadedAny = false
                 for (img in currentPage.images) {
-                    if (!imageCache.containsKey(img.zipEntryPath)) {
+                    val cached = imageCache.remove(img.zipEntryPath)
+                    if (cached != null) imageCache[img.zipEntryPath] = cached
+                    else {
                         val bmp = repository.loadBitmapFromEpub(epubPath, img.zipEntryPath, contentWidthPx.roundToInt())
                         if (bmp != null) {
                             imageCache[img.zipEntryPath] = bmp
@@ -677,7 +705,10 @@ fun ReaderScreen(
                         }
                     }
                 }
-                if (loadedAny) imageRefreshTick++
+                val protectedImages = listOfNotNull(currentPage, prevPage, nextPage)
+                    .flatMap { it.images }.mapTo(hashSetOf()) { it.zipEntryPath }
+                val trimmed = trimReaderImageCache(imageCache, protectedImages)
+                if (loadedAny || trimmed) imageRefreshTick++
             }
 
             LaunchedEffect(safeChapterIdx, safePageIdx, didInitialAnchor, curPages.size) {
@@ -811,9 +842,21 @@ fun ReaderScreen(
                 }
             ) {
                 if (turnMode == PageTurnMode.SIMULATION) {
+                    key(fullWidthPx, fullHeightPx) {
                     val curlRenderer = remember { PageCurlRenderer() }
-                    val curlTouchX = remember { Animatable(fullWidthPx) }
-                    val curlTouchY = remember { Animatable(fullHeightPx) }
+                    // Pointer samples update draw state synchronously; spawning paired snapTo
+                    // coroutines for every touch event caused contention with the release spring.
+                    var curlTouchX by remember { mutableFloatStateOf(fullWidthPx) }
+                    var curlTouchY by remember { mutableFloatStateOf(fullHeightPx) }
+                    val turnScope = rememberCoroutineScope()
+                    suspend fun animateCurlX(target: Float, millis: Int) =
+                        animate(curlTouchX, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            curlTouchX = value
+                        }
+                    suspend fun animateCurlY(target: Float, millis: Int) =
+                        animate(curlTouchY, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            curlTouchY = value
+                        }
                     var curlDirection by remember { mutableStateOf(CurlDirection.NONE) }
                     var curlCornerY by remember { mutableFloatStateOf(fullHeightPx) }
                     var clampSpineForCurl by remember { mutableStateOf(true) }
@@ -827,27 +870,53 @@ fun ReaderScreen(
                     var prevPageBmp by remember { mutableStateOf<CachedPageBitmap?>(null) }
                     var nextPageBmp by remember { mutableStateOf<CachedPageBitmap?>(null) }
 
-                    val latestCurBmp by rememberUpdatedState(curPageBmp)
-                    val latestPrevBmp by rememberUpdatedState(prevPageBmp)
-                    val latestNextBmp by rememberUpdatedState(nextPageBmp)
-
+                    val showsClock = (typography.showHeader &&
+                        (typography.headerLeft == HeaderSlot.TIME || typography.headerRight == HeaderSlot.TIME)) ||
+                        (typography.showFooter && listOf(typography.footerLeft, typography.footerCenter, typography.footerRight)
+                            .contains(FooterSlot.TIME))
+                    val bitmapClock = if (showsClock) clockText else ""
+                    // Observe mutation of the non-state image cache, while identifying
+                    // only this page's image contents for a render key.
+                    @Suppress("UNUSED_EXPRESSION")
+                    imageRefreshTick
                     fun bmpKey(pg: LaidOutPage?): String? {
                         if (pg == null) return null
+                        val pageImageHash = pg.images.fold(1) { hash, placement ->
+                            val bitmap = imageCache[placement.zipEntryPath]
+                            31 * hash + (bitmap?.let { System.identityHashCode(it) + it.generationId } ?: 0)
+                        }
                         val annHash = annotationsByChapter[pg.chapterIndex]?.hashCode() ?: 0
                         val crHash = if (coReadEnabled) coReadByChapter[pg.chapterIndex]?.hashCode() ?: 0 else -1
-                        val bgHash = "${typography.customBgImagePath}_${typography.customBgDarkMode}_${typography.customBgScrimAlpha}".hashCode()
+                        val bgHash = "${typography.customBgImagePath}_${typography.customBgDarkMode}_${typography.customBgScrimAlpha}_${customBgBitmap?.generationId}".hashCode()
                         val hfHash = "${typography.showHeader}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
-                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${typography.paper.key}_${clockText}_${wInt}_${hInt}_${imageRefreshTick}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
+                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${pg.startCharOffset}_${pg.endCharOffset}_${pg.totalPagesInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${paper.key}_${bitmapClock}_${wInt}_${hInt}_${scaledD}_${pageImageHash}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
                     }
 
                     val curKey = bmpKey(currentPage)
                     val prevKey = bmpKey(prevPage)
                     val nextKey = bmpKey(nextPage)
-                    LaunchedEffect(curKey, prevKey, nextKey) {
-                        if (currentPage == null || curKey == null) return@LaunchedEffect
-                        val existingCur = curPageBmp
-                        val existingPrev = prevPageBmp
-                        val existingNext = nextPageBmp
+                    // Hold the accepted current/target frames for the duration of a curl.
+                    // Minute ticks or arriving image/annotation content cannot interrupt the
+                    // gesture; after commit/cancel the exact current keys are rendered again.
+                    val activeCurl = curlDirection != CurlDirection.NONE
+                    val validCurBitmap = curPageBmp?.takeIf { activeCurl || it.key == curKey }
+                    val validPrevBitmap = prevPageBmp?.takeIf { curlDirection == CurlDirection.PREV || it.key == prevKey }
+                    val validNextBitmap = nextPageBmp?.takeIf { curlDirection == CurlDirection.NEXT || it.key == nextKey }
+                    val latestCurBmp by rememberUpdatedState(validCurBitmap)
+                    val latestPrevBmp by rememberUpdatedState(validPrevBitmap)
+                    val latestNextBmp by rememberUpdatedState(validNextBitmap)
+                    LaunchedEffect(curKey, prevKey, nextKey, activeCurl) {
+                        if (activeCurl || currentPage == null || curKey == null) return@LaunchedEffect
+                        // Keep only bitmaps for the three actual positions. A stale previous
+                        // page bitmap must never masquerade as a newly selected current page.
+                        val existing = listOfNotNull(curPageBmp, prevPageBmp, nextPageBmp)
+                            .filter { it.key in listOf(curKey, prevKey, nextKey) }
+                        curPageBmp = existing.firstOrNull { it.key == curKey }
+                        nextPageBmp = existing.firstOrNull { it.key == nextKey }
+                        prevPageBmp = existing.firstOrNull { it.key == prevKey }
+                        val requiredImages = listOfNotNull(currentPage, nextPage, prevPage)
+                            .flatMap { it.images }.mapTo(hashSetOf()) { it.zipEntryPath }
+                        val imagesSnapshot = requiredImages.mapNotNull { path -> imageCache[path]?.let { path to it } }.toMap()
 
                         suspend fun ensureBmp(pg: LaidOutPage?, key: String?, existing: CachedPageBitmap?): CachedPageBitmap? {
                             if (pg == null || key == null) return null
@@ -861,21 +930,23 @@ fun ReaderScreen(
                                     progressPercent = pagePercent(pg),
                                     pageLabel = formatPageLabel(pg),
                                     clockText = clockText, typography = typography,
-                                    imageCache = imageCache, context = context,
+                                    imageCache = imagesSnapshot, context = context,
                                     density = density.density, scaledDensity = scaledD,
                                     chapterAnnotations = annotationsByChapter[pg.chapterIndex].orEmpty(),
                                     chapterCoReadAnnotations = coReadByChapter[pg.chapterIndex].orEmpty(),
                                     coReadEnabled = coReadEnabled,
                                     customBgBitmap = customBgBitmap
                                 )
+                                // Prepares native texture upload before the first animated frame.
+                                bmp.prepareToDraw()
                                 CachedPageBitmap(key, bmp)
                             }
                         }
 
                         try {
-                            ensureBmp(currentPage, curKey, existingCur)?.let { curPageBmp = it }
-                            prevPageBmp = ensureBmp(prevPage, prevKey, existingPrev)
-                            nextPageBmp = ensureBmp(nextPage, nextKey, existingNext)
+                            ensureBmp(currentPage, curKey, curPageBmp)?.let { curPageBmp = it }
+                            nextPageBmp = ensureBmp(nextPage, nextKey, nextPageBmp)
+                            prevPageBmp = ensureBmp(prevPage, prevKey, prevPageBmp)
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -913,7 +984,8 @@ fun ReaderScreen(
 
                     fun animateCurlTurn(delta: Int, fromY: Float) {
                         if (isAnimatingCurl || latestCurPage == null) return
-                        val hasTarget = if (delta > 0) (latestNextPage != null && latestNextBmp != null) else (latestPrevPage != null && latestPrevBmp != null)
+                        val hasTarget = latestCurBmp != null && if (delta > 0) (latestNextPage != null && latestNextBmp != null)
+                            else (latestPrevPage != null && latestPrevBmp != null)
                         if (!hasTarget) {
                             // Prefetch/bitmap creation is optional. A quick boundary turn should
                             // request the real neighboring chapter, not claim the book has ended.
@@ -924,27 +996,27 @@ fun ReaderScreen(
                         clampSpineForCurl = false
                         val corner = if (fromY < fullHeightPx * 0.40f) 0f else fullHeightPx
                         curlCornerY = corner
-                        scope.launch {
+                        turnScope.launch {
                             if (delta > 0) {
                                 curlDirection = CurlDirection.NEXT
                                 val startY = if (corner > 1f) (fullHeightPx - 36f * density.density) else (36f * density.density)
-                                curlTouchX.snapTo(fullWidthPx * 0.94f)
-                                curlTouchY.snapTo(startY)
-                                val jobX = launch { curlTouchX.animateTo(-fullWidthPx * 0.96f, tween(340, easing = FastOutSlowInEasing)) }
+                                curlTouchX = fullWidthPx * 0.94f
+                                curlTouchY = startY
+                                val jobX = launch { animateCurlX(-fullWidthPx * 0.96f, 340) }
                                 val midArcY = if (corner > 1f) fullHeightPx * 0.72f else fullHeightPx * 0.28f
-                                curlTouchY.animateTo(midArcY, tween(150, easing = FastOutSlowInEasing))
-                                curlTouchY.animateTo(if (corner > 1f) fullHeightPx - 18f else 18f, tween(190, easing = FastOutSlowInEasing))
+                                animateCurlY(midArcY, 150)
+                                animateCurlY(if (corner > 1f) fullHeightPx - 18f else 18f, 190)
                                 jobX.join()
                                 commitNextSynchronously()
                             } else {
                                 curlDirection = CurlDirection.PREV
                                 val startY = if (corner > 1f) fullHeightPx - 20f else 20f
-                                curlTouchX.snapTo(-fullWidthPx * 0.96f)
-                                curlTouchY.snapTo(startY)
-                                val jobX = launch { curlTouchX.animateTo(fullWidthPx, tween(320, easing = FastOutSlowInEasing)) }
+                                curlTouchX = -fullWidthPx * 0.96f
+                                curlTouchY = startY
+                                val jobX = launch { animateCurlX(fullWidthPx, 320) }
                                 val midArcY = if (corner > 1f) fullHeightPx * 0.76f else fullHeightPx * 0.24f
-                                curlTouchY.animateTo(midArcY, tween(140, easing = FastOutSlowInEasing))
-                                curlTouchY.animateTo(if (corner > 1f) fullHeightPx - 12f else 12f, tween(180, easing = FastOutSlowInEasing))
+                                animateCurlY(midArcY, 140)
+                                animateCurlY(if (corner > 1f) fullHeightPx - 12f else 12f, 180)
                                 jobX.join()
                                 commitPrevSynchronously()
                             }
@@ -1107,6 +1179,7 @@ fun ReaderScreen(
                                         }
 
                                         2 -> {
+                                            try {
                                             // ===== 120Hz 真 3D 仿真拖拽翻页 =====
                                             if (latestActiveFootnote != null) activeFootnote = null
                                             if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) {
@@ -1119,7 +1192,7 @@ fun ReaderScreen(
                                             curlCornerY = corner
 
                                             fun updateCurl(curPos: Offset) {
-                                                if (activeDir == CurlDirection.NONE && abs(dragAccumX) > 4f) {
+                                                if (activeDir == CurlDirection.NONE && latestCurBmp != null && abs(dragAccumX) > 4f) {
                                                     if (dragAccumX < 0f && latestNextPage != null && latestNextBmp != null) {
                                                         activeDir = CurlDirection.NEXT
                                                         curlDirection = CurlDirection.NEXT
@@ -1133,10 +1206,8 @@ fun ReaderScreen(
                                                 if (activeDir == CurlDirection.NEXT) {
                                                     val targetX = if (downPos.x > fullWidthPx * 0.72f) curPos.x else (fullWidthPx + dragAccumX * 1.15f)
                                                     val targetY = curPos.y.coerceIn(14f, fullHeightPx - 14f)
-                                                    scope.launch {
-                                                        curlTouchX.snapTo(targetX.coerceIn(-fullWidthPx * 0.90f, fullWidthPx - 1f))
-                                                        curlTouchY.snapTo(targetY)
-                                                    }
+                                                    curlTouchX = targetX.coerceIn(-fullWidthPx * 0.90f, fullWidthPx - 1f)
+                                                    curlTouchY = targetY
                                                 } else if (activeDir == CurlDirection.PREV) {
                                                     val rawTravel = if (downPos.x < fullWidthPx * 0.35f) curPos.x else dragAccumX
                                                     val progress = (rawTravel / fullWidthPx).coerceIn(0f, 1f)
@@ -1146,10 +1217,8 @@ fun ReaderScreen(
                                                         if (corner > 1f) fullHeightPx - 14f else fullHeightPx * 0.52f
                                                     )
                                                     clampSpineForCurl = false
-                                                    scope.launch {
-                                                        curlTouchX.snapTo(targetX)
-                                                        curlTouchY.snapTo(targetY)
-                                                    }
+                                                    curlTouchX = targetX
+                                                    curlTouchY = targetY
                                                 }
                                             }
                                             updateCurl(lastPos)
@@ -1177,20 +1246,20 @@ fun ReaderScreen(
                                             }
                                             isAnimatingCurl = true
                                             clampSpineForCurl = false
-                                            scope.launch {
+                                            turnScope.launch {
                                                 when (activeDir) {
                                                     CurlDirection.NEXT -> {
                                                         val fastLeftFlick = lastDragDx < -14f * density.density && dragAccumX < -fullWidthPx * 0.06f
                                                         val pullingBackRight = lastDragDx > 5f * density.density
                                                         val commit = !pullingBackRight && (dragAccumX < -fullWidthPx * 0.26f || fastLeftFlick)
                                                         if (commit && latestNextBmp != null) {
-                                                            val jx = launch { curlTouchX.animateTo(-0.98f * fullWidthPx, tween(280, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(if (corner > 1f) corner - 18f else 18f, tween(280, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(-0.98f * fullWidthPx, 280) }
+                                                            animateCurlY(if (corner > 1f) corner - 18f else 18f, 280)
                                                             jx.join()
                                                             commitNextSynchronously()
                                                         } else {
-                                                            val jx = launch { curlTouchX.animateTo(fullWidthPx, tween(230, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(corner, tween(230, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(fullWidthPx, 230) }
+                                                            animateCurlY(corner, 230)
                                                             jx.join()
                                                             curlDirection = CurlDirection.NONE
                                                         }
@@ -1202,13 +1271,13 @@ fun ReaderScreen(
                                                         val pullingBackLeft = lastDragDx < -5f * density.density
                                                         val commit = !pullingBackLeft && (progress > 0.28f || fastRightFlick)
                                                         if (commit && latestPrevBmp != null) {
-                                                            val jx = launch { curlTouchX.animateTo(fullWidthPx, tween(260, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(corner, tween(260, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(fullWidthPx, 260) }
+                                                            animateCurlY(corner, 260)
                                                             jx.join()
                                                             commitPrevSynchronously()
                                                         } else {
-                                                            val jx = launch { curlTouchX.animateTo(-0.96f * fullWidthPx, tween(240, easing = FastOutSlowInEasing)) }
-                                                            curlTouchY.animateTo(if (corner > 1f) corner - 14f else 14f, tween(240, easing = FastOutSlowInEasing))
+                                                            val jx = launch { animateCurlX(-0.96f * fullWidthPx, 240) }
+                                                            animateCurlY(if (corner > 1f) corner - 14f else 14f, 240)
                                                             jx.join()
                                                             curlDirection = CurlDirection.NONE
                                                         }
@@ -1217,23 +1286,26 @@ fun ReaderScreen(
                                                 }
                                                 isAnimatingCurl = false
                                             }
+                                            } finally {
+                                                if (!isAnimatingCurl) curlDirection = CurlDirection.NONE
+                                            }
                                         }
                                     }
                                 }
                             }
                     ) {
-                        val cb = curPageBmp?.bitmap
-                        val nb = nextPageBmp?.bitmap
-                        val pb = prevPageBmp?.bitmap
+                        val cb = validCurBitmap?.bitmap
+                        val nb = validNextBitmap?.bitmap
+                        val pb = validPrevBitmap?.bitmap
                         if (cb != null) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val nc = drawContext.canvas.nativeCanvas
                                 when {
                                     curlDirection == CurlDirection.NEXT && nb != null -> {
-                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX.value, curlTouchY.value, curlCornerY, cb, nb, paper, density.density, clampSpineForCurl)
+                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX, curlTouchY, curlCornerY, cb, nb, paper, density.density, clampSpineForCurl)
                                     }
                                     curlDirection == CurlDirection.PREV && pb != null -> {
-                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX.value, curlTouchY.value, curlCornerY, pb, cb, paper, density.density, clampSpineForCurl)
+                                        curlRenderer.drawCurledPage(nc, size.width, size.height, curlTouchX, curlTouchY, curlCornerY, pb, cb, paper, density.density, clampSpineForCurl)
                                     }
                                     else -> nc.drawBitmap(cb, 0f, 0f, null)
                                 }
@@ -1242,6 +1314,7 @@ fun ReaderScreen(
                             FullVectorPageSheet(currentPage, doc.title, currentPct, formatPageLabel(currentPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                         }
                     }
+                    } // keyed curl render/gesture scope
                 } else if (turnMode == PageTurnMode.SCROLL) {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safePageIdx)
                     LaunchedEffect(safeChapterIdx) { listState.scrollToItem(0) }
@@ -1373,19 +1446,28 @@ fun ReaderScreen(
                     }
                 } else {
                     // ===== 覆盖 / 平移 模式：统一 awaitEachGesture 状态机 + 自由滑动选字 =====
-                    val dragOffsetPx = remember { Animatable(0f) }
+                    key(turnMode, fullWidthPx, fullHeightPx) {
+                    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+                    var turnPreview by remember { mutableIntStateOf(0) }
                     var isAnimatingTurn by remember { mutableStateOf(false) }
+                    val turnScope = rememberCoroutineScope()
+                    suspend fun animateTurnOffset(target: Float, millis: Int) =
+                        animate(dragOffsetPx, target, animationSpec = tween(millis, easing = FastOutSlowInEasing)) { value, _ ->
+                            dragOffsetPx = value
+                        }
 
                     fun animateTurn(delta: Int) {
                         if (isAnimatingTurn || latestCurPage == null) return
                         val hasTarget = if (delta > 0) latestNextPage != null else latestPrevPage != null
                         if (!hasTarget) { latestStepPage(delta); return }
                         isAnimatingTurn = true
-                        scope.launch {
+                        turnPreview = delta
+                        turnScope.launch {
                             val target = if (delta > 0) -fullWidthPx else fullWidthPx
-                            dragOffsetPx.animateTo(target, tween(durationMillis = 230, easing = FastOutSlowInEasing))
+                            animateTurnOffset(target, 230)
                             latestStepPage(delta)
-                            dragOffsetPx.snapTo(0f)
+                            dragOffsetPx = 0f
+                            turnPreview = 0
                             isAnimatingTurn = false
                         }
                     }
@@ -1486,17 +1568,17 @@ fun ReaderScreen(
                                             }
                                         }
                                         2 -> {
+                                            try {
                                             if (latestActiveFootnote != null) activeFootnote = null
                                             if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showPanel = false; showLibraryDrawer = false }
                                             var accum = lastPos.x - downPos.x
-                                            scope.launch {
-                                                val bounded = when {
-                                                    accum < 0f && latestNextPage == null -> accum * 0.25f
-                                                    accum > 0f && latestPrevPage == null -> accum * 0.25f
-                                                    else -> accum
-                                                }.coerceIn(-fullWidthPx, fullWidthPx)
-                                                dragOffsetPx.snapTo(bounded)
-                                            }
+                                            val firstOffset = when {
+                                                accum < 0f && latestNextPage == null -> accum * 0.25f
+                                                accum > 0f && latestPrevPage == null -> accum * 0.25f
+                                                else -> accum
+                                            }.coerceIn(-fullWidthPx, fullWidthPx)
+                                            turnPreview = if (firstOffset < 0f) 1 else if (firstOffset > 0f) -1 else 0
+                                            dragOffsetPx = firstOffset
                                             while (true) {
                                                 val event = awaitPointerEvent()
                                                 val ch = event.changes.firstOrNull { it.id == downId } ?: break
@@ -1509,33 +1591,38 @@ fun ReaderScreen(
                                                     accum > 0f && latestPrevPage == null -> accum * 0.25f
                                                     else -> accum
                                                 }.coerceIn(-fullWidthPx, fullWidthPx)
-                                                scope.launch { dragOffsetPx.snapTo(bounded) }
+                                                turnPreview = if (bounded < 0f) 1 else if (bounded > 0f) -1 else 0
+                                                dragOffsetPx = bounded
                                             }
                                             val threshold = fullWidthPx * 0.16f
-                                            scope.launch {
-                                                isAnimatingTurn = true
+                                            isAnimatingTurn = true
+                                            turnScope.launch {
                                                 when {
                                                     accum < -threshold && latestNextPage != null -> {
-                                                        dragOffsetPx.animateTo(-fullWidthPx, tween(220, easing = FastOutSlowInEasing))
+                                                        animateTurnOffset(-fullWidthPx, 220)
                                                         latestStepPage(1)
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                     }
                                                     accum > threshold && latestPrevPage != null -> {
-                                                        dragOffsetPx.animateTo(fullWidthPx, tween(220, easing = FastOutSlowInEasing))
+                                                        animateTurnOffset(fullWidthPx, 220)
                                                         latestStepPage(-1)
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                     }
                                                     accum < -threshold -> {
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                         latestStepPage(1)
                                                     }
                                                     accum > threshold -> {
-                                                        dragOffsetPx.snapTo(0f)
+                                                        dragOffsetPx = 0f
                                                         latestStepPage(-1)
                                                     }
-                                                    else -> dragOffsetPx.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                                                    else -> animateTurnOffset(0f, 200)
                                                 }
+                                                turnPreview = 0
                                                 isAnimatingTurn = false
+                                            }
+                                            } finally {
+                                                if (!isAnimatingTurn) { dragOffsetPx = 0f; turnPreview = 0 }
                                             }
                                         }
                                     }
@@ -1543,10 +1630,10 @@ fun ReaderScreen(
                             }
                     ) {
                         val isCover = turnMode == PageTurnMode.COVER
-                        if (nextPage != null) {
+                        if (nextPage != null && turnPreview > 0) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     alpha = if (dx < 0f) 1f else 0f
                                     translationX = if (isCover) 0f else fullWidthPx + dx
                                 }.background(paper.bgColor)
@@ -1557,7 +1644,7 @@ fun ReaderScreen(
                         if (currentPage != null) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     translationX = when { dx < 0f -> dx; dx > 0f && !isCover -> dx; else -> 0f }
                                 }.background(paper.bgColor)
                             ) {
@@ -1565,16 +1652,16 @@ fun ReaderScreen(
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
-                                            .graphicsLayer { alpha = if (dragOffsetPx.value < -2f) 1f else 0f }
+                                            .graphicsLayer { alpha = if (dragOffsetPx < -2f) 1f else 0f }
                                             .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = if (paper.isDark) 0.45f else 0.16f), Color.Transparent)))
                                     )
                                 }
                             }
                         }
-                        if (prevPage != null) {
+                        if (prevPage != null && turnPreview < 0) {
                             Box(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val dx = dragOffsetPx.value
+                                    val dx = dragOffsetPx
                                     alpha = if (dx > 0f) 1f else 0f
                                     translationX = dx - fullWidthPx
                                 }.background(paper.bgColor)
@@ -1583,13 +1670,14 @@ fun ReaderScreen(
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
-                                            .graphicsLayer { alpha = if (dragOffsetPx.value > 2f) 1f else 0f }
+                                            .graphicsLayer { alpha = if (dragOffsetPx > 2f) 1f else 0f }
                                             .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = if (paper.isDark) 0.45f else 0.16f), Color.Transparent)))
                                     )
                                 }
                             }
                         }
                     }
+                    } // keyed vector render/gesture scope
                 }
             } // end hazeSource
 

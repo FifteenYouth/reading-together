@@ -2,7 +2,7 @@ package com.readingtogether.reader.ui.components
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -41,6 +41,8 @@ import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGraphics
 import ui.feice.mochi.theme.MochiGraphicsLevel
 import ui.feice.mochi.shape.MochiCapsule
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /** The indicator follows the same continuous page coordinate for both page swipes and bar scrubbing. */
 internal fun lensBounds(width: Float, height: Float, count: Int, page: Float, rtl: Boolean, motion: Boolean): Rect {
@@ -56,6 +58,37 @@ internal fun lensBounds(width: Float, height: Float, count: Int, page: Float, rt
     return Rect(center - halfWidth, height / 2 - halfHeight, center + halfWidth, height / 2 + halfHeight)
 }
 
+/** Pure selection of the optical coordinate. A pending release is held until
+ * the pager actually settles, avoiding a one-frame return to the old detent. */
+internal fun resolveLiquidPosition(finger: Float, pending: Int, release: Float, page: Float): Float = when {
+    finger.isFinite() -> finger
+    pending >= 0 -> release
+    else -> page
+}
+
+private class LensInteraction(initialPage: Int) {
+    var finger by mutableFloatStateOf(Float.NaN)
+    var pending by mutableIntStateOf(-1)
+    var release by mutableFloatStateOf(initialPage.toFloat())
+    var releasing by mutableStateOf(false)
+    var detent: Int = initialPage
+    var releaseJob: Job? = null
+    var generation = 0
+
+    fun cancelRelease() {
+        generation++
+        releaseJob?.cancel()
+        releaseJob = null
+        releasing = false
+        pending = -1
+    }
+
+    fun position(page: Float) = resolveLiquidPosition(finger, pending, release, page)
+}
+
+/** Optional native/instrumentation probe; no frame logging or counter when absent. */
+internal val LocalLiquidInkCompositionProbe = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /** A real refracted tray with an independently moving lens (both sample the page, never themselves). */
 @Composable
 fun FloatingGlassTabBar(
@@ -63,7 +96,8 @@ fun FloatingGlassTabBar(
     pagerProgressProvider: () -> Float,
     backdrop: MochiBackdrop,
     onSelect: (AppTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pagerIsMoving: () -> Boolean = { false }
 ) {
     val colors = LocalDengyeColors.current
     val tabs = AppTab.entries
@@ -85,42 +119,58 @@ fun FloatingGlassTabBar(
             BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
                 val w = constraints.maxWidth.toFloat()
                 val h = constraints.maxHeight.toFloat()
-                var finger by remember { mutableFloatStateOf(Float.NaN) }
-                // On release the lens stays on the chosen detent until the pager catches up;
-                // no flash back to the page the drag began on.
-                var pending by remember { mutableStateOf<Int?>(null) }
-                var detent by remember { mutableIntStateOf(settledTab.ordinal) }
-                LaunchedEffect(settledTab, pending) {
-                    if (pending == settledTab.ordinal) pending = null
+                val scope = rememberCoroutineScope()
+                val interaction = remember { LensInteraction(settledTab.ordinal) }
+                val linkedPage = rememberUpdatedState(pagerProgressProvider)
+                val linkedMotion = rememberUpdatedState(pagerIsMoving)
+                val latestSettled = rememberUpdatedState(settledTab.ordinal)
+                val latestSelect = rememberUpdatedState(onSelect)
+                LaunchedEffect(settledTab, interaction.pending, interaction.releasing) {
+                    if (!interaction.releasing && interaction.pending == settledTab.ordinal) interaction.pending = -1
                 }
-                val linkedPage by rememberUpdatedState(pagerProgressProvider)
-                val position = when {
-                    !finger.isNaN() -> finger
-                    pending != null -> pending!!.toFloat()
-                    else -> linkedPage()
+                // Only draw/layout observes continuous position and bounds. Composition
+                // observes the rounded detent and a motion boolean, never every offset.
+                // The pager already animates its offset; springing that moving value a
+                // second time creates lag and restarts animation on every frame.
+                val boundsState = remember(w, h, rtl, motion, interaction) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        lensBounds(w, h, tabs.size, interaction.position(linkedPage.value()), rtl, motion)
+                    }
                 }
-                val smooth by animateFloatAsState(position, spring(dampingRatio = 0.79f, stiffness = 510f), label = "liquidLens")
-                val geometry = { lensBounds(w, h, tabs.size, if (motion) smooth else position, rtl, motion) }
-                // Bounds are already in physical pixels (including RTL mirroring).
+                val geometry = remember(boundsState) { { boundsState.value } }
+                val hold = remember(w, h) { val area = Rect(0f, 0f, w, h); { area } }
+                val side = remember(h) { { h } }
+                val corner = remember(boundsState) { { boundsState.value.height * 0.5f } }
+                val selectedVisual by remember(interaction) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        interaction.position(linkedPage.value()).roundToInt().coerceIn(tabs.indices)
+                    }
+                }
+                val moving by remember(motion, interaction) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        val page = linkedPage.value()
+                        motion && (interaction.finger.isFinite() || interaction.releasing || linkedMotion.value() ||
+                            abs(page - page.roundToInt()) > .008f)
+                    }
+                }
+                // Bounds are already physical pixels (including RTL mirroring).
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     MochiMorphGlassSurface(
-                    bounds = geometry, cornerRadiusPx = { geometry().height * 0.5f },
-                    hold = { Rect(0f, 0f, w, h) },
-                    holdRecipeSidePx = { h }, shadowScale = { 0.36f },
-                    inMotion = motion && (!finger.isNaN() || abs(smooth - position) > 0.008f),
-                    interactiveGlow = true, backdrop = backdrop, material = lens,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Box(Modifier.fillMaxSize().background(colors.accent.copy(alpha = if (colors.isDark) 0.13f else 0.075f)))
-                }
+                        bounds = geometry, cornerRadiusPx = corner,
+                        hold = hold, holdRecipeSidePx = side, shadowScale = { 0.36f },
+                        inMotion = moving, interactiveGlow = true, backdrop = backdrop, material = lens,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(Modifier.fillMaxSize().background(colors.accent.copy(alpha = if (colors.isDark) 0.13f else 0.075f)))
+                    }
                 }
                 val count = tabs.size
                 val drag = rememberDraggableState { delta ->
-                    if (!finger.isNaN() && w > 0) {
-                        finger = (finger + delta * count / w * (if (rtl) -1 else 1)).coerceIn(0f, count - 1f)
-                        val next = finger.roundToInt()
-                        if (next != detent) {
-                            detent = next
+                    if (interaction.finger.isFinite() && w > 0) {
+                        interaction.finger = (interaction.finger + delta * count / w * (if (rtl) -1 else 1)).coerceIn(0f, count - 1f)
+                        val next = interaction.finger.roundToInt()
+                        if (next != interaction.detent) {
+                            interaction.detent = next
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     }
@@ -128,30 +178,52 @@ fun FloatingGlassTabBar(
                 Row(Modifier.fillMaxSize().selectableGroup().draggable(
                     state = drag, orientation = Orientation.Horizontal,
                     onDragStarted = { start ->
-                        pending = null
+                        interaction.cancelRelease()
                         val x = if (rtl) w - start.x else start.x
-                        finger = (x / w.coerceAtLeast(1f) * count - 0.5f).coerceIn(0f, count - 1f)
-                        detent = finger.roundToInt()
+                        interaction.finger = (x / w.coerceAtLeast(1f) * count - 0.5f).coerceIn(0f, count - 1f)
+                        interaction.detent = interaction.finger.roundToInt()
                     },
                     onDragStopped = {
-                        if (!finger.isNaN()) {
-                            val chosen = finger.roundToInt().coerceIn(0, tabs.lastIndex)
-                            pending = if (chosen == settledTab.ordinal) null else chosen
-                            finger = Float.NaN
-                            onSelect(tabs[chosen])
+                        if (interaction.finger.isFinite()) {
+                            val from = interaction.finger
+                            val chosen = from.roundToInt().coerceIn(0, tabs.lastIndex)
+                            interaction.cancelRelease()
+                            val generation = interaction.generation
+                            interaction.release = if (motion) from else chosen.toFloat()
+                            interaction.pending = chosen
+                            interaction.releasing = motion && abs(from - chosen) > .001f
+                            interaction.finger = Float.NaN
+                            latestSelect.value(tabs[chosen])
+                            if (interaction.releasing) {
+                                interaction.releaseJob = scope.launch {
+                                    try {
+                                        animate(from, chosen.toFloat(), animationSpec = spring(dampingRatio = .79f, stiffness = 510f)) { value, _ ->
+                                            if (interaction.generation == generation) interaction.release = value
+                                        }
+                                    } finally {
+                                        if (interaction.generation == generation) {
+                                            interaction.release = chosen.toFloat()
+                                            interaction.releasing = false
+                                            if (latestSettled.value == chosen) interaction.pending = -1
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 )) {
+                    LocalLiquidInkCompositionProbe.current?.let { observer -> SideEffect { observer() } }
                     tabs.forEachIndexed { i, tab ->
                         val selected = settledTab == tab
-                        val lit = i == position.roundToInt()
+                        val lit = i == selectedVisual
                         val tint by animateColorAsState(if (lit) colors.accent else colors.text2, label = "tabInk")
                         Column(
                             Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                                 .selectable(selected = selected, role = Role.Tab) {
-                                    pending = null
+                                    interaction.cancelRelease()
+                                    interaction.finger = Float.NaN
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(tab)
+                                    latestSelect.value(tab)
                                 },
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
                         ) {

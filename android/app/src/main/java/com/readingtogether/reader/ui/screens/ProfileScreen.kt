@@ -31,6 +31,7 @@ import java.util.Locale
 import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiPageMenuHost
+import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.basic.MochiProgressBar
 
 @Composable
@@ -43,13 +44,22 @@ fun ProfileScreen(
     onSyncWeRead: () -> Unit,
     onOpenWeReadConfig: () -> Unit,
     onReplaySplash: () -> Unit = {},
-    onSelectThemeMode: (AppThemeMode) -> Unit = {}
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
+    sharedBackdrop: MochiBackdrop? = null,
+    captureBackdrop: Boolean = true,
+    onTransientMenuVisibility: (Boolean) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     val stats = state.profileStats
     var appearanceMenu by remember { mutableStateOf(false) }
+    val reportMenu by rememberUpdatedState(onTransientMenuVisibility)
+    DisposableEffect(appearanceMenu) {
+        reportMenu(appearanceMenu)
+        onDispose { reportMenu(false) }
+    }
+    LaunchedEffect(captureBackdrop) { if (!captureBackdrop) appearanceMenu = false }
     MochiPageMenuHost(Modifier.fillMaxSize()) {
-    AccountViewport(chrome = {
+    AccountViewport(sharedBackdrop = sharedBackdrop, captureBackdrop = captureBackdrop, chrome = {
         Text("我的", modifier = Modifier.weight(1f).padding(start = 10.dp), fontFamily = VresoSans,
             color = c.text, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
         CollectionMenu("外观模式", appearanceMenu, { appearanceMenu = it },

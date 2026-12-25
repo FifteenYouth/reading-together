@@ -193,8 +193,10 @@ object PageLayoutEngine {
         scaledDensity: Float,
         config: ReaderTypographyConfig,
         context: Context,
-        horizontalPaddingPx: Float
+        horizontalPaddingPx: Float,
+        checkCancelled: () -> Unit = {}
     ): List<LaidOutPage> {
+        checkCancelled()
         val safeW = contentWidthPx.coerceAtLeast(140f)
         val safeH = contentHeightPx.coerceAtLeast(200f)
         val key = PageCacheKey(
@@ -222,9 +224,12 @@ object PageLayoutEngine {
             scaledDensity = scaledDensity,
             config = config,
             context = context,
-            leftEdgePx = horizontalPaddingPx
+            leftEdgePx = horizontalPaddingPx,
+            checkCancelled = checkCancelled
         )
+        checkCancelled()
         val estimatedBytes = retainedLayoutBytes(pages)
+        checkCancelled()
         synchronized(cacheLock) {
             // A canceled old pagination may finish after the reader has been closed.
             if (generationAtStart == cacheGeneration && estimatedBytes <= MAX_ENTRY_BYTES) {
@@ -379,7 +384,8 @@ object PageLayoutEngine {
         scaledDensity: Float,
         config: ReaderTypographyConfig,
         context: Context,
-        leftEdgePx: Float
+        leftEdgePx: Float,
+        checkCancelled: () -> Unit
     ): List<LaidOutPage> {
         val bodySizePx = config.fontSizeSp * scaledDensity
         val titleSizePx = bodySizePx * 1.32f
@@ -444,6 +450,7 @@ object PageLayoutEngine {
         var runningCharOffset = 0
 
         fun flushPage() {
+            checkCancelled()
             if (curLines.isEmpty() && curImages.isEmpty() && curDividers.isEmpty()) return
             pages.add(
                 LaidOutPage(
@@ -478,6 +485,7 @@ object PageLayoutEngine {
         var prevBlockWasQuote = false
 
         for (block in chapter.blocks) {
+            checkCancelled()
             when (block) {
                 is ReaderBlock.ChapterTitle -> {
                     val topPad = if (curY == 0f) 18f * density else 24f * density
@@ -490,7 +498,8 @@ object PageLayoutEngine {
                         paint = titlePaint,
                         metricCache = titleMetricCache,
                         maxWidthFirstLine = maxW,
-                        maxWidthNextLine = maxW
+                        maxWidthNextLine = maxW,
+                        checkCancelled = checkCancelled
                     )
                     wrapped.forEachIndexed { idx, wLine ->
                         ensureSpace(titleLineHeight)
@@ -549,7 +558,8 @@ object PageLayoutEngine {
                             metricCache = bodyMetricCache,
                             maxWidthFirstLine = (contentWidthPx - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = contentWidthPx,
-                            footnotes = subFns
+                            footnotes = subFns,
+                            checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
                             ensureSpace(bodyLineHeight)
@@ -619,7 +629,8 @@ object PageLayoutEngine {
                             metricCache = quoteMetricCache,
                             maxWidthFirstLine = (qWidth - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = qWidth,
-                            footnotes = subFns
+                            footnotes = subFns,
+                            checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
                             ensureSpace(quoteLineHeight)
@@ -672,7 +683,8 @@ object PageLayoutEngine {
                         paint = attrPaint,
                         metricCache = attrMetricCache,
                         maxWidthFirstLine = qWidth,
-                        maxWidthNextLine = qWidth
+                        maxWidthNextLine = qWidth,
+                        checkCancelled = checkCancelled
                     )
                     for (wLine in wrapped) {
                         ensureSpace(attrLineHeight)
@@ -801,7 +813,8 @@ object PageLayoutEngine {
         metricCache: HashMap<Char, GlyphMetric>,
         maxWidthFirstLine: Float,
         maxWidthNextLine: Float,
-        footnotes: Map<Int, InlineFootnote> = emptyMap()
+        footnotes: Map<Int, InlineFootnote> = emptyMap(),
+        checkCancelled: () -> Unit
     ): List<WrappedLine> {
         if (text.isEmpty()) return emptyList()
 
@@ -815,6 +828,9 @@ object PageLayoutEngine {
         val drawOffsets = FloatArray(n)
 
         for (i in 0 until n) {
+            // Rapid type/spacing changes cancel the obsolete native glyph workload,
+            // rather than leaving multiple canceled paragraphs saturating the CPU.
+            if ((i and 255) == 0) checkCancelled()
             val ch = text[i]
             val next = if (i < n - 1) text[i + 1] else '\u0000'
 
@@ -857,6 +873,7 @@ object PageLayoutEngine {
         val lines = mutableListOf<WrappedLine>()
         var start = 0
         while (start < n) {
+            checkCancelled()
             val maxW = if (lines.isEmpty()) maxWidthFirstLine else maxWidthNextLine
             var w = 0f
             var end = start

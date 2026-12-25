@@ -1,6 +1,8 @@
 package com.readingtogether.reader.ui.screens
 
 import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -9,7 +11,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
@@ -30,7 +32,7 @@ import java.util.zip.ZipOutputStream
 
 /** Exercise the actual detail-to-reader route, document parsing, layout engine and Canvas. */
 abstract class ReaderOpenCases {
-    @get:Rule val ui = createComposeRule()
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     protected open val paragraphCount = 72
     protected open val renderDispatcher: CoroutineDispatcher = Dispatchers.Default
@@ -53,6 +55,22 @@ abstract class ReaderOpenCases {
         }
 
     private fun openRealBook(completedDownload: Boolean) {
+        var phase = "prepare EPUB fixture"
+        fun mark(label: String) {
+            phase = label
+            android.util.Log.i("DengyeReaderSmoke", "completedDownload=$completedDownload: $label")
+        }
+        fun hierarchySummary(): String = runCatching {
+            ui.onRoot(useUnmergedTree = true).printToString()
+        }.getOrElse { "Hierarchy unavailable: ${it.javaClass.simpleName}: ${it.message}" }
+        // A single transition frame may have no registered Compose root. Wait for it
+        // boundedly; never swallow another error or skip body/native pixel assertions.
+        fun <T> whenHierarchyExists(read: () -> T): T? = try { read() }
+        catch (failure: IllegalStateException) {
+            if (failure.message?.contains("No compose hierarchies found", ignoreCase = true) == true) null
+            else throw failure
+        }
+
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = LocalBookRepository(context)
         val file = File(context.cacheDir, "reader-open-${UUID.randomUUID()}.epub")
@@ -87,6 +105,10 @@ abstract class ReaderOpenCases {
         var opening by mutableStateOf(false)
         var requestedChapter by mutableStateOf<Int?>(null)
         try {
+            // Explicit activity scenario prevents a previous instrumentation Activity
+            // from leaving this fixture's host stopped during the long native file setup.
+            ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            mark("mount detail")
             ui.setContent {
                 DengyeTheme(false, AccentLamp.MAPLE) {
                     Box(Modifier.fillMaxSize()) {
@@ -107,27 +129,37 @@ abstract class ReaderOpenCases {
                 }
             }
             fun waitActualReader(label: String) {
+                mark(label)
                 try {
                     ui.waitUntil(30_000) {
-                        ui.onAllNodesWithContentDescription("阅读正文").fetchSemanticsNodes().isNotEmpty()
+                        whenHierarchyExists {
+                            ui.onAllNodesWithContentDescription("阅读正文").fetchSemanticsNodes().isNotEmpty()
+                        } == true
                     }
                     assertReaderFrame()
                     ui.mainClock.advanceTimeByFrame()
                     ui.waitForIdle()
                 } catch (failure: Throwable) {
                     throw AssertionError("$label: requested=$requestedChapter; opened=$opening; toasts=$toasts; " +
-                        ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
+                        hierarchySummary() + workerStacks(), failure)
                 }
             }
 
-            fun currentPageDescription(): String? = ui.onAllNodesWithContentDescription("阅读正文")
-                .fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.StateDescription)
+            fun currentPageDescription(): String? = whenHierarchyExists {
+                ui.onAllNodesWithContentDescription("阅读正文")
+                    .fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.StateDescription)
+            }
 
-            fun turnRealPageAndVerifyProgress(label: String) {
+            fun turnRealPageAndVerifyProgress(label: String, backwards: Boolean = false, useSwipe: Boolean = false) {
+                mark(label)
                 val startDescription = requireNotNull(currentPageDescription())
                 val before = saves.get()
                 ui.onNodeWithContentDescription("阅读正文").performTouchInput {
-                    click(Offset(width * .85f, height * .5f))
+                    if (useSwipe) {
+                        val startX = width * if (backwards) .22f else .78f
+                        val endX = width * if (backwards) .78f else .22f
+                        swipe(Offset(startX, height * .52f), Offset(endX, height * .52f), durationMillis = 350)
+                    } else click(Offset(width * if (backwards) .15f else .85f, height * .5f))
                 }
                 try {
                     ui.waitUntil(15_000) {
@@ -139,16 +171,22 @@ abstract class ReaderOpenCases {
                     assertReaderFrame()
                 } catch (failure: Throwable) {
                     throw AssertionError("$label: from=$startDescription; to=${currentPageDescription()}; saves=$before→${saves.get()}; toasts=$toasts; " +
-                        ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
+                        hierarchySummary() + workerStacks(), failure)
                 }
             }
 
-            ui.onNodeWithText(if (completedDownload) "重读此书" else "开始阅读").assertIsDisplayed().performClick()
+            val readLabel = if (completedDownload) "重读此书" else "开始阅读"
+            ui.waitUntil(15_000) {
+                whenHierarchyExists { ui.onAllNodesWithText(readLabel).fetchSemanticsNodes().isNotEmpty() } == true
+            }
+            mark("click detail reading action")
+            ui.onNodeWithText(readLabel).assertIsDisplayed().performClick()
             waitActualReader("First open")
             if (!completedDownload) reviewFrame("15-reader-page")
             if (completedDownload) assertEquals(0, requestedChapter)
             turnRealPageAndVerifyProgress("Actual forward page")
             fun revealChrome() {
+                mark("reveal reader controls")
                 ui.onRoot().performTouchInput { click(Offset(width * .5f, height * .5f)) }
                 ui.onNodeWithContentDescription("搜索全书").assertIsDisplayed()
             }
@@ -158,10 +196,19 @@ abstract class ReaderOpenCases {
             ui.onNodeWithText("翻页动画").performScrollTo().assertIsDisplayed()
             if (!completedDownload) reviewFrame("17-reader-layout")
             ui.onNodeWithText("完成").performClick()
+            if (ui.onAllNodesWithContentDescription("搜索全书").fetchSemanticsNodes().isNotEmpty()) {
+                ui.onNodeWithContentDescription("阅读正文").performTouchInput { click(center) }
+            }
             for (mode in PageTurnMode.entries) {
+                mark("change page turn mode to ${mode.name}")
                 ui.runOnIdle { config.value = config.value.copy(turnMode = mode) }
-                ui.waitForIdle()
-                assertReaderFrame()
+                waitActualReader("Verify ${mode.name} mode")
+                // The two lightweight modes must perform actual finger-driven
+                // transitions, not merely mount a static canvas.
+                if (!completedDownload && mode in listOf(PageTurnMode.COVER, PageTurnMode.SLIDE)) {
+                    turnRealPageAndVerifyProgress("${mode.name} forward drag", useSwipe = true)
+                    turnRealPageAndVerifyProgress("${mode.name} reverse drag", backwards = true, useSwipe = true)
+                }
             }
             if (completedDownload) {
                 // A shelf quick-open can resume the same cached file without choosing a chapter.
@@ -177,8 +224,15 @@ abstract class ReaderOpenCases {
                 assertTrue(requireNotNull(currentPageDescription()).startsWith("第二章"))
                 turnRealPageAndVerifyProgress("Actual turn after stale resume")
             }
+            mark("complete")
+        } catch (failure: Throwable) {
+            throw AssertionError("Reader smoke failed during $phase; activity=" +
+                runCatching { ui.activityRule.scenario.state }.getOrNull() + "; opened=$opening; toasts=$toasts; " +
+                hierarchySummary() + workerStacks(), failure)
         } finally {
-            ui.runOnIdle { opening = false }
+            // Cleanup must not replace the original failure if the host has already closed.
+            runCatching { ui.runOnUiThread { opening = false } }
+            runCatching { ui.waitForIdle() }
             // Delete only our synthetic imported copy.
             book.localFilePath?.let { File(it).parentFile?.deleteRecursively() }
         }
