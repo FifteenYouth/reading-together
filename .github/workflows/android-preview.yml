@@ -119,7 +119,7 @@ jobs:
             exit 1
           fi
           if python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk \
-            --tag v0.2.6 --out "$RUNNER_TEMP/unexpected-public-release"; then
+            --tag v0.2.7 --out "$RUNNER_TEMP/unexpected-public-release"; then
             echo 'Ordinary CI preview unexpectedly passed public tester release checks' >&2
             exit 1
           fi
@@ -181,10 +181,11 @@ jobs:
             # Export only the named synthetic review fixtures, including actual
             # High-graphics liquid menus. No user documents or arbitrary app data.
             mkdir -p "$diagnostics/menu-renders"
-            for frame in 01-shelf 32-shelf-liquid-menu 02-library 03-library-menu 04-detail 33-detail-liquid-menu; do
-              if ! timeout 15 adb exec-out run-as com.readingtogether.reader cat "files/review-renders/$frame.png" \
-                  > "$diagnostics/menu-renders/$frame.png" 2>/dev/null; then
-                rm -f "$diagnostics/menu-renders/$frame.png"
+            for frame in 01-shelf 32-shelf-liquid-menu 02-library 03-library-menu 04-detail 33-detail-liquid-menu 31-profile-refined-light 32-profile-refined-dark 33-reading-history-light 34-reading-history-dark 35-reading-history-older-days; do
+              png="$diagnostics/menu-renders/$frame.png"
+              if ! timeout 15 adb exec-out cat "/data/local/tmp/vreso-review-renders/$frame.png" > "$png" 2>/dev/null ||
+                 ! python3 -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); sys.exit(0 if p.stat().st_size > 1000 and p.open("rb").read(8)==bytes.fromhex("89504e470d0a1a0a") else 1)' "$png"; then
+                rm -f "$png"
               fi
             done
             if (( result != 0 )); then
@@ -237,7 +238,11 @@ jobs:
           adb shell settings put global animator_duration_scale 0
           echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
           adb logcat -c
+          # Only synthetic, explicitly named review captures live here, outside
+          # the target package that AGP uninstalls at the end of connected tests.
+          adb shell mkdir -p /data/local/tmp/vreso-review-renders
           bash gradlew --stacktrace --info -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
+            '-Pandroid.testInstrumentationRunnerArguments.collectVresoReviewRenders=true' \
             '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.MainActivityLaunchDeviceTest,com.readingtogether.reader.ui.screens.CollectionInteractionTest#capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls,com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest,com.readingtogether.reader.ui.screens.EditorialRenderDeviceTest'
           echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve native smoke diagnostics and result XML

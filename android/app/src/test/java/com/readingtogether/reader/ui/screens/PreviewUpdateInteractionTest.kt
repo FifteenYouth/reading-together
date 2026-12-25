@@ -107,6 +107,8 @@ class PreviewUpdateInteractionTest {
             base.copy(isManagingBook = true),
             base.copy(showAuthScreen = true),
             base.copy(showProfileEditScreen = true),
+            base.copy(showReadingHistoryScreen = true),
+            base.copy(isLoadingReadingHistory = true),
             base.copy(pendingAvatarCropUri = Uri.parse("content://fixture/avatar")),
             base.copy(showUploadSheet = true),
             base.copy(showRolesSheet = true),

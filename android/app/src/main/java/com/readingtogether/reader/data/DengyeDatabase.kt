@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 
 class DengyeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "dengye_reader.db", null, 7) {
+    SQLiteOpenHelper(context, "dengye_reader.db", null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -82,6 +82,8 @@ class DengyeDatabaseHelper(context: Context) :
 
         createWeReadDailyTable(db)
         createScopedReadingStatsTables(db)
+        ReadingHistoryStore.createTables(db)
+        ScopedAnnotationStore.createTables(db)
         createCoReadTables(db)
         createCoReadRoundsTables(db)
     }
@@ -106,6 +108,10 @@ class DengyeDatabaseHelper(context: Context) :
             runCatching { db.execSQL("ALTER TABLE coread_replies ADD COLUMN author_avatar_url TEXT") }
         }
         if (oldVersion < 7) createScopedReadingStatsTables(db)
+        if (oldVersion < 8) {
+            ReadingHistoryStore.createTables(db)
+            ScopedAnnotationStore.createTables(db)
+        }
     }
 
     private fun createScopedReadingStatsTables(db: SQLiteDatabase) {
@@ -286,117 +292,63 @@ class DengyeDatabaseHelper(context: Context) :
 class AnnotationRepository(context: Context) {
     private val dbHelper = DengyeDatabaseHelper(context.applicationContext)
 
-    suspend fun getAnnotationsForBook(bookId: String): List<BookAnnotation> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<BookAnnotation>()
-        val db = dbHelper.readableDatabase
-        db.rawQuery(
-            """
-            SELECT id, book_id, chapter_index, chapter_title, start_offset, end_offset,
-                   quote_text, note_text, style_key, color_key, source, created_at, updated_at
-            FROM annotations
-            WHERE book_id = ?
-            ORDER BY chapter_index ASC, start_offset ASC
-            """.trimIndent(),
-            arrayOf(bookId)
-        ).use { c ->
-            while (c.moveToNext()) {
-                list.add(
-                    BookAnnotation(
-                        id = c.getString(0),
-                        bookId = c.getString(1),
-                        chapterIndex = c.getInt(2),
-                        chapterTitle = c.getString(3),
-                        startOffset = c.getInt(4),
-                        endOffset = c.getInt(5),
-                        quoteText = c.getString(6),
-                        noteText = c.getString(7),
-                        style = HighlightStyle.fromKey(c.getString(8)),
-                        color = HighlightColor.fromKey(c.getString(9)),
-                        source = c.getString(10),
-                        createdAt = c.getLong(11),
-                        updatedAt = c.getLong(12)
-                    )
-                )
-            }
-        }
-        list
+    suspend fun getAnnotationsForBook(bookId: String, cloudOwnerKey: String? = null): List<BookAnnotation> = withContext(Dispatchers.IO) {
+        val db=dbHelper.writableDatabase
+        if(cloudOwnerKey==null) markKnownLocal(db,setOf(bookId))
+        ScopedAnnotationStore.read(db,bookId,cloudOwnerKey)
     }
 
-    suspend fun upsertAnnotation(annotation: BookAnnotation) = withContext(Dispatchers.IO) {
-        val db = dbHelper.writableDatabase
-        val values = ContentValues().apply {
-            put("id", annotation.id)
-            put("book_id", annotation.bookId)
-            put("chapter_index", annotation.chapterIndex)
-            put("chapter_title", annotation.chapterTitle)
-            put("start_offset", annotation.startOffset)
-            put("end_offset", annotation.endOffset)
-            put("quote_text", annotation.quoteText)
-            put("note_text", annotation.noteText)
-            put("style_key", annotation.style.key)
-            put("color_key", annotation.color.key)
-            put("source", annotation.source)
-            put("created_at", annotation.createdAt)
-            put("updated_at", annotation.updatedAt)
-        }
-        db.insertWithOnConflict("annotations", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    suspend fun upsertAnnotation(annotation: BookAnnotation, cloudOwnerKey: String? = null) = withContext(Dispatchers.IO) {
+        val db=dbHelper.writableDatabase
+        if(cloudOwnerKey==null) markKnownLocal(db,setOf(annotation.bookId))
+        ScopedAnnotationStore.upsert(db,annotation,cloudOwnerKey)
     }
 
-    suspend fun deleteAnnotation(id: String) = withContext(Dispatchers.IO) {
-        dbHelper.writableDatabase.delete("annotations", "id = ?", arrayOf(id))
+    suspend fun deleteAnnotation(id:String,cloudOwnerKey:String?=null,bookId:String?=null) = withContext(Dispatchers.IO) {
+        ScopedAnnotationStore.delete(dbHelper.writableDatabase,id,cloudOwnerKey,bookId)
     }
 
-    suspend fun replaceWeReadAnnotationsForBook(bookId: String, annotations: List<BookAnnotation>) =
-        withContext(Dispatchers.IO) {
-            val db = dbHelper.writableDatabase
-            db.beginTransaction()
-            try {
-                db.delete("annotations", "book_id = ? AND source = 'WEREAD'", arrayOf(bookId))
-                for (annotation in annotations) {
-                    val values = ContentValues().apply {
-                        put("id", annotation.id)
-                        put("book_id", bookId)
-                        put("chapter_index", annotation.chapterIndex)
-                        put("chapter_title", annotation.chapterTitle)
-                        put("start_offset", annotation.startOffset)
-                        put("end_offset", annotation.endOffset)
-                        put("quote_text", annotation.quoteText)
-                        put("note_text", annotation.noteText)
-                        put("style_key", annotation.style.key)
-                        put("color_key", annotation.color.key)
-                        put("source", "WEREAD")
-                        put("created_at", annotation.createdAt)
-                        put("updated_at", annotation.updatedAt)
-                    }
-                    db.insertWithOnConflict("annotations", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
-        }
+    suspend fun replaceWeReadAnnotationsForBook(bookId:String,annotations:List<BookAnnotation>,cloudOwnerKey:String?=null) {
+        mergeWeReadAnnotationsForBook(bookId,annotations,true,cloudOwnerKey)
+    }
+
+    suspend fun mergeWeReadAnnotationsForBook(bookId:String,annotations:List<BookAnnotation>,replaceComplete:Boolean,
+        cloudOwnerKey:String?=null):List<BookAnnotation> = withContext(Dispatchers.IO) {
+        val db=dbHelper.writableDatabase
+        if(cloudOwnerKey==null) markKnownLocal(db,setOf(bookId))
+        ScopedAnnotationStore.mergeWeRead(db,bookId,annotations,replaceComplete,cloudOwnerKey)
+    }
+
+    suspend fun cacheVerifiedCloudAnnotations(cloudOwnerKey:String,bookId:String,annotations:List<BookAnnotation>) = withContext(Dispatchers.IO) {
+        ScopedAnnotationStore.cacheVerifiedCloud(dbHelper.writableDatabase,cloudOwnerKey,bookId,annotations)
+    }
 
     suspend fun upsertWeReadBookStats(
         bookId: String,
-        totalWeReadSeconds: Long,
+        totalWeReadSeconds: Long?,
         dailySecondsByDate: Map<String, Long>,
-        cloudOwnerKey: String? = null
+        cloudOwnerKey: String? = null,
+        bookTitle: String? = null,
+        wereadBookId: String? = null,
+        bookAuthor: String? = null
     ) = withContext(Dispatchers.IO) {
         cloudOwnerKey?.let(::requireReadingStatsOwner)
         val db = dbHelper.writableDatabase
         val now = System.currentTimeMillis()
-        val safeTotal = totalWeReadSeconds.coerceAtLeast(0L)
+        val safeTotal = totalWeReadSeconds?.coerceAtLeast(0L)
         db.beginTransaction()
         try {
-            if (cloudOwnerKey == null) {
-                markKnownLocal(db, setOf(bookId))
+            if (cloudOwnerKey == null) markKnownLocal(db, setOf(bookId))
+            ReadingHistoryStore.rememberMetadata(db, cloudOwnerKey, bookId, bookTitle, bookAuthor, wereadBookId,
+                verifiedSource = (safeTotal ?: 0L) > 0L || dailySecondsByDate.values.any { it > 0L })
+            if (safeTotal != null && cloudOwnerKey == null) {
                 db.execSQL("""
                     INSERT INTO book_reading_stats(book_id, reader_seconds, weread_seconds, updated_at)
                     VALUES (?, 0, ?, ?)
                     ON CONFLICT(book_id) DO UPDATE SET
                         weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = excluded.updated_at
                 """.trimIndent(), arrayOf<Any>(bookId, safeTotal, now))
-            } else db.execSQL("""
+            } else if (safeTotal != null && cloudOwnerKey != null) db.execSQL("""
                 INSERT INTO scoped_book_reading_stats(owner_key, book_id, weread_seconds, updated_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(owner_key, book_id) DO UPDATE SET
@@ -404,19 +356,19 @@ class AnnotationRepository(context: Context) {
             """.trimIndent(), arrayOf<Any>(cloudOwnerKey, bookId, safeTotal, now))
 
             for ((dateKey, secs) in dailySecondsByDate) {
-                if (secs < 0L || !Regex("\\d{4}-\\d{2}-\\d{2}").matches(dateKey)) continue
+                if (secs < 0L || !isReadingDateKey(dateKey)) continue
                 if (cloudOwnerKey == null) {
                     db.execSQL("""
                         INSERT INTO weread_book_daily(book_id, date_key, weread_seconds, updated_at)
                         VALUES (?, ?, ?, ?)
                         ON CONFLICT(book_id, date_key) DO UPDATE SET
-                            weread_seconds = excluded.weread_seconds, updated_at = excluded.updated_at
+                            weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = excluded.updated_at
                     """.trimIndent(), arrayOf<Any>(bookId, dateKey, secs, now))
                 } else db.execSQL("""
                     INSERT INTO scoped_weread_book_daily(owner_key, book_id, date_key, weread_seconds, updated_at)
                     VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(owner_key, book_id, date_key) DO UPDATE SET
-                        weread_seconds = excluded.weread_seconds, updated_at = excluded.updated_at
+                        weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = excluded.updated_at
                 """.trimIndent(), arrayOf<Any>(cloudOwnerKey, bookId, dateKey, secs, now))
             }
             // Legacy aggregate daily WeRead history is preserved verbatim, not overwritten by
@@ -580,12 +532,14 @@ class AnnotationRepository(context: Context) {
         dbHelper.writableDatabase.delete("bookmarks", "id = ?", arrayOf(id))
     }
 
-    suspend fun recordReadingSeconds(bookId: String, deltaSeconds: Int, cloudOwnerKey: String? = null) = withContext(Dispatchers.IO) {
+    suspend fun recordReadingSeconds(bookId: String, deltaSeconds: Int, cloudOwnerKey: String? = null,
+        bookTitle: String? = null, dateKey: String = readingDateKey(), bookAuthor: String? = null) = withContext(Dispatchers.IO) {
         if (deltaSeconds <= 0) return@withContext
         cloudOwnerKey?.let(::requireReadingStatsOwner)
         val db = dbHelper.writableDatabase
         val now = System.currentTimeMillis()
-        val todayKey = dateKeyOf(Date(now))
+        require(isReadingDateKey(dateKey)) { "阅读日期无效" }
+        val todayKey = dateKey
 
         db.beginTransaction()
         try {
@@ -613,10 +567,22 @@ class AnnotationRepository(context: Context) {
                 ON CONFLICT(owner_key, book_id) DO UPDATE SET
                     reader_seconds = reader_seconds + excluded.reader_seconds, updated_at = excluded.updated_at
             """.trimIndent(), arrayOf<Any>(cloudOwnerKey, bookId, deltaSeconds, now))
+            ReadingHistoryStore.recordReader(db,cloudOwnerKey,bookId,todayKey,deltaSeconds,now,bookTitle,bookAuthor)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+    }
+
+    suspend fun loadReadingHistory(localBooks: List<BookItem>, sharedBooks: List<BookItem>,
+        cloudOwnerKey: String?, endDateMillis: Long = System.currentTimeMillis()): ReadingHistory = withContext(Dispatchers.IO) {
+        val db=dbHelper.writableDatabase
+        markKnownLocal(db,localBooks.filter { !it.isRemoteBook || it.isPrivateImport }.map { it.id }.toSet())
+        ReadingHistoryStore.load(db,localBooks,sharedBooks,cloudOwnerKey,endDateMillis)
+    }
+
+    suspend fun cacheVerifiedCloudDailyHistory(cloudOwnerKey: String, history: ServerReadingHistory) = withContext(Dispatchers.IO) {
+        ReadingHistoryStore.cacheVerifiedCloud(dbHelper.writableDatabase,cloudOwnerKey,history)
     }
 
     private data class HistoricalReading(
@@ -652,7 +618,12 @@ class AnnotationRepository(context: Context) {
         }
         owner?.let {
             requireReadingStatsOwner(it)
-            db.rawQuery("SELECT book_id, date_key, weread_seconds FROM scoped_weread_book_daily WHERE owner_key = ?", arrayOf(it)).use { c ->
+            db.rawQuery("""
+                SELECT book_id,date_key,MAX(weread_seconds) FROM (
+                    SELECT book_id,date_key,weread_seconds FROM scoped_weread_book_daily WHERE owner_key=?
+                    UNION ALL SELECT book_id,date_key,weread_seconds FROM verified_cloud_weread_daily WHERE owner_key=?
+                ) GROUP BY book_id,date_key
+            """.trimIndent(), arrayOf(it,it)).use { c ->
                 while (c.moveToNext()) {
                     val key = ("shared:" + c.getString(0)) to c.getString(1)
                     byBookDate[key] = maxOf(byBookDate[key] ?: 0L, c.getLong(2).coerceAtLeast(0L))
@@ -680,11 +651,7 @@ class AnnotationRepository(context: Context) {
         val wereadTotal = readBookTimes(db, shelfBookIds, cloudOwnerKey).values.sumOf { it.wereadSeconds }
         fun combined(date: String) = (history.readerByDate[date] ?: 0L) + (history.wereadByDate[date] ?: 0L)
 
-        var totalAnn = 0
-        var totalNotes = 0
-        db.rawQuery("SELECT COUNT(*), SUM(CASE WHEN TRIM(note_text) != '' THEN 1 ELSE 0 END) FROM annotations", null).use { c ->
-            if (c.moveToFirst()) { totalAnn = c.getInt(0); totalNotes = if (c.isNull(1)) 0 else c.getInt(1) }
-        }
+        val (totalAnn,totalNotes)=ScopedAnnotationStore.counts(db,cloudOwnerKey)
         val cal = Calendar.getInstance()
         val levels = IntArray(84)
         for (i in 83 downTo 0) {
@@ -709,7 +676,8 @@ class AnnotationRepository(context: Context) {
         }
         ProfileReadingStats(localSeconds = localTotal, wereadSeconds = wereadTotal, todayLocalSeconds = todayLocal,
             streakDays = streak, totalAnnotations = totalAnn, totalNotes = totalNotes, heatmapLevels = levels.toList(),
-            hasUnassignedWeReadHistory = history.hasUnassignedWeReadHistory)
+            hasUnassignedWeReadHistory = history.hasUnassignedWeReadHistory,
+            hasUnassignedLegacyAnnotations = ScopedAnnotationStore.hasUnassignedLegacyAnnotations(db,cloudOwnerKey))
     }
 
     // ==================== 阶段 5：共读层与书友回复 ====================

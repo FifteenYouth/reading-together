@@ -63,6 +63,7 @@ class PreviewChannelStartupTest {
         val info = packageManager.getPackageInfo(app.packageName, PackageManager.GET_META_DATA)
         assertTrue(info.applicationInfo!!.metaData.getBoolean(CHANNEL_META))
         assertEquals(0, info.applicationInfo!!.flags and ApplicationInfo.FLAG_DEBUGGABLE)
+        assertEquals("Vreso", info.applicationInfo!!.loadLabel(packageManager).toString())
         val signing = SigningInfo()
         val certificate = Signature(Base64.getMimeDecoder().decode(PUBLIC_TESTER_CERTIFICATE))
         shadowOf(signing).setSignatures(arrayOf(certificate))

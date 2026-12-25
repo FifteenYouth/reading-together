@@ -51,8 +51,8 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 9
+        versionName = "0.2.7"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -101,7 +101,9 @@ android {
                 val suffix = previewSuffix
                 require(Regex("\\.preview[0-9]*").matches(suffix)) { "previewSuffix must be .preview or .preview followed by digits" }
                 applicationIdSuffix = suffix
-                manifestPlaceholders["appLabel"] = "Vreso 预览" + suffix.removePrefix(".preview")
+                // Keep the channel's existing package id and signing identity,
+                // but show the same clean brand name on the launcher.
+                manifestPlaceholders["appLabel"] = "@string/app_name"
             }
             isDebuggable = false
             isMinifyEnabled = false

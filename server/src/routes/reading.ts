@@ -131,6 +131,7 @@ export async function handleUpdateProgress(ctx: RouteContext): Promise<void> {
 
 interface AnnotationRow {
   id: string;
+  client_annotation_id: string | null;
   book_id: string;
   chapter_index: number;
   chapter_title: string;
@@ -147,7 +148,7 @@ interface AnnotationRow {
 
 function serializeAnnotation(r: AnnotationRow) {
   return {
-    id: r.id,
+    id: r.client_annotation_id || r.id,
     bookId: r.book_id,
     chapterIndex: r.chapter_index,
     chapterTitle: r.chapter_title,
@@ -200,10 +201,10 @@ export async function handleUpsertAnnotations(ctx: RouteContext): Promise<void> 
 
     const stmt = ctx.db.prepare(
       `INSERT INTO annotations (
-         id, user_id, book_id, chapter_index, chapter_title, start_offset, end_offset,
+         id, client_annotation_id, user_id, book_id, chapter_index, chapter_title, start_offset, end_offset,
          quote_text, note_text, style_key, color_key, source, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id,book_id,client_annotation_id) DO UPDATE SET
          chapter_index = excluded.chapter_index,
          chapter_title = excluded.chapter_title,
          start_offset = excluded.start_offset,
@@ -229,9 +230,13 @@ export async function handleUpsertAnnotations(ctx: RouteContext): Promise<void> 
       const colorKey = asTrimmedString(item.color) || "lamp";
       const source = (asTrimmedString(item.source) || "LOCAL").toUpperCase();
       const createdAt = typeof item.createdAt === "number" && item.createdAt > 0 ? Math.floor(item.createdAt) : now;
-      if (!quoteText) continue;
+      // A standalone imported thought has no source quotation. Only allow
+      // this exact unanchored WeRead form, never invent a quote or anchor.
+      if (!quoteText && !(source === "WEREAD" && noteText && chapterIndex < 0 && startOffset < 0 && endOffset < 0)) continue;
+      if (source !== "LOCAL" && source !== "WEREAD") continue;
 
       stmt.run(
+        randomId("ann_storage"),
         id,
         auth.user.id,
         bookId,
@@ -266,7 +271,7 @@ export async function handleDeleteAnnotation(ctx: RouteContext): Promise<void> {
   const bookId = ctx.params.id ?? "";
   const annId = ctx.params.annId ?? "";
   ctx.db
-    .prepare("DELETE FROM annotations WHERE id = ? AND book_id = ? AND user_id = ?")
+    .prepare("DELETE FROM annotations WHERE client_annotation_id = ? AND book_id = ? AND user_id = ?")
     .run(annId, bookId, auth.user.id);
   sendEmpty(ctx.res, 204, ctx.config);
 }
@@ -358,6 +363,12 @@ export async function handleDeleteBookmark(ctx: RouteContext): Promise<void> {
  * - totalWeReadSeconds + wereadDailyMap 只更新 weread_seconds（微信读书同步）
  * 严格互不覆盖！
  */
+function validDateKey(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const parsed = new Date(value + "T00:00:00Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0,10) === value;
+}
+
 export async function handleRecordReadingStats(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const body = await readJsonBody(ctx.req);
@@ -371,6 +382,7 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
       ? Math.min(3600, Math.floor(body.readerDeltaSeconds))
       : 0;
   const readerDateKey = asTrimmedString(body.dateKey) || dateKeyShanghai(now);
+  if (!validDateKey(readerDateKey)) throw new HttpError(400,"invalid_date","阅读日期无效");
 
   const totalWeRead =
     typeof body.totalWeReadSeconds === "number" && body.totalWeReadSeconds >= 0
@@ -382,7 +394,17 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
       : null;
 
   withTransaction(ctx.db, () => {
+    if (readerDelta > 0 || totalWeRead !== null || wereadDailyRaw !== null) {
+      ctx.db.prepare(`INSERT INTO reading_history_book_metadata(user_id,book_id,title,author,weread_book_id)
+        SELECT ?,id,title,author,weread_book_id FROM books WHERE id=?
+        ON CONFLICT(user_id,book_id) DO UPDATE SET title=excluded.title,author=excluded.author,
+          weread_book_id=COALESCE(reading_history_book_metadata.weread_book_id,excluded.weread_book_id)`).run(auth.user.id,bookId);
+    }
     if (readerDelta > 0) {
+      ctx.db.prepare(`INSERT INTO reader_book_daily(user_id,book_id,date_key,reader_seconds,updated_at)
+        VALUES(?,?,?,?,?) ON CONFLICT(user_id,book_id,date_key) DO UPDATE SET
+          reader_seconds=reader_seconds+excluded.reader_seconds,updated_at=excluded.updated_at`)
+        .run(auth.user.id,bookId,readerDateKey,readerDelta,now);
       ctx.db
         .prepare(
           `INSERT INTO daily_reading_stats (user_id, date_key, reader_seconds, weread_seconds, updated_at)
@@ -422,11 +444,11 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
         `INSERT INTO weread_book_daily (user_id, book_id, date_key, weread_seconds, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(user_id, book_id, date_key) DO UPDATE SET
-           weread_seconds = excluded.weread_seconds,
+           weread_seconds = MAX(weread_seconds,excluded.weread_seconds),
            updated_at = excluded.updated_at`
       );
       for (const [dk, val] of Object.entries(wereadDailyRaw)) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
+        if (!validDateKey(dk)) continue;
         const secs = typeof val === "number" && val >= 0 ? Math.floor(val) : -1;
         if (secs < 0) continue;
         affectedDates.add(dk);
@@ -476,7 +498,8 @@ export function handleGetBookReadingStats(ctx: RouteContext): void {
 
 export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
-  const todayKey = dateKeyShanghai(Date.now());
+  const todayKey = ctx.url.searchParams.get("endDate") || dateKeyShanghai(Date.now());
+  if (!validDateKey(todayKey)) throw new HttpError(400,"invalid_date","阅读日期无效");
 
   const dailyRows = ctx.db
     .prepare("SELECT date_key, reader_seconds, weread_seconds FROM daily_reading_stats WHERE user_id = ?")
@@ -516,7 +539,7 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
 
   const annRow = ctx.db
     .prepare(
-      `SELECT COUNT(*) AS total,
+      `SELECT COALESCE(SUM(CASE WHEN TRIM(quote_text) != '' THEN 1 ELSE 0 END), 0) AS total,
               COALESCE(SUM(CASE WHEN TRIM(note_text) != '' THEN 1 ELSE 0 END), 0) AS notes
        FROM annotations WHERE user_id = ?`
     )
@@ -541,6 +564,57 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
     }
   }
 
+  const firstDate = shiftDateKey(todayKey, -6);
+  // The book lookup is independently scoped by authenticated user in every
+  // arm, including archives. A deleted book may retain an actual title snapshot.
+  const dailyBookTimes = (ctx.db.prepare(`
+      WITH exact AS (
+        SELECT book_id,date_key,SUM(reader_seconds) AS reader_seconds,MAX(weread_seconds) AS weread_seconds
+        FROM (
+          SELECT book_id,date_key,reader_seconds,0 AS weread_seconds FROM reader_book_daily
+            WHERE user_id=? AND date_key BETWEEN ? AND ?
+          UNION ALL SELECT book_id,date_key,0,weread_seconds FROM weread_book_daily
+            WHERE user_id=? AND date_key BETWEEN ? AND ?
+          UNION ALL SELECT book_id,date_key,0,weread_seconds FROM archived_weread_book_daily
+            WHERE user_id=? AND date_key BETWEEN ? AND ?
+        ) GROUP BY book_id,date_key
+      )
+      SELECT x.book_id,x.date_key,x.reader_seconds,x.weread_seconds,
+        COALESCE(b.title,m.title) AS title,COALESCE(b.author,m.author) AS author,
+        COALESCE(m.weread_book_id,b.weread_book_id) AS weread_book_id
+      FROM exact x LEFT JOIN books b ON b.id=x.book_id
+      LEFT JOIN reading_history_book_metadata m ON m.user_id=? AND m.book_id=x.book_id
+      WHERE x.reader_seconds>0 OR x.weread_seconds>0 ORDER BY x.date_key,x.book_id
+    `).all(auth.user.id,firstDate,todayKey,auth.user.id,firstDate,todayKey,
+      auth.user.id,firstDate,todayKey,auth.user.id) as unknown as {
+        book_id:string;date_key:string;reader_seconds:number;weread_seconds:number;
+        title:string|null;author:string|null;weread_book_id:string|null;
+      }[]).map(row => ({bookId:row.book_id,dateKey:row.date_key,
+        readerSeconds:Math.max(0,row.reader_seconds),wereadSeconds:Math.max(0,row.weread_seconds),
+        title:row.title,author:row.author,wereadBookId:row.weread_book_id}));
+  const dailyTotals = [];
+  for(let offset=-6;offset<=0;offset++) {
+    const dateKey=shiftDateKey(todayKey,offset);
+    const exact=dailyBookTimes.filter(row=>row.dateKey===dateKey);
+    const knownReader=exact.reduce((sum,row)=>sum+row.readerSeconds,0);
+    const rawImported=exact.reduce((sum,row)=>sum+row.wereadSeconds,0);
+    const importedBySource=new Map<string,number>();
+    for(const row of exact) {
+      const linked=row.wereadBookId?.trim();
+      const source=linked?`weread:${linked}`:`book:${row.bookId}`;
+      importedBySource.set(source,Math.max(importedBySource.get(source)??0,row.wereadSeconds));
+    }
+    const knownImported=Array.from(importedBySource.values()).reduce((a,b)=>a+b,0);
+    const legacy=dailyRows.find(row=>row.date_key===dateKey);
+    const readerSeconds=Math.max(knownReader,legacy?.reader_seconds??0);
+    // A previously recorded aggregate may be larger than actual surviving
+    // book rows. Keep the unknown remainder; do not label duplicate linked
+    // editions as unknown or distribute it among books.
+    const unattributedWeReadSeconds=Math.max(0,(legacy?.weread_seconds??0)-rawImported);
+    dailyTotals.push({dateKey,readerSeconds,wereadSeconds:knownImported+unattributedWeReadSeconds,
+      unattributedReaderSeconds:readerSeconds-knownReader,unattributedWeReadSeconds});
+  }
+
   sendJson(
     ctx.res,
     200,
@@ -552,11 +626,14 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
         streakDays,
         totalAnnotations: annRow.total ?? 0,
         totalNotes: annRow.notes ?? 0,
+        totalUnderlines: annRow.total ?? 0,
         heatmapLevels,
         // Read-time map is additive to the existing API. No other user's records are returned.
         bookTimes: bookTimes.map(row => ({ bookId: row.book_id, readerSeconds: Math.max(0, row.reader_seconds),
           wereadSeconds: Math.max(0, row.weread_seconds) })),
         heatmapHistory: "all-history",
+        dailyTotals,
+        dailyBookTimes,
       },
     },
     ctx.config

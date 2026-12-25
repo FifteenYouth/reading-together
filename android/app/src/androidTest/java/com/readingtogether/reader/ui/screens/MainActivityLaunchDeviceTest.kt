@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.readingtogether.reader.MainActivity
 import com.readingtogether.reader.data.ReaderCrashReceipt
+import com.readingtogether.reader.data.readingDateKey
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -111,6 +112,30 @@ class MainActivityLaunchDeviceTest {
             ui.onNodeWithText("跟随系统").performClick()
             ui.waitUntil(5_000) { ui.onAllNodesWithText("跟随系统").fetchSemanticsNodes().isEmpty() }
             assertNull(ReaderCrashReceipt.read(context))
+            ui.onNodeWithTag("profile-reading-history").assertIsDisplayed().performClick()
+            ui.onNodeWithText("阅读记录").assertIsDisplayed()
+            ui.waitUntil(15_000) { ui.onAllNodesWithText("最近七日").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("最近七日").assertIsDisplayed()
+            val today = java.time.LocalDate.parse(readingDateKey())
+            val days = (0L..6L).map { today.minusDays(it).toString() }
+            // The same continuously scrolling page must contain every date,
+            // not just whichever bar was selected.
+            for (date in days) {
+                ui.onNodeWithTag("reading-history-scroll").performScrollToNode(hasTestTag("history-section-$date"))
+                ui.onNodeWithTag("history-day-total-$date").assertExists()
+            }
+            ui.onNodeWithTag("reading-history-scroll").performScrollToIndex(0)
+            ui.waitUntil(5_000) {
+                ui.onAllNodes(hasText("我的") and
+                    SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).fetchSemanticsNodes().isEmpty()
+            }
+            assertTrue("Independent reading-history screen actually renders",
+                ui.onNode(isRoot() and hasAnyDescendant(hasText("最近七日"))).captureToImage().height > 100)
+            // Test Android's real back dispatcher, not just closing a mock screen.
+            requireNotNull(scenario).onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            tab("我的").assertIsSelected().assertIsDisplayed()
+            ui.onNodeWithTag("profile-reading-history").assertIsDisplayed()
+            assertNull("No native render crash while returning from history", ReaderCrashReceipt.read(context))
             ui.onNodeWithContentDescription("设置").assertIsDisplayed().performClick()
             ui.onNodeWithText("阅读外观").assertIsDisplayed()
             ui.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()

@@ -4,16 +4,22 @@
 
 ## 下载与持续测试
 
-**当前源码测试版本：0.2.6（build 8）** · Android 8.0（API 26）及以上
+**当前源码测试版本：0.2.7（build 9）** · Android 8.0（API 26）及以上
 
 [前往 GitHub 最新测试发布](https://github.com/FifteenYouth/reading-together/releases/latest)，下载 `Vreso-preview.apk`。
 
-- 首次使用自动更新需要手动安装一次 APK。已安装 V5、0.2.4 或更新版本的 **Vreso 预览3**，直接覆盖安装同签名的最新版本即可，保留本机书架和阅读数据，无需卸载。0.2.4 启动后闪退的用户，请通过上方发布页手动安装修复包。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
+- 首次使用自动更新需要手动安装一次 APK。已安装 V5、0.2.4 或更新版本的同一测试频道（此前显示 **Vreso 预览3**），直接覆盖安装同签名的最新版本即可。0.2.7 起桌面名称为 **Vreso**，频道包名和签名不变，保留本机书架和阅读数据，无需卸载。0.2.4 启动后闪退的用户，请通过上方发布页手动安装修复包。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
 - 打开 **我的 → 设置 → 应用更新** 可查看当前版、最新版、下载进度，开关自动更新，或者手动检查、取消和重试。测试频道默认开启自动更新，前台空闲时检查 GitHub 正式发布（六小时周期），下载可在阅读时继续，但仅在退出阅读、编辑及导入等操作且本机写入完成后提交安装。
 - 第一次更新时，Android 可能要求允许灯页作为安装来源。请在「应用更新」内主动打开系统安装权限页面。Android 12 及以上会请求原生无交互自更新；设备安全策略不允许时仍需用户在系统安装界面确认。无交互安装并非所有系统或厂商都保证支持，系统完成更新可能重启应用。
 - 更新只接受指定 GitHub 仓库、严格递增版本、实际 APK 大小与 SHA-256，以及与已有测试版一致的包名和签名证书。不覆盖正式 app，不依赖 root、辅助功能或设备管理权限。
 
 发布资产固定为 `Vreso-preview.apk`、`Vreso-preview.json`（版本、校验和与文件大小）、`Vreso-preview.apk.sha256`（手动核验）。普通开发预览包不是公共更新频道。完整[更新协议、签名约束与发布流程](./docs/android-preview-updates.md)见开发文档。
+
+## 0.2.7：个人档案、逐日阅读与微信读书导入
+
+- **个人档案**：精简重复说明，把管理员身份放在用户名旁，区分账号名、用户名和楷体/花体斜体签名的字体与墨色。点按累计阅读进入过去七个自然日的独立阅读记录页，连续滚动即可查看七天中每一天已经确认的逐书时长。
+- **真实历史**：以设备实际读时和已经验证的逐日导入记录为准；旧版只有每日总量时保留总量而不猜测书目分配。移出书架不删除历史，个人资料的微信读书累计仍只计算当前书架关系。支持新服务端的逐书逐日记录，旧服务端缺少字段时保留本机已确认数据。
+- **微信读书**：区分阅读计时、逐日数据、划线和想法的有效结果及失败，核验实际书目、页码/游标、已返回记录与数量；不把接口异常、内容残缺、错版匹配或未获取的数据当作零，也不因此覆盖已经保存的记录。公共书库的个人记录按账号和书籍限定，未匹配文本保留在记录列表。
 
 ## 0.2.6：阅读排版、外观与书架统计
 
@@ -83,7 +89,7 @@ reading together/
 
 ```bash
 ./gradlew -PisolatedPreview=true -PpreviewSuffix=.preview3 -PpreviewUpdateChannel=true :app:assemblePreview
-python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.6 --out /path/outside/repo/v0.2.6
+python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.7 --out /path/outside/repo/v0.2.7
 ```
 
 Windows 使用 `gradlew.bat`、对应的 Python 与仓库外目录。脚本使用实际 APK 的包名、版本、签名、ZIP 完整性和 SHA-256 生成三个发布文件，不自动发版。后续每次测试发布须提升 `versionCode`、设置对应的 `versionName` 与 tag，保持资产名称及原有签名。全部回归和校验通过后才发布为 GitHub 最新正式 Release。[详细发布规范](./docs/android-preview-updates.md)。

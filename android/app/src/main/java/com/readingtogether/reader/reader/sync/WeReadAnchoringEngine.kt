@@ -10,6 +10,7 @@ import com.readingtogether.reader.reader.parser.FOOTNOTE_PLACEHOLDER_CHAR
 import com.readingtogether.reader.reader.parser.ReaderDocument
 import com.readingtogether.reader.reader.parser.canonicalPlainText
 import java.util.Locale
+import java.security.MessageDigest
 
 data class MergedWeReadNote(
     val externalId: String,
@@ -52,22 +53,36 @@ object WeReadAnchoringEngine {
         thoughts: List<WeReadThoughtItem>
     ): List<MergedWeReadNote> {
         val merged = mutableListOf<MergedWeReadNote>()
+        val uniqueBookmarks = bookmarks.filter { it.markText.isNotBlank() }.distinctBy { it.bookmarkId }
+        val uniqueThoughts = thoughts.filter { it.content.isNotBlank() }.distinctBy { it.reviewId }
         val usedThoughtIds = mutableSetOf<String>()
 
-        for (bm in bookmarks) {
+        // Link a thought only to one verified provider location. A range is
+        // chapter-relative: two missing UIDs with an equal range are not evidence.
+        // Similar quotes with conflicting chapter/range evidence must stay separate.
+        val thoughtToBookmark = uniqueThoughts.mapNotNull { thought ->
+            val sameLocation = uniqueBookmarks.filter { bm ->
+                bm.chapterUid != null && bm.chapterUid == thought.chapterUid &&
+                    !bm.range.isNullOrBlank() && bm.range == thought.range
+            }
+            val candidates = if (sameLocation.isNotEmpty()) sameLocation else uniqueBookmarks.filter { bm ->
+                !thought.abstractText.isNullOrBlank() &&
+                    (bm.chapterUid == null || thought.chapterUid == null || bm.chapterUid == thought.chapterUid) &&
+                    (bm.chapterTitle.isNullOrBlank() || thought.chapterName.isNullOrBlank() ||
+                        normalizeTitle(bm.chapterTitle) == normalizeTitle(thought.chapterName)) &&
+                    (bm.range.isNullOrBlank() || thought.range.isNullOrBlank() || bm.range == thought.range) &&
+                    bigramSimilarity(bm.markText, thought.abstractText) >= 0.82
+            }
+            candidates.singleOrNull()?.let { it.bookmarkId to thought }
+        }.groupBy({ it.first }, { it.second })
+
+        for (bm in uniqueBookmarks) {
             val cleanQuote = bm.markText.trim()
-            if (cleanQuote.isEmpty()) continue
-            val matchingThought = thoughts.firstOrNull { t ->
-                if (t.reviewId in usedThoughtIds) return@firstOrNull false
-                val sameRange = !bm.range.isNullOrBlank() && bm.range == t.range && bm.chapterUid == t.chapterUid
-                val sameQuote = !t.abstractText.isNullOrBlank() &&
-                    (bm.chapterUid == null || t.chapterUid == null || bm.chapterUid == t.chapterUid) &&
-                    bigramSimilarity(cleanQuote, t.abstractText) >= 0.82
-                sameRange || sameQuote
-            }
-            if (matchingThought != null) {
-                usedThoughtIds.add(matchingThought.reviewId)
-            }
+            // If multiple actual thoughts belong to one highlight, attach the
+            // earliest stable item and keep every other thought as its own note.
+            val matchingThought = thoughtToBookmark[bm.bookmarkId]?.minWithOrNull(
+                compareBy<WeReadThoughtItem> { it.createTime }.thenBy { it.reviewId })
+            if (matchingThought != null) usedThoughtIds.add(matchingThought.reviewId)
             merged.add(
                 MergedWeReadNote(
                     externalId = "bm_${bm.bookmarkId}",
@@ -81,18 +96,17 @@ object WeReadAnchoringEngine {
             )
         }
 
-        for (t in thoughts) {
+        for (t in uniqueThoughts) {
             if (t.reviewId in usedThoughtIds) continue
-            val content = t.content.trim()
-            if (content.isEmpty()) continue
-            val quote = t.abstractText?.trim()?.takeIf { it.isNotEmpty() } ?: content.take(40)
+            // Provider abstract/range are optional for general reviews. Never
+            // substitute the user's commentary as an alleged source quotation.
             merged.add(
                 MergedWeReadNote(
                     externalId = "rv_${t.reviewId}",
                     chapterUid = t.chapterUid,
                     chapterTitle = t.chapterName,
-                    quoteText = quote,
-                    noteText = content,
+                    quoteText = t.abstractText?.trim().orEmpty(),
+                    noteText = t.content.trim(),
                     createdAtMs = t.createTime.takeIf { it > 0L } ?: System.currentTimeMillis()
                 )
             )
@@ -112,15 +126,18 @@ object WeReadAnchoringEngine {
             return AnchorSyncSummary(emptyList(), 0, 0)
         }
 
-        val normChapters = doc.chapters.map { ch ->
-            val raw = ch.canonicalPlainText()
-            NormalizedChapter(
-                chapterIndex = ch.index,
-                title = ch.title,
-                normTitle = normalizeTitle(ch.title),
-                origText = raw,
-                norm = normalizeWithMap(raw)
-            )
+        // Note-only reviews need no document normalization or source search.
+        val normChapters by lazy(LazyThreadSafetyMode.NONE) {
+            doc.chapters.map { ch ->
+                val raw = ch.canonicalPlainText()
+                NormalizedChapter(
+                    chapterIndex = ch.index,
+                    title = ch.title,
+                    normTitle = normalizeTitle(ch.title),
+                    origText = raw,
+                    norm = normalizeWithMap(raw)
+                )
+            }
         }
 
         val now = System.currentTimeMillis()
@@ -130,10 +147,9 @@ object WeReadAnchoringEngine {
 
         for (note in mergedNotes) {
             val normQuote = normalizeSimple(note.quoteText)
-            val orderedChapters = orderCandidateChapters(normChapters, note.chapterTitle)
-
             var bestMatch: Triple<NormalizedChapter, Int, Int>? = null
             if (normQuote.length >= 2) {
+                val orderedChapters = orderCandidateChapters(normChapters, note.chapterTitle)
                 // Stage A: 归一化精确匹配
                 for (ch in orderedChapters) {
                     val idx = ch.norm.text.indexOf(normQuote)
@@ -193,7 +209,8 @@ object WeReadAnchoringEngine {
                         id = id,
                         bookId = bookId,
                         chapterIndex = -1,
-                        chapterTitle = note.chapterTitle?.takeIf { it.isNotBlank() } ?: "微信读书边注",
+                        chapterTitle = note.chapterTitle?.takeIf { it.isNotBlank() }
+                            ?: if (note.quoteText.isBlank()) "微信读书想法 / 点评" else "微信读书边注",
                         startOffset = -1,
                         endOffset = -1,
                         quoteText = note.quoteText,
@@ -487,6 +504,12 @@ object WeReadAnchoringEngine {
         return unified.filter { it.isLetterOrDigit() }
     }
 
-    private fun safeIdPart(raw: String): String =
-        raw.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+    private fun safeIdPart(raw: String): String {
+        // Retain historical IDs for ordinary provider identifiers. Opaque or
+        // unusually long identifiers must not collapse to the same sanitized ID.
+        if (raw.length <= 48 && raw.matches(Regex("[A-Za-z0-9_-]+"))) return raw
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
+        return raw.replace(Regex("[^A-Za-z0-9_-]"), "_").take(23) + "_" + digest
+    }
 }

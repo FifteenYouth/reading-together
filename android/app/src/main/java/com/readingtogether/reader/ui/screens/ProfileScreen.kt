@@ -14,21 +14,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.MemberItem
 import com.readingtogether.reader.data.AppThemeMode
 import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.ui.components.*
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
-import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiPageMenuHost
 import ui.feice.mochi.effect.glass.MochiBackdrop
@@ -47,7 +54,8 @@ fun ProfileScreen(
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     sharedBackdrop: MochiBackdrop? = null,
     captureBackdrop: Boolean = true,
-    onTransientMenuVisibility: (Boolean) -> Unit = {}
+    onTransientMenuVisibility: (Boolean) -> Unit = {},
+    onOpenReadingHistory: () -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     val stats = state.profileStats
@@ -85,14 +93,14 @@ fun ProfileScreen(
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 5.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item("identity") {
                 AccountSurface(radius = 23.dp, strong = true, accented = true) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp))
                             .clickable(role = Role.Button, onClickLabel = "编辑个人资料", onClick = onPickAvatar)
-                            .heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                            .heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
                         Box(Modifier.size(54.dp).clip(CircleShape).background(c.glassPill)
@@ -101,21 +109,29 @@ fun ProfileScreen(
                                 localPath = state.localAvatarPath, avatarUrl = state.currentAvatarUrl, size = 46.dp)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(state.currentDisplayName.ifBlank { if (state.isCloudSignedIn) state.currentUsername else "离线读者" },
-                                color = c.text, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-                            if (state.isCloudSignedIn) {
-                                AccountCaption("@${state.currentUsername}")
-                                if (state.isCurrentUserAdmin) MochiListStatusChip(text = "管理员", containerColor = c.accentSoft, contentColor = c.text)
-                            } else MochiListStatusChip(text = "本机档案", containerColor = c.glassPill, contentColor = c.text2)
-                            if (state.currentMotto.isNotBlank()) AccountCaption(state.currentMotto)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Box(Modifier.size(28.dp).clip(CircleShape).background(c.glassPill)
-                                .border(.6.dp, rememberGlassRimBrush(), CircleShape), contentAlignment = Alignment.Center) {
-                                ChevronRightIcon(tint = c.text, size = 14.dp)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(state.currentDisplayName.ifBlank { if (state.isCloudSignedIn) state.currentUsername else "离线读者" },
+                                    modifier = Modifier.weight(1f, fill = false), color = c.text,
+                                    fontFamily = VresoSans, fontSize = 18.sp, lineHeight = 24.sp,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (state.isCloudSignedIn && state.isCurrentUserAdmin) {
+                                    ProfileIdentityBadge("管理员", privileged = true)
+                                } else if (!state.isCloudSignedIn) {
+                                    ProfileIdentityBadge("本机档案", privileged = false)
+                                }
                             }
-                            AccountCaption("资料")
+                            if (state.isCloudSignedIn && state.currentUsername.isNotBlank()) {
+                                // A handle is metadata, not a second display name.
+                                Text("@${state.currentUsername}", color = c.text3, fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Light,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (state.currentMotto.isNotBlank()) {
+                                ProfileSignature(state.currentMotto)
+                            }
                         }
+                        ChevronRightIcon(tint = c.text3, size = 15.dp)
                     }
                 }
             }
@@ -124,38 +140,36 @@ fun ProfileScreen(
                 val local = stats.localSeconds.coerceAtLeast(0L)
                 val remote = stats.wereadSeconds.coerceAtLeast(0L)
                 val total = local + remote
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         StatsIcon(c.text2, 14.dp)
-                        Text("阅读手记", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("阅读手记", color = c.text, fontFamily = VresoSans, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
-                    if (stacked) {
-                        ProfileFigure("累计阅读", formatDuration(total), Modifier.fillMaxWidth(), accented = true)
-                        ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.fillMaxWidth())
-                    } else {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ProfileFigure("累计阅读", formatDuration(total), Modifier.weight(1.2f), accented = true)
-                            ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.weight(.8f))
-                        }
-                    }
-                    AccountSurface(radius = 17.dp) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("灯页本机读时（历史累计）", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                Text(formatDuration(local), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    AccountSurface(radius = 22.dp, strong = true) {
+                        Column(Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (stacked) {
+                                ProfileFigure("累计阅读", formatDuration(total), Modifier.fillMaxWidth(),
+                                    onClick = onOpenReadingHistory, accented = true)
+                                ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.fillMaxWidth())
+                            } else {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ProfileFigure("累计阅读", formatDuration(total), Modifier.weight(1.24f),
+                                        onClick = onOpenReadingHistory, accented = true)
+                                    ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.weight(.76f))
+                                }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("微信读书 · 当前书架（含隐藏）", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                Text(formatDuration(remote), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ProfileSource("灯页本机", formatDuration(local), Modifier.weight(1f), c.accent)
+                                ProfileSource("微信读书 · 已导入", formatDuration(remote), Modifier.weight(1f), c.friend)
                             }
-                            AccountCaption("已计入 ${state.profileVerifiedImportedBookCount}/${state.profileShelfBooks.size} 本书的已知导入读时；移出书架不清除历史。")
-                            // Two separate genuine sources: device lifetime and current shelf imports.
                             MochiProgressBar(progress = if (total > 0) local.toDouble().div(total.toDouble()).toFloat() else 0f,
-                                color = c.accent, trackColor = if (total > 0) c.track else c.chipBg, height = 4.dp,
-                                modifier = Modifier.semantics { contentDescription = "灯页本机历史读时与当前书架微信读书已导入读时比例" })
-                            AccountRule()
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                color = c.accent, trackColor = if (total > 0) c.friend.copy(alpha = .25f) else c.chipBg,
+                                height = 3.dp, modifier = Modifier.padding(horizontal = 3.dp)
+                                    .semantics { contentDescription = "灯页本机与微信读书已导入读时比例" })
+                            HorizontalDivider(thickness = .5.dp, color = c.divider)
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 HighlightIcon(tint = c.text2, size = 13.dp)
                                 AccountCaption("${stats.totalAnnotations} 条划线", Modifier.weight(1f))
                                 NoteIcon(tint = c.text2, size = 13.dp)
@@ -169,14 +183,12 @@ fun ProfileScreen(
                 val levels = stats.heatmapLevels
                 val active = levels.take(84).count { it > 0 }
                 AccountSurface(radius = 20.dp, strong = true) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("最近十二周", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             AccountCaption("${active} 天")
                         }
-                        AccountCaption("历史活动：本机读时与已知逐日导入记录，不随移出书架消失。")
-                        if (stats.hasUnassignedWeReadHistory) AccountCaption("旧版未归属的微信读书逐日记录已保留，未计入当前账户。")
                         Row(
                             Modifier.fillMaxWidth().semantics { contentDescription = "历史阅读活动，过去十二周有 ${active} 天阅读记录，颜色越深读时越长" },
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -207,13 +219,18 @@ fun ProfileScreen(
             item("connections") {
                 AccountGroup("连接与同步") {
                     AccountRow(if (state.isCloudSignedIn) "云端书房" else "登录云端书房",
-                        if (state.isCloudSignedIn) "已登录 · 共享书库与共读记录" else "登录或注册，以使用共享书库和共读。",
+                        when {
+                            !state.isCloudSignedIn -> "未登录"
+                            state.profileCloudNotesPending -> "云端笔记待同步"
+                            stats.hasUnassignedLegacyAnnotations -> "旧笔记待核对"
+                            else -> "已登录"
+                        },
                         if (!state.isCloudSignedIn) onOpenAuth else if (!state.isSyncingCloud) onSyncCloud else null,
                         leading = { AccountTile { ServerIcon(c.text2, 16.dp) } },
                         trailing = if (state.isCloudSignedIn) { { AccountCaption(if (state.isSyncingCloud) "同步中…" else "同步") } } else null)
                     AccountRule()
                     AccountRow("微信读书", state.syncProgressMessage ?: if (state.isWeReadConnected)
-                        "${state.wereadUserName.ifBlank { "已连接" }} · ${state.wereadLastSyncLabel}" else "未连接 · 单向导入阅读记录",
+                        "${state.wereadUserName.ifBlank { "已连接" }} · ${state.wereadLastSyncLabel}" else "未连接",
                         onOpenWeReadConfig, leading = { AccountTile { LibraryIcon(c.text2, 16.dp) } })
                     if (state.isWeReadConnected) {
                         AccountRule()
@@ -224,7 +241,7 @@ fun ProfileScreen(
             }
             item("preferences") {
                 AccountGroup {
-                    AccountRow("设置", "外观、书架、服务器与权限", onOpenSettings, leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } })
+                    AccountRow("设置", action = onOpenSettings, leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } })
                     AccountRule()
                     AccountRow("重播开屏动画", action = onReplaySplash, leading = { AccountTile { RefreshIcon(c.text2, 16.dp) } })
                 }
@@ -234,19 +251,72 @@ fun ProfileScreen(
     }
 }
 
+/** Real calligraphy, not the ordinary serif body font. FandolKai is
+ * already shipped for the reader. Android's cursive family supplies Latin
+ * handwriting, and both use italic synthesis when the face has no italic. */
 @Composable
-private fun ProfileFigure(label: String, value: String, modifier: Modifier, accented: Boolean = false) {
+private fun ProfileSignature(signature: String) {
     val c = LocalDengyeColors.current
-    AccountSurface(modifier, radius = 20.dp, strong = !accented, accented = accented) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                AccountCaption(label)
-                if (accented) StatsIcon(tint = c.accent, size = 13.dp) else BookmarkIcon(tint = c.text2, size = 13.dp)
-            }
-            Text(value, color = c.text, fontSize = 21.sp, lineHeight = 28.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
+    val context = LocalContext.current
+    val hasHan = remember(signature) {
+        signature.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }
+    }
+    val family = remember(context, hasHan) {
+        if (hasHan) FontFamily(ReaderTypefaceProvider.kaiTypeface(context)) else FontFamily.Cursive
+    }
+    Text(signature, color = c.text2,
+        style = TextStyle(fontFamily = family, fontStyle = FontStyle.Italic, fontSynthesis = FontSynthesis.Style,
+            fontSize = 14.sp, lineHeight = 20.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun ProfileIdentityBadge(label: String, privileged: Boolean) {
+    val c = LocalDengyeColors.current
+    Box(Modifier.clip(RoundedCornerShape(6.dp))
+        .background(if (privileged) c.accentSoft else c.chipBg)
+        .padding(horizontal = 5.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
+        Text(label, color = if (privileged) c.accent else c.text2, fontFamily = VresoSans,
+            fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ProfileFigure(
+    label: String,
+    value: String,
+    modifier: Modifier,
+    onClick: (() -> Unit)? = null,
+    accented: Boolean = false
+) {
+    val c = LocalDengyeColors.current
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .then(if (accented) Modifier.background(c.accentSoft.copy(alpha = if (c.isDark) .15f else .11f)) else Modifier)
+        .then(if (onClick != null) Modifier.testTag("profile-reading-history").clickable(role = Role.Button, onClick = onClick,
+            onClickLabel = "查看阅读记录") else Modifier)
+        .heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, Modifier.weight(1f), color = c.text2, fontFamily = VresoSans, fontSize = 11.sp,
+                lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+            if (onClick != null) ChevronRightIcon(tint = c.accent, size = 13.dp)
+            else BookmarkIcon(tint = c.text3, size = 12.dp)
         }
+        Text(value, color = c.text, fontSize = 21.sp, lineHeight = 27.sp, fontFamily = VresoSans,
+            fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ProfileSource(label: String, duration: String, modifier: Modifier, tint: androidx.compose.ui.graphics.Color) {
+    val c = LocalDengyeColors.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+            Text(label, color = c.text2, fontFamily = VresoSans, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Text(duration, modifier = Modifier.padding(start = 11.dp), color = c.text,
+            fontFamily = VresoSans, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
