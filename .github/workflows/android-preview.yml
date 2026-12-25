@@ -48,16 +48,11 @@ jobs:
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           "$sdkmanager" --sdk_root="$sdk" --version
 
-          # sdkmanager closes stdin on success, giving yes SIGPIPE (141).
-          # Check both pipeline exit codes without masking a failing sdkmanager.
-          set +e
-          yes | "$sdkmanager" --sdk_root="$sdk" --licenses
-          status=("${PIPESTATUS[@]}")
-          set -e
-          if (( status[1] != 0 || (status[0] != 0 && status[0] != 141) )); then
-            printf 'Android SDK license setup failed: yes=%s sdkmanager=%s\n' "${status[@]}" >&2
-            exit 1
-          fi
+          # A finite input file avoids GNU yes/SIGPIPE differences across runners.
+          # With errexit, a nonzero sdkmanager status still fails this step.
+          answers="$download/license-answers"
+          for ((i = 0; i < 128; i++)); do printf 'y\n'; done > "$answers"
+          "$sdkmanager" --sdk_root="$sdk" --licenses < "$answers"
           "$sdkmanager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools'
           test -f "$sdk/platforms/android-36/android.jar"
           test -x "$sdk/build-tools/35.0.0/aapt2"
