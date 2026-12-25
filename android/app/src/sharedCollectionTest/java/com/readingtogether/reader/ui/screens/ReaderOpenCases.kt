@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -103,16 +105,47 @@ abstract class ReaderOpenCases {
                     }
                 }
             }
-            ui.onNodeWithText(if (completedDownload) "重读此书" else "开始阅读").assertIsDisplayed().performClick()
-            try {
-                ui.waitUntil(30_000) { saves.get() > 0 }
-            } catch (failure: Throwable) {
-                throw AssertionError("First open: requested=$requestedChapter; opened=$opening; toasts=$toasts; " +
-                    ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
+            fun waitActualReader(label: String) {
+                try {
+                    ui.waitUntil(30_000) {
+                        ui.onAllNodesWithContentDescription("阅读正文").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    assertReaderFrame()
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                } catch (failure: Throwable) {
+                    throw AssertionError("$label: requested=$requestedChapter; opened=$opening; toasts=$toasts; " +
+                        ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
+                }
             }
+
+            fun currentPageDescription(): String? = ui.onAllNodesWithContentDescription("阅读正文")
+                .fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.StateDescription)
+
+            fun turnRealPageAndVerifyProgress(label: String) {
+                val startDescription = requireNotNull(currentPageDescription())
+                val before = saves.get()
+                ui.onNodeWithContentDescription("阅读正文").performTouchInput {
+                    click(Offset(width * .85f, height * .5f))
+                }
+                try {
+                    ui.waitUntil(15_000) {
+                        currentPageDescription()?.let { it != startDescription } == true
+                    }
+                    ui.mainClock.advanceTimeBy(500)
+                    ui.waitForIdle()
+                    ui.waitUntil(10_000) { saves.get() > before }
+                    assertReaderFrame()
+                } catch (failure: Throwable) {
+                    throw AssertionError("$label: from=$startDescription; to=${currentPageDescription()}; saves=$before→${saves.get()}; toasts=$toasts; " +
+                        ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
+                }
+            }
+
+            ui.onNodeWithText(if (completedDownload) "重读此书" else "开始阅读").assertIsDisplayed().performClick()
+            waitActualReader("First open")
             if (completedDownload) assertEquals(0, requestedChapter)
-            // Canvas must be drawn, not just composed; the default simulated curl page is bitmap-backed.
-            assertReaderFrame()
+            turnRealPageAndVerifyProgress("Actual forward page")
             fun revealChrome() {
                 ui.onRoot().performTouchInput { click(Offset(width * .5f, height * .5f)) }
                 ui.onNodeWithContentDescription("搜索全书").assertIsDisplayed()
@@ -131,19 +164,14 @@ abstract class ReaderOpenCases {
                 // Recreate the reader at deliberately stale 70-chapter remote metadata.
                 ui.runOnIdle { opening = false }
                 ui.waitForIdle()
-                val previousSaves = saves.get()
                 ui.runOnIdle {
                     requestedChapter = null
                     config.value = ReaderTypographyConfig()
                     opening = true
                 }
-                try {
-                    ui.waitUntil(30_000) { saves.get() > previousSaves }
-                } catch (failure: Throwable) {
-                    throw AssertionError("Resume stale position: opened=$opening; toasts=$toasts; saves=${saves.get()}; " +
-                        ui.onRoot(useUnmergedTree = true).printToString() + workerStacks(), failure)
-                }
-                assertReaderFrame()
+                waitActualReader("Resume stale position")
+                assertTrue(requireNotNull(currentPageDescription()).startsWith("第二章"))
+                turnRealPageAndVerifyProgress("Actual turn after stale resume")
             }
         } finally {
             ui.runOnIdle { opening = false }
