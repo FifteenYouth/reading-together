@@ -38,6 +38,9 @@ import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.MochiGlassSurface
 import ui.feice.mochi.effect.glass.MochiMorphGlassSurface
 import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGraphics
+import ui.feice.mochi.theme.MochiGraphicsLevel
+import ui.feice.mochi.shape.MochiCapsule
 
 /** The indicator follows the same continuous page coordinate for both page swipes and bar scrubbing. */
 internal fun lensBounds(width: Float, height: Float, count: Int, page: Float, rtl: Boolean, motion: Boolean): Rect {
@@ -68,15 +71,16 @@ fun FloatingGlassTabBar(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val density = LocalDensity.current
     val motion = ValueAnimator.areAnimatorsEnabled()
-    val height = (60 + 10 * (density.fontScale - 1).coerceIn(0f, 1.5f)).dp
+    val height = (54 + 10 * (density.fontScale - 1).coerceIn(0f, 1.5f)).dp
     val tray = remember(colors) { MochiGlass(adaptive = false, fallback = colors.bgSolid.copy(alpha = 0.96f)) }
     val lens = remember(colors) {
         MochiGlass(adaptive = false, tint = colors.accent.copy(alpha = if (colors.isDark) 0.10f else 0.055f),
             fallback = colors.accentSoft)
     }
-    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp),
+    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center) {
-        val frame = Modifier.widthIn(max = 284.dp).fillMaxWidth().height(height)
+        val frame = Modifier.widthIn(max = 278.dp).fillMaxWidth().height(height)
+            .vresoGlassEdge(MochiCapsule, MochiGraphics.level == MochiGraphicsLevel.Mid)
         MochiGlassSurface(modifier = frame, material = tray, backdrop = backdrop) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
                 val w = constraints.maxWidth.toFloat()
@@ -152,9 +156,9 @@ fun FloatingGlassTabBar(
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             when (tab) {
-                                AppTab.SHELF -> ShelfIcon(tint = tint, size = 21.dp)
-                                AppTab.LIBRARY -> LibraryIcon(tint = tint, size = 21.dp)
-                                AppTab.PROFILE -> ProfileIcon(tint = tint, size = 21.dp)
+                                AppTab.SHELF -> ShelfIcon(tint = tint, size = 20.dp)
+                                AppTab.LIBRARY -> LibraryIcon(tint = tint, size = 20.dp)
+                                AppTab.PROFILE -> ProfileIcon(tint = tint, size = 20.dp)
                             }
                             Spacer(Modifier.height(2.dp))
                             Text(tab.label, color = tint, fontSize = 12.sp, lineHeight = 15.sp,

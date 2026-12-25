@@ -1,6 +1,7 @@
 package com.readingtogether.reader.data
 
 import android.app.Application
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -27,6 +28,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -41,7 +44,8 @@ data class ReaderUiState(
     val detailBookId: String? = null,
     val activeReaderBookId: String? = null,
     val activeReaderChapterIndex: Int? = null,
-    val isDark: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val systemDark: Boolean = false,
     val accentLamp: AccentLamp = AccentLamp.MAPLE,
     val shelfViewMode: String = "grid",
     val shelfFilter: String = "all",
@@ -70,6 +74,9 @@ data class ReaderUiState(
     val showStartCoReadSheet: Boolean = false,
     val allCoReadRounds: List<CoReadRound> = emptyList(),
     val activeBookStatSummary: BookReadingStatSummary = BookReadingStatSummary(),
+    val activeBookStatBookId: String? = null,
+    val activeBookStatOwnerKey: String? = null,
+    val activeBookStatSourceLabel: String? = null,
     val readerTypography: ReaderTypographyConfig = ReaderTypographyConfig(),
     val activeBookAnnotations: List<BookAnnotation> = emptyList(),
     val activeBookBookmarks: List<BookBookmark> = emptyList(),
@@ -140,6 +147,9 @@ data class ReaderUiState(
     val preparingReaderBookId: String? = null,
     val toastMessage: String? = null
 ) {
+    /** Effective app appearance. Reader paper uses its own independent settings. */
+    val isDark: Boolean get() = themeMode.resolve(systemDark)
+
     val isCloudSignedIn: Boolean
         get() = serverBaseUrl.isNotBlank() && authToken.isNotBlank()
 
@@ -160,6 +170,13 @@ data class ReaderUiState(
 
     val activeReaderBook: BookItem?
         get() = activeReaderBookId?.let { id -> books.firstOrNull { it.id == id } }
+
+    internal fun bookStatsOwnerKey(book: BookItem): String =
+        if (book.isRemoteBook && !book.isPrivateImport && isCloudSignedIn && currentUserId.isNotBlank())
+            "${serverBaseUrl.length}:$serverBaseUrl$currentUserId" else "device"
+
+    internal fun bookStatsReadyFor(book: BookItem): Boolean =
+        activeBookStatBookId == book.id && activeBookStatOwnerKey == bookStatsOwnerKey(book)
 }
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -167,14 +184,34 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val bookRepository = LocalBookRepository(application.applicationContext)
     private val annotationRepo = AnnotationRepository(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(ReaderUiState())
+    private val _uiState = MutableStateFlow(ReaderUiState(systemDark =
+        (application.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+    private val bookReviewCoordinator = BookDetailReviewCoordinator(application.applicationContext,
+        viewModelScope, uiState, ::cloudForBook, ::keepLocalReviewBook, ::handleCloudAuthErrorIf401)
+    internal val detailReviews = bookReviewCoordinator.state
+    internal fun refreshReviews() = bookReviewCoordinator.refresh()
+    internal fun selectReviewKind(kind: ReviewKind?) = bookReviewCoordinator.select(kind)
+    internal fun loadMoreReviews() = bookReviewCoordinator.loadMore()
+    internal suspend fun saveReview(id: String?, kind: ReviewKind, title: String, content: String) =
+        bookReviewCoordinator.save(id, kind, title, content)
+    internal suspend fun deleteReview(id: String) = bookReviewCoordinator.delete(id)
+
+    private data class BookStatScope(val bookId: String, val server: String = "", val account: String = "", val token: String = "") {
+        val ownerKey: String get() = if (token.isBlank()) "device" else "${server.length}:$server$account"
+    }
+    private var bookStatScope: BookStatScope? = null
+    private var bookStatJob: Job? = null
+    private var bookStatGeneration = 0L
 
     private val progressMap = mutableMapOf<String, SavedBookProgress>()
     private val metaOverrides = mutableMapOf<String, BookMetaOverride>()
     private var toastJob: Job? = null
     private var persistProgressJob: Job? = null
     private val diskWrites = Mutex()
+    private val pendingLegacyReviewProtection = mutableSetOf<String>()
+    private val themeWrites = Mutex()
+    private val cloudThemeWrites = Mutex()
     private val localRestore: Job
 
     private var cachedClientKey: String = ""
@@ -187,6 +224,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var readerOpenGeneration = 0L
 
     init {
+        // Rebind visible reading statistics on a book or account change, and do not
+        // expose time from a prior edition while the new per-book query is pending.
+        viewModelScope.launch {
+            uiState.map { activeStatScope(it) }.distinctUntilChanged().collect { target ->
+                if (target == null) {
+                    bookStatGeneration++
+                    bookStatJob?.cancel()
+                    bookStatScope = null
+                    _uiState.update { it.copy(activeBookStatBookId = null, activeBookStatOwnerKey = null, activeBookStatSummary = BookReadingStatSummary(),
+                        activeBookStatSourceLabel = null) }
+                } else if (bookStatScope != target) refreshBookStats(target.bookId)
+            }
+        }
         localRestore = viewModelScope.launch {
             val loaded = bookRepository.loadState()
             progressMap.putAll(loaded.progressMap)
@@ -217,7 +267,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             prefs.prefsFlow.collect { stored ->
                 _uiState.update { state ->
                     state.copy(
-                        isDark = stored.isDark,
+                        themeMode = stored.themeMode,
                         accentLamp = stored.accent,
                         shelfViewMode = stored.shelfViewMode,
                         shelfColumns = stored.shelfColumns,
@@ -364,13 +414,54 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(allCoReadRounds = rounds) }
     }
 
+    private fun activeStatScope(state: ReaderUiState): BookStatScope? {
+        val id = state.activeReaderBookId ?: state.detailBookId ?: return null
+        val book = state.books.firstOrNull { it.id == id } ?: return null
+        return if (book.isRemoteBook && !book.isPrivateImport && state.isCloudSignedIn && state.currentUserId.isNotBlank())
+            BookStatScope(id, state.serverBaseUrl, state.currentUserId, state.authToken)
+        else BookStatScope(id)
+    }
+
     fun refreshBookStats(bookId: String) {
-        viewModelScope.launch {
-            val summary = annotationRepo.loadBookReadingStatSummary(bookId)
-            _uiState.update {
-                if (it.activeReaderBookId == bookId || it.detailBookId == bookId) {
-                    it.copy(activeBookStatSummary = summary)
-                } else it
+        val target = activeStatScope(_uiState.value)?.takeIf { it.bookId == bookId } ?: return
+        val previousScope = bookStatScope
+        bookStatScope = target
+        val request = ++bookStatGeneration
+        bookStatJob?.cancel()
+        if (previousScope != target) _uiState.update { it.copy(activeBookStatBookId = null, activeBookStatOwnerKey = null,
+            activeBookStatSummary = BookReadingStatSummary(), activeBookStatSourceLabel = null) }
+        bookStatJob = viewModelScope.launch {
+            fun current() = request == bookStatGeneration && activeStatScope(_uiState.value) == target
+            val local = try { annotationRepo.loadBookReadingStatSummary(bookId) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                if (current() && _uiState.value.activeBookStatBookId != bookId)
+                    _uiState.update { it.copy(activeBookStatSourceLabel = "读取失败") }
+                return@launch
+            }
+            if (!current()) return@launch
+            _uiState.update { state ->
+                val sameVerifiedCloud = state.activeBookStatBookId == bookId && state.activeBookStatOwnerKey == target.ownerKey &&
+                    state.activeBookStatSourceLabel == "本机及云端记录"
+                val shown = if (sameVerifiedCloud) local.mergeVerifiedReadingTime(BookReadingTime(
+                    state.activeBookStatSummary.bookLocalSeconds, state.activeBookStatSummary.bookWeReadSeconds)) else local
+                state.copy(activeBookStatBookId = bookId, activeBookStatOwnerKey = target.ownerKey, activeBookStatSummary = shown,
+                    activeBookStatSourceLabel = if (sameVerifiedCloud) "本机及云端记录" else "本机及已导入记录")
+            }
+            if (target.token.isBlank()) return@launch
+            val cloud = cloudForBook(bookId) ?: return@launch
+            try {
+                val remote = cloud.fetchBookReadingStats(bookId)
+                if (current()) _uiState.update { state ->
+                    val latest = state.activeBookStatSummary.takeIf { state.activeBookStatBookId == bookId } ?: local
+                    state.copy(activeBookStatBookId = bookId, activeBookStatOwnerKey = target.ownerKey,
+                        activeBookStatSummary = latest.mergeVerifiedReadingTime(remote),
+                        activeBookStatSourceLabel = "本机及云端记录")
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) {
+                // Older servers or offline mode retain the honest known local buckets.
+                if (current()) handleCloudAuthErrorIf401(failure)
             }
         }
     }
@@ -389,19 +480,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadBookExtras(bookId: String) {
+        // Independent of annotations/co-read and available before opening the body.
+        refreshBookStats(bookId)
         viewModelScope.launch {
             try {
                 val anns = annotationRepo.getAnnotationsForBook(bookId)
                 val bms = annotationRepo.getBookmarksForBook(bookId)
                 val localCoRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
-                val statSummary = annotationRepo.loadBookReadingStatSummary(bookId)
                 _uiState.update {
                     if (it.activeReaderBookId == bookId || it.detailBookId == bookId) {
                         it.copy(
                             activeBookAnnotations = anns,
                             activeBookBookmarks = bms,
-                            activeBookCoReadAnnotations = localCoRead,
-                            activeBookStatSummary = statSummary
+                            activeBookCoReadAnnotations = localCoRead
                         )
                     } else it
                 }
@@ -566,6 +657,31 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (next) "已为《${target.title}》开启书友共读" else "已切换为单人阅读")
     }
 
+    /** New private imports already have this marker. A legacy offline edition
+     * receiving local reviews must also retain its identity across catalog sync.
+     * Refuse only during an in-flight legacy merge; preserve the writer's draft. */
+    private suspend fun keepLocalReviewBook(book: BookItem): BookItem {
+        val current = _uiState.value.books.firstOrNull { it.id == book.id }
+            ?: throw LocalReviewAccessException("本机书籍已移除，请返回书架。")
+        if (current.isRemoteBook && !current.isPrivateImport)
+            throw LocalReviewAccessException("这本书的来源已变化，请重新打开书目。")
+        if (current.isPrivateImport) {
+            if (current.id in pendingLegacyReviewProtection) {
+                persistAll()
+                pendingLegacyReviewProtection -= current.id
+            }
+            return current
+        }
+        if (_uiState.value.isSyncingCloud)
+            throw LocalReviewAccessException("书库正在同步，请稍后重试；草稿不会丢失。")
+        val protectedBook = current.copy(isPrivateImport = true, coread = false)
+        pendingLegacyReviewProtection += protectedBook.id
+        _uiState.update { state -> state.copy(books = state.books.map { if (it.id == protectedBook.id) protectedBook else it }) }
+        persistAll()
+        pendingLegacyReviewProtection -= protectedBook.id
+        return protectedBook
+    }
+
     private suspend fun persistAll() {
         localRestore.join()
         diskWrites.withLock {
@@ -653,9 +769,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 annotationRepo.recordReadingSeconds(bookId, seconds)
                 refreshProfileStats()
-                if (_uiState.value.activeReaderBookId == bookId || _uiState.value.detailBookId == bookId) {
+                val statScope = activeStatScope(_uiState.value)
+                if (statScope?.bookId == bookId) {
                     val summary = annotationRepo.loadBookReadingStatSummary(bookId)
-                    _uiState.update { it.copy(activeBookStatSummary = summary) }
+                    _uiState.update { state ->
+                        if (activeStatScope(state) != statScope) state else {
+                            val hadCloud = bookStatScope == statScope && state.activeBookStatBookId == bookId &&
+                                state.activeBookStatSourceLabel == "本机及云端记录"
+                            val merged = if (hadCloud) summary.mergeVerifiedReadingTime(BookReadingTime(
+                                state.activeBookStatSummary.bookLocalSeconds, state.activeBookStatSummary.bookWeReadSeconds)) else summary
+                            state.copy(activeBookStatBookId = bookId, activeBookStatOwnerKey = statScope.ownerKey, activeBookStatSummary = merged,
+                                activeBookStatSourceLabel = if (hadCloud) "本机及云端记录" else "本机及已导入记录")
+                        }
+                    }
                 }
                 cloudForBook(bookId)?.let { client ->
                     runCatching { client.recordReadingStats(bookId = bookId, readerDeltaSeconds = seconds) }
@@ -1372,14 +1498,31 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(detailIntroExpanded = !it.detailIntroExpanded) }
     }
 
-    fun toggleDark() {
-        val next = !_uiState.value.isDark
-        _uiState.update { it.copy(isDark = next) }
+    /** Configuration changes are transient input, not a preference mutation or API call. */
+    fun onSystemDarkChanged(dark: Boolean) {
+        _uiState.update { state -> if (state.systemDark == dark) state else state.copy(systemDark = dark) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        val sessionAtChoice = _uiState.value
         viewModelScope.launch {
-            prefs.setDark(next)
-            getCloudClient()?.let { client ->
-                runCatching { client.updateProfile(themeMode = if (next) "dark" else "light") }
+            themeWrites.withLock {
+                prefs.setThemeMode(mode)
+                _uiState.update { it.copy(themeMode = mode) }
             }
+            publishThemeMode(mode, sessionAtChoice)
+        }
+    }
+
+    private suspend fun publishThemeMode(mode: AppThemeMode, session: ReaderUiState) {
+        if (!session.isCloudSignedIn) return
+        // Serialize profile requests; the last selected mode wins even with slow responses.
+        cloudThemeWrites.withLock {
+            val current = _uiState.value
+            if (current.themeMode != mode || current.authToken != session.authToken ||
+                current.serverBaseUrl != session.serverBaseUrl || !current.isCloudSignedIn) return@withLock
+            val client = DengyeApiClient(baseUrl = session.serverBaseUrl, token = session.authToken)
+            runCatching { client.updateProfile(themeMode = mode.wireKey) }
         }
     }
 
@@ -2451,7 +2594,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     deviceName = "Android ${android.os.Build.MODEL}"
                 )
             }.onSuccess { result ->
-                if (!applyAuthSession(normalized, result)) {
+                if (!applyAuthSession(normalized, result, registering = true)) {
                     _uiState.update { it.copy(isAuthSubmitting = false, authError = "账号已更改，请重新登录") }
                     return@onSuccess
                 }
@@ -2468,7 +2611,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun applyAuthSession(serverUrl: String, result: ServerAuthResult): Boolean {
+    private suspend fun applyAuthSession(serverUrl: String, result: ServerAuthResult, registering: Boolean = false): Boolean {
         val saved = prefs.saveAuthSession(
             serverUrl = serverUrl,
             token = result.token,
@@ -2481,7 +2624,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         )
         if (!saved) return false
         prefs.setAccent(AccentLamp.fromKey(result.user.accentLamp))
-        prefs.setDark(result.user.themeMode == "dark")
+        themeWrites.withLock {
+            val chosen = prefs.adoptAccountTheme(result.user.themeMode, registering)
+            _uiState.update { it.copy(themeMode = chosen) }
+        }
         prefs.setDefaultCoreadOn(result.user.defaultCoreadOn)
         _uiState.update {
             it.copy(
@@ -2493,10 +2639,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentMotto = result.user.motto,
                 currentAvatarUrl = result.user.avatarUrl.orEmpty(),
                 accentLamp = AccentLamp.fromKey(result.user.accentLamp),
-                isDark = result.user.themeMode == "dark",
                 defaultCoreadOn = result.user.defaultCoreadOn,
                 isAdmin = result.user.isAdmin
             )
+        }
+        val newSession = _uiState.value
+        if (registering && AppThemeMode.fromWireKey(result.user.themeMode) != newSession.themeMode) {
+            viewModelScope.launch { publishThemeMode(newSession.themeMode, newSession) }
         }
         return true
     }

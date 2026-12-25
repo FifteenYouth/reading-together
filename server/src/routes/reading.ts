@@ -456,6 +456,19 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
   sendJson(ctx.res, 200, { ok: true }, ctx.config);
 }
 
+/** Only the requesting member's two counters for this exact book, never library/global totals. */
+export function handleGetBookReadingStats(ctx: RouteContext): void {
+  const auth = requireAuth(ctx);
+  const bookId = ctx.params.id ?? "";
+  ensureBookExists(ctx, bookId);
+  const row = ctx.db.prepare(`SELECT reader_seconds, weread_seconds FROM book_reading_stats
+    WHERE user_id = ? AND book_id = ?`).get(auth.user.id, bookId) as { reader_seconds: number; weread_seconds: number } | undefined;
+  sendJson(ctx.res, 200, {
+    readerSeconds: Math.max(0, row?.reader_seconds ?? 0),
+    wereadSeconds: Math.max(0, row?.weread_seconds ?? 0),
+  }, ctx.config);
+}
+
 export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const todayKey = dateKeyShanghai(Date.now());

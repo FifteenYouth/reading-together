@@ -13,15 +13,24 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -30,34 +39,48 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.ui.components.CloseIcon
+import com.readingtogether.reader.ui.components.GlassPanel
 import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.ShelfIcon
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
+import ui.feice.mochi.basic.MochiSearchBar
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.basic.MochiIconDropdown
+import ui.feice.mochi.basic.MochiDropdownDefaults
+import ui.feice.mochi.basic.MochiItem
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.theme.MochiHostTheme
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.MochiMaterialsScope
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
 
-/** Shared vocabulary for the shelf and catalogue: type, paper and thin rules.
- * Actions are buttons, not tiny pieces of clickable text. */
+/** A symmetric navigation capsule, separate from the scrolling sampling layer. */
 @Composable
-internal fun CollectionTitle(title: String, subtitle: String, actions: @Composable () -> Unit) {
+internal fun CollectionNavHeight(): Dp = if (LocalDensity.current.fontScale > 1.3f) 68.dp else 56.dp
+
+@Composable
+internal fun CollectionNavHeader(title: String, subtitle: String, backdrop: MochiBackdrop,
+    modifier: Modifier = Modifier, left: @Composable () -> Unit, right: @Composable () -> Unit) {
     val c = LocalDengyeColors.current
-    val titleBlock: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, Modifier.semantics { heading() }, color = c.text, fontFamily = VresoSans,
-                fontSize = 34.sp, lineHeight = 42.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = c.text2, fontSize = 13.sp, lineHeight = 19.sp)
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 292.dp || LocalDensity.current.fontScale > 1.30f) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { titleBlock(); actions() }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { titleBlock() }
-                actions()
+    GlassPanel(modifier.fillMaxWidth(), radius = CollectionNavHeight() / 2f, backdrop = backdrop, strong = true) {
+        Box(Modifier.fillMaxWidth().height(CollectionNavHeight()).padding(horizontal = 6.dp)) {
+            Box(Modifier.align(Alignment.CenterStart).width(84.dp), contentAlignment = Alignment.Center) { left() }
+            Column(Modifier.align(Alignment.Center).padding(horizontal = 84.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(title, Modifier.semantics { heading() }, color = c.text, fontFamily = VresoSans,
+                    fontSize = 20.sp, lineHeight = 25.sp, letterSpacing = (-.35).sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = c.text2, fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Box(Modifier.align(Alignment.CenterEnd).width(84.dp), contentAlignment = Alignment.Center) { right() }
         }
     }
 }
@@ -148,5 +171,152 @@ internal fun CollectionEmpty(title: String, explanation: String, action: (@Compo
 internal fun Modifier.collectionPanel(radius: Int = 24): Modifier {
     val c = LocalDengyeColors.current
     val shape = RoundedCornerShape(radius.dp)
-    return this.clip(shape).background(c.bgSolid).border(.5.dp, c.divider.copy(alpha = if (c.isDark) .16f else .07f), shape)
+    return this.clip(shape).background(c.bgSolid).border(.6.dp, c.glassBorder, shape)
+}
+
+
+/** Denser editorial toolbar actions. The visual label stays small; taps keep a 44dp target. */
+@Composable
+internal fun CollectionCompactAction(
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
+    enabled: Boolean = true, emphasis: Boolean = false, description: String? = null,
+    optical: Boolean = emphasis, trailingIcon: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null
+) {
+    val c = LocalDengyeColors.current
+    val style = if (optical) MochiButtonStyle.Glass else MochiButtonStyle.Text
+    val fg = if (!enabled) c.text3 else if (optical || emphasis) c.text else c.text2
+    // Glass-style body controls use Mochi's own isolated solid optical source,
+    // not another capture of the scrolling root; no feedback/recursive blur.
+    val surface = lerp(c.bgSolid, c.bg, if (c.isDark) .20f else .52f)
+    val materials = MochiTheme.materials.let {
+        if (!optical) it else it.copy(control = MochiGlass(style = MochiGlassStyle.Regular,
+            adaptive = false, tint = surface.copy(alpha = .10f), fallback = surface))
+    }
+    Box(modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+        MochiMaterialsScope(materials) {
+            MochiButton(onClick = { if (enabled) onClick() }, enabled = enabled, style = style,
+                modifier = (if (optical) Modifier.widthIn(min = 62.dp) else Modifier)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        if (!enabled) disabled()
+                        if (description != null) contentDescription = description
+                    },
+                colors = MochiButtonDefaults.colors(style).copy(
+                    container = if (optical) surface else Color.Transparent,
+                    content = fg, outline = if (optical) c.glassBorder.copy(alpha = c.glassBorder.alpha * .62f) else Color.Transparent,
+                    pressedContainer = c.chipBg, glow = c.glassHighlight.copy(alpha = if (c.isDark) .11f else .28f),
+                    disabledContainer = if (optical) surface.copy(alpha = .55f) else Color.Transparent,
+                    disabledContent = c.text3),
+                minHeight = 32.dp, cornerRadius = 17.dp,
+                contentPadding = PaddingValues(horizontal = if (optical) 9.dp else 7.dp, vertical = 5.dp)) {
+                // One Row child: MochiButton's own 8dp inter-child spacing would
+                // otherwise add to each explicit icon spacer.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (icon != null) icon()
+                    Text(label, color = fg, fontSize = 13.sp,
+                        fontWeight = if (emphasis) FontWeight.SemiBold else FontWeight.Medium,
+                        lineHeight = 18.sp, maxLines = 1)
+                    trailingIcon?.invoke()
+                }
+            }
+        }
+    }
+}
+
+/** Real Mochi search field with native focus/cancel animation, inside a compact touch area. */
+@Composable
+internal fun CollectionCompactSearch(value: String, label: String, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val c = LocalDengyeColors.current
+    val scheme = MochiTheme.colorScheme
+    // Native Mochi SearchBar composites its 8% ink over surfaceContainer.
+    // On our ivory deck that base should be the paper itself, not the heavier grouped background.
+    MochiHostTheme(colors = scheme.copy(surfaceContainer = c.bgSolid, surfaceContainerHigh = c.bgSolid),
+        textStyles = MochiTheme.textStyles, shapes = MochiTheme.shapes,
+        motionScheme = MochiTheme.motionScheme, materials = MochiTheme.materials, shadows = MochiTheme.shadows) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+            MochiSearchBar(query = value, onQueryChange = onChange, placeholder = label,
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                height = if (LocalDensity.current.fontScale > 1.3f) 44.dp else 36.dp,
+                onSearch = { focus.clearFocus() }, onCancel = { focus.clearFocus() })
+        }
+    }
+}
+
+/** The selected criterion is an editorial index, not a row of bulky chips. */
+@Composable
+internal fun CollectionFilterRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    val c = LocalDengyeColors.current
+    val scroll = rememberScrollState()
+    // The paper edge fades the final partial label instead of cutting a visible glyph
+    // against the sort control. Scrolling still exposes every category and its hit target.
+    Box(Modifier.fillMaxWidth().drawWithContent {
+        drawContent()
+        val fade = 23.dp.toPx().coerceAtMost(size.width / 3f)
+        if (scroll.canScrollForward && fade > 0f) {
+            val start = size.width - fade
+            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, c.bgSolid), startX = start, endX = size.width),
+                topLeft = Offset(start, 0f), size = Size(fade, size.height))
+        }
+        if (scroll.canScrollBackward && fade > 0f) {
+            drawRect(Brush.horizontalGradient(listOf(c.bgSolid, Color.Transparent), startX = 0f, endX = fade),
+                size = Size(fade, size.height))
+        }
+    }) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 1.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            options.forEach { (key, label) ->
+                val active = key == selected
+                Box(Modifier.selectable(active, role = Role.Tab) { onSelect(key) }.heightIn(min = 40.dp),
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.clip(CircleShape).background(if (active) c.accentSoft else Color.Transparent)
+                        .then(if (active) Modifier.border(.5.dp, c.accent.copy(alpha = .12f), CircleShape) else Modifier)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(label, color = if (active) c.accent else c.text2, fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            lineHeight = 17.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CollectionMenu(
+    label: String, expanded: Boolean, onExpandedChange: (Boolean) -> Unit,
+    items: List<MochiItem>, onItemClick: (Int) -> Unit, icon: @Composable () -> Unit
+) {
+    val c = LocalDengyeColors.current
+    // Distinct fallback colour even when the GPU can't perform the refraction pass.
+    // On capable devices real thick menu glass samples the source page via MochiPageMenuHost.
+    val menuSurface = lerp(c.bgSolid, c.text, if (c.isDark) .115f else .055f)
+    val materials = MochiTheme.materials.copy(menu = MochiGlass(
+        style = MochiGlassStyle.Thick, tint = menuSurface.copy(alpha = .30f),
+        adaptive = false, fallback = menuSurface))
+    MochiMaterialsScope(materials) {
+        MochiIconDropdown(
+            expanded = expanded, onExpandedChange = onExpandedChange, items = items.toImmutableList(),
+            onItemClick = onItemClick, modifier = Modifier.semantics { contentDescription = label },
+            menuWidth = 176.dp, size = 38.dp,
+            colors = MochiDropdownDefaults.dropdownColors(
+                buttonColor = Color.Transparent, buttonContentColor = c.text2,
+                panelColor = menuSurface, panelContentColor = c.text,
+                selectedColor = c.accentSoft, selectedContentColor = c.text,
+                shadowColor = Color.Black.copy(alpha = if (c.isDark) .82f else .57f)
+            ),
+            icon = icon
+        )
+    }
+}
+
+
+/** Small, calm paper group framing the collection's search/index. */
+@Composable
+internal fun Modifier.collectionDeck(): Modifier {
+    val c = LocalDengyeColors.current
+    val shape = RoundedCornerShape(22.dp)
+    return this.shadow(1.dp, shape, ambientColor = c.text.copy(alpha = .035f), spotColor = c.text.copy(alpha = .035f))
+        .clip(shape).background(c.bgSolid).border(.6.dp, c.glassBorder, shape)
 }

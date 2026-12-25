@@ -23,18 +23,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,9 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.BookItem
+import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.ui.components.CheckIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
@@ -72,9 +70,15 @@ import com.readingtogether.reader.ui.components.MacSwitch
 import com.readingtogether.reader.ui.components.PlusIcon
 import com.readingtogether.reader.ui.components.TrashIcon
 import com.readingtogether.reader.ui.components.tapScale
+import com.readingtogether.reader.ui.components.vresoPaperGround
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiPageMenuHost
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -97,6 +101,7 @@ fun ShelfScreen(
     val c = LocalDengyeColors.current
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    LaunchedEffect(state.activeTab) { if (state.activeTab != AppTab.SHELF) menu = false }
     val hidden = state.shelfFilter == "hidden"
     val managing = state.isManagingShelf
     val roundsByBook = remember(state.allCoReadRounds) { state.allCoReadRounds.filter { it.isActive }.groupBy { it.bookId } }
@@ -133,32 +138,39 @@ fun ShelfScreen(
     val visibleIds = remember(filtered) { filtered.map { it.id } }
     val click: (BookItem) -> Unit = { if (managing) onToggleSelectBook(it.id) else onOpenDetail(it.id) }
     val hold: (BookItem) -> Unit = { if (managing) onToggleSelectBook(it.id) else onEnterManage(it.id) }
-    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
-        val gutter = if (maxWidth < 360.dp) 16.dp else 22.dp
+    MochiPageMenuHost(Modifier.fillMaxSize().statusBarsPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gutter = if (maxWidth < 360.dp) 15.dp else 18.dp
         // Keep the user's preferred column count on phones; reflow before large text is squeezed.
         val available = maxWidth - gutter * 2
         val minWidth = if (LocalDensity.current.fontScale > 1.3f) 108.dp else 52.dp
         val cols = minOf(state.shelfColumns.coerceIn(2, 5), ((available + 12.dp) / (minWidth + 12.dp)).toInt().coerceAtLeast(1))
-        val gap = if (cols >= 4) 9.dp else 15.dp
+        val gap = if (cols >= 4) 8.dp else 12.dp
         val density = state.shelfVisibleRows.coerceIn(2, 4)
         val rows = remember(filtered, cols) { filtered.chunked(cols) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, top = 14.dp, bottom = 132.dp),
-            verticalArrangement = Arrangement.spacedBy(if (density == 4) 12.dp else 18.dp)) {
-            item("heading") {
-                CollectionTitle(if (managing) "选择书籍" else "书架",
-                    if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${shelf.size} 本藏书") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (managing) {
-                            val all = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedShelfBookIds }
-                            CollectionAction(if (all) "取消全选" else "全选", { onToggleSelectAll(visibleIds) }, enabled = visibleIds.isNotEmpty())
-                            CollectionAction("完成", onExitManage, filled = true)
-                        } else {
-                            CollectionAction(if (state.isImportingBook) "导入中…" else "本地导入", onImportLocalBook,
-                                filled = true, enabled = !state.isImportingBook, description = "导入本地书籍，仅保存在此设备") {
-                                PlusIcon(c.text, size = 14.dp)
+        val headerHeight = CollectionNavHeight()
+        val backdrop = rememberMochiBackdrop(c.bg)
+        LazyColumn(Modifier.fillMaxSize().mochiBackdropSource(backdrop).vresoPaperGround(),
+            contentPadding = PaddingValues(start = gutter, end = gutter, top = headerHeight + 11.dp, bottom = 115.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item("controls") {
+                Column(Modifier.fillMaxWidth().collectionDeck().padding(horizontal = 8.dp, vertical = 3.dp)) {
+                    CollectionCompactSearch(query, "搜索书架中的书名、作者") { query = it }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(Modifier.weight(1f)) { CollectionFilterRow(filters, state.shelfFilter, onSetFilter) }
+                        Box(Modifier.width(1.dp).height(22.dp).background(c.divider))
+                        val menuItems = sorts.map { (key, label) -> MochiItem("按${label}排序", checked = state.shelfSortBy == key) } +
+                            listOf(MochiItem(if (state.shelfViewMode == "grid") "切换为列表" else "切换为封面", divider = true),
+                                MochiItem("书架排版"))
+                        CollectionMenu("排序与书架显示", menu, { menu = it }, menuItems, { index ->
+                            when (index) {
+                                in sorts.indices -> onShelfSort(sorts[index].first)
+                                sorts.size -> onSetShelfMode(if (state.shelfViewMode == "grid") "spine" else "grid")
+                                else -> onOpenCustomize()
                             }
-                            CollectionAction("选择", { onEnterManage(null) }, filled = true, enabled = visibleIds.isNotEmpty())
-                        }
+                            menu = false
+                        }) { GridTuneIcon(c.text2, size = 19.dp) }
                     }
                 }
             }
@@ -178,43 +190,30 @@ fun ShelfScreen(
                     }
                 }
             }
-            item("search") { CollectionSearch(query, "在书架中搜索书名或作者") { query = it } }
-            item("filters") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { CollectionTabs(filters, state.shelfFilter, onSetFilter) }
-                    Box {
-                        CollectionIconButton("排序与书架显示", { menu = true }) { GridTuneIcon(c.text, size = 21.dp) }
-                        DropdownMenu(menu, { menu = false }, containerColor = c.bgSolid) {
-                            sorts.forEach { (key, label) ->
-                                DropdownMenuItem(text = { Text("按${label}排序", color = c.text) },
-                                    trailingIcon = { if (state.shelfSortBy == key) CheckIcon(c.accent) },
-                                    onClick = { onShelfSort(key); menu = false })
-                            }
-                            HorizontalDivider(color = c.divider)
-                            DropdownMenuItem(text = { Text(if (state.shelfViewMode == "grid") "切换为书脊" else "切换为封面", color = c.text) },
-                                onClick = { onSetShelfMode(if (state.shelfViewMode == "grid") "spine" else "grid"); menu = false })
-                            DropdownMenuItem(text = { Text("书架排版", color = c.text) }, onClick = { menu = false; onOpenCustomize() })
-                        }
-                    }
-                }
-            }
             if (!managing && !hidden && !state.shelfHideHero && focus != null && query.isBlank() && state.shelfFilter == "all") {
                 item("resume") {
-                    Row(Modifier.fillMaxWidth().collectionPanel(23)
-                        .clickable(role = Role.Button) { onQuickRead(focus) }.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(44.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
-                            com.readingtogether.reader.ui.components.ShelfIcon(tint = c.accent, size = 21.dp)
+                    val preparing = state.preparingReaderBookId == focus.id
+                    val reading = focus.progress > 0f && focus.progress < 100f
+                    Row(Modifier.fillMaxWidth().collectionDeck().clickable(enabled = !preparing, role = Role.Button) { onQuickRead(focus) }
+                        .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(c.bgSolid, focus.aura.copy(alpha = if (c.isDark) .065f else .045f))))
+                        .padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        LiteraryBookCover(focus, modifier = Modifier.width(36.dp).aspectRatio(2f/3f),
+                            titleSize = 9.sp, showAuthor = false, showKicker = false)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (focus.progress >= 100f) "回顾藏书" else if (reading) "上次阅读" else "书架上的第一本",
+                                color = c.text2, fontSize = 10.5.sp, lineHeight = 14.sp)
+                            Text(focus.title, color = c.text, fontFamily = VresoSans, fontSize = 14.5.sp, lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                MochiProgressBar((focus.progress / 100f).coerceIn(0f, 1f),
+                                    modifier = Modifier.weight(1f), color = c.accent, trackColor = c.track, height = 3.dp)
+                                Text("${focus.progress.toInt()}%", color = c.text2, fontSize = 10.5.sp, lineHeight = 14.sp)
+                            }
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(when {
-                                focus.progress >= 100f -> "重新阅读"
-                                focus.progress > 0f -> "继续阅读 · ${focus.progress.toInt()}%"
-                                else -> "开始阅读"
-                            }, color = c.text2, fontSize = 12.sp)
-                            Text(focus.title, color = c.text, fontFamily = VresoSans, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        ChevronRightIcon(tint = c.text2, size = 17.dp)
+                        if (preparing) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = c.accent)
+                        else CollectionCompactAction(when { focus.progress >= 100f -> "重读"; reading -> "继续阅读"; else -> "开始阅读" },
+                            { onQuickRead(focus) }, emphasis = true, trailingIcon = { ChevronRightIcon(c.text, size = 10.dp) })
                     }
                 }
             }
@@ -233,7 +232,8 @@ fun ShelfScreen(
                 }
             } else if (state.shelfViewMode == "grid") {
                 items(rows, key = { it.first().id }) { books ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(Modifier.fillMaxWidth().testTag("shelf-covers-${books.first().id}").padding(top = if (density == 4) 5.dp else 8.dp, bottom = when (density) { 2 -> 13.dp; 3 -> 8.dp; else -> 4.dp }),
+                        horizontalArrangement = Arrangement.spacedBy(gap)) {
                         books.forEach { book ->
                             val selected = book.id in state.selectedShelfBookIds
                             val context = when {
@@ -247,19 +247,21 @@ fun ShelfScreen(
                                 .semantics(mergeDescendants = true) {
                                     if (state.shelfHideCoverMeta) contentDescription = book.title
                                     if (managing) stateDescription = if (selected) "已选择" else "未选择"
-                                }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Box {
                                     LiteraryBookCover(book, titleSize = if (cols > 3) 11.sp else 14.sp,
                                         showCoreadBadge = false, showKicker = false, showAuthor = cols <= 3,
                                         paddingHorizontal = if (cols > 3) 5.dp else 8.dp,
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(when (density) { 2 -> .65f; 4 -> .73f; else -> .69f }))
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(2f/3f).testTag("shelf-cover-${book.id}"))
                                     if (managing) ShelfSelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(5.dp))
                                 }
                                 if (!state.shelfHideCoverMeta) {
-                                    Text(book.title, color = c.text, fontSize = if (cols > 3) 13.sp else 15.sp,
-                                        lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(book.title, color = c.text, fontSize = if (cols > 3) 12.sp else 13.5.sp,
+                                        lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                                        maxLines = if (cols <= 2 || LocalDensity.current.fontScale > 1.30f) 2 else 1, overflow = TextOverflow.Ellipsis)
                                     val progress = when { book.progress >= 100f -> "已读完"; book.progress <= 0f -> "未读"; else -> "${book.progress.toInt()}%" }
-                                    Text(listOf(progress, context).filter(String::isNotBlank).joinToString(" · "), color = c.text2, fontSize = 12.sp,
+                                    Text(listOf(progress, context).filter(String::isNotBlank).joinToString(" · "),
+                                        color = if (book.progress > 0f && book.progress < 100f) c.accent else c.text2, fontSize = 11.sp, lineHeight = 15.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -268,22 +270,31 @@ fun ShelfScreen(
                     }
                 }
             } else {
-                item("spines") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Bottom) {
-                        itemsIndexed(filtered, key = { _, book -> book.id }) { index, book ->
-                            val selected = book.id in state.selectedShelfBookIds
-                            val spineShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
-                            Box(Modifier.width(49.dp).height((184 + index % 3 * 9).dp).clip(spineShape).background(book.spineBg)
-                                .combinedClickable(role = Role.Button, onClickLabel = "翻阅书籍", onLongClickLabel = "选择书籍", onClick = { click(book) }, onLongClick = { hold(book) })
-                                .semantics(mergeDescendants = true) { contentDescription = book.title; if (managing) stateDescription = if (selected) "已选择" else "未选择" }) {
-                                Text(book.title.take(7).toCharArray().joinToString("\n"), color = Color.White, fontFamily = VresoSans,
-                                    fontSize = 14.sp, lineHeight = 18.sp, maxLines = 7, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.align(Alignment.Center))
-                                if (managing) ShelfSelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(3.dp))
+                // Migrate the old stored "spine" preference into a real-cover list view.
+                // No synthetic vertical text strips or rendered faux book spines.
+                items(filtered, key = { it.id }) { book ->
+                    val selected = book.id in state.selectedShelfBookIds
+                    Column {
+                        Row(Modifier.fillMaxWidth().testTag("shelf-list-${book.id}").combinedClickable(role = Role.Button,
+                            onClickLabel = if (managing) "切换选择" else "翻阅书籍", onLongClickLabel = "选择书籍",
+                            onClick = { click(book) }, onLongClick = { hold(book) })
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = book.title
+                                if (managing) stateDescription = if (selected) "已选择" else "未选择"
+                            }.heightIn(min = 66.dp).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LiteraryBookCover(book, modifier = Modifier.width(40.dp).aspectRatio(2f/3f), titleSize = 9.sp,
+                                showAuthor = false, showKicker = false)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(book.title, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (!state.shelfHideCoverMeta) Text(
+                                    listOf(book.author, "${book.progress.toInt()}%", if (book.isPrivateImport) "仅本机" else "").filter(String::isNotBlank).joinToString(" · "),
+                                    color = c.text2, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            if (managing) ShelfSelectionMark(selected) else ChevronRightIcon(c.text2, size = 13.dp)
                         }
+                        HorizontalDivider(color = c.divider, thickness = .5.dp)
                     }
-                    HorizontalDivider(color = c.divider, thickness = 1.dp)
                 }
             }
             if (!managing && !hidden && query.isBlank() && !state.shelfHideCoreadBanner) {
@@ -306,6 +317,24 @@ fun ShelfScreen(
                 }
             }
         }
+        val order = sorts.firstOrNull { it.first == state.shelfSortBy }?.second ?: "默认"
+        CollectionNavHeader(if (managing) "选择书籍" else "书架",
+            if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${shelf.size} 本 · ${order}排序",
+            backdrop, Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = 5.dp),
+            left = {
+                if (managing) {
+                    val all = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedShelfBookIds }
+                    CollectionCompactAction(if (all) "取消全选" else "全选", { onToggleSelectAll(visibleIds) }, enabled = visibleIds.isNotEmpty(), optical = true)
+                } else CollectionCompactAction(if (state.isImportingBook) "导入中…" else "导入",
+                    onImportLocalBook, emphasis = true, enabled = !state.isImportingBook,
+                    description = "导入本地书籍，仅保存在此设备") { PlusIcon(c.text, size = 14.dp) }
+            },
+            right = {
+                if (managing) CollectionCompactAction("完成", onExitManage, emphasis = true)
+                else CollectionCompactAction("选择", { onEnterManage(null) }, enabled = visibleIds.isNotEmpty(), optical = true) { CheckIcon(c.text, size = 14.dp) }
+            })
+
+    }
     }
 }
 

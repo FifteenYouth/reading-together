@@ -34,6 +34,7 @@ abstract class ReaderOpenCases {
 
     protected open val paragraphCount = 72
     protected open val renderDispatcher: CoroutineDispatcher = Dispatchers.Default
+    protected open fun reviewFrame(name: String) = Unit // Opt-in native screenshot harness only.
 
     protected open fun assertReaderFrame() {
         ui.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
@@ -144,6 +145,7 @@ abstract class ReaderOpenCases {
 
             ui.onNodeWithText(if (completedDownload) "重读此书" else "开始阅读").assertIsDisplayed().performClick()
             waitActualReader("First open")
+            if (!completedDownload) reviewFrame("15-reader-page")
             if (completedDownload) assertEquals(0, requestedChapter)
             turnRealPageAndVerifyProgress("Actual forward page")
             fun revealChrome() {
@@ -151,8 +153,10 @@ abstract class ReaderOpenCases {
                 ui.onNodeWithContentDescription("搜索全书").assertIsDisplayed()
             }
             revealChrome()
+            if (!completedDownload) reviewFrame("16-reader-chrome")
             ui.onNodeWithText("排版").assertIsDisplayed().performClick()
             ui.onNodeWithText("翻页动画").performScrollTo().assertIsDisplayed()
+            if (!completedDownload) reviewFrame("17-reader-layout")
             ui.onNodeWithText("完成").performClick()
             for (mode in PageTurnMode.entries) {
                 ui.runOnIdle { config.value = config.value.copy(turnMode = mode) }

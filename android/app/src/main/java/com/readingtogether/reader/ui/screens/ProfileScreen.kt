@@ -1,16 +1,19 @@
 package com.readingtogether.reader.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -18,12 +21,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.MemberItem
+import com.readingtogether.reader.data.AppThemeMode
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.ui.components.*
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
+import ui.feice.mochi.list.MochiListStatusChip
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiPageMenuHost
+import ui.feice.mochi.basic.MochiProgressBar
 
 @Composable
 fun ProfileScreen(
@@ -35,62 +43,125 @@ fun ProfileScreen(
     onSyncWeRead: () -> Unit,
     onOpenWeReadConfig: () -> Unit,
     onReplaySplash: () -> Unit = {},
-    onToggleDark: () -> Unit = {}
+    onSelectThemeMode: (AppThemeMode) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     val stats = state.profileStats
+    var appearanceMenu by remember { mutableStateOf(false) }
+    MochiPageMenuHost(Modifier.fillMaxSize()) {
     AccountViewport(chrome = {
-        Text("我的", modifier = Modifier.weight(1f).padding(start = 16.dp), fontFamily = VresoSans,
-            color = c.text, fontSize = 25.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold)
-        AccountIcon(if (c.isDark) "切换为浅色模式" else "切换为深色模式", onToggleDark) {
-            if (c.isDark) SunIcon(tint = c.text, size = 19.dp) else MoonIcon(tint = c.text, size = 19.dp)
+        Text("我的", modifier = Modifier.weight(1f).padding(start = 10.dp), fontFamily = VresoSans,
+            color = c.text, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
+        CollectionMenu("外观模式", appearanceMenu, { appearanceMenu = it },
+            AppThemeMode.entries.map { mode ->
+                MochiItem(mode.label, checked = state.themeMode == mode,
+                    icon = { tint -> when (mode) {
+                        AppThemeMode.SYSTEM -> AppearanceIcon(tint, 17.dp)
+                        AppThemeMode.LIGHT -> SunIcon(tint, 17.dp)
+                        AppThemeMode.DARK -> MoonIcon(tint, 17.dp)
+                    } })
+            }, { index ->
+                AppThemeMode.entries.getOrNull(index)?.let(onSelectThemeMode)
+                appearanceMenu = false
+            }) {
+            when (state.themeMode) {
+                AppThemeMode.SYSTEM -> AppearanceIcon(c.text, size = 18.dp)
+                AppThemeMode.LIGHT -> SunIcon(c.text, size = 18.dp)
+                AppThemeMode.DARK -> MoonIcon(c.text, size = 18.dp)
+            }
         }
-        AccountIcon("设置", onOpenSettings) { SettingsIcon(tint = c.text, size = 20.dp) }
+        AccountIcon("设置", onOpenSettings) { SettingsIcon(tint = c.text, size = 18.dp) }
     }) {
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 108.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 5.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
         ) {
             item("identity") {
-                AccountGroup {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(27.dp))
-                        .clickable(role = Role.Button, onClickLabel = "编辑个人资料", onClick = onPickAvatar)
-                        .padding(17.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    DengyeUserAvatar(initial = state.currentUserInitial, fallbackColor = c.accent,
-                        localPath = state.localAvatarPath, avatarUrl = state.currentAvatarUrl, size = 60.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(state.currentDisplayName.ifBlank { if (state.isCloudSignedIn) state.currentUsername else "离线读者" },
-                            color = c.text, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
-                        AccountCaption(if (state.isCloudSignedIn) "@${state.currentUsername}" +
-                            (if (state.isCurrentUserAdmin) " · 管理员" else "") else "本机档案")
-                        if (state.currentMotto.isNotBlank()) AccountCaption(state.currentMotto)
+                AccountSurface(radius = 23.dp, strong = true, accented = true) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp))
+                            .clickable(role = Role.Button, onClickLabel = "编辑个人资料", onClick = onPickAvatar)
+                            .heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        Box(Modifier.size(54.dp).clip(CircleShape).background(c.glassPill)
+                            .border(1.dp, rememberGlassRimBrush(), CircleShape), contentAlignment = Alignment.Center) {
+                            DengyeUserAvatar(initial = state.currentUserInitial, fallbackColor = c.accent,
+                                localPath = state.localAvatarPath, avatarUrl = state.currentAvatarUrl, size = 46.dp)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(state.currentDisplayName.ifBlank { if (state.isCloudSignedIn) state.currentUsername else "离线读者" },
+                                color = c.text, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+                            if (state.isCloudSignedIn) {
+                                AccountCaption("@${state.currentUsername}")
+                                if (state.isCurrentUserAdmin) MochiListStatusChip(text = "管理员", containerColor = c.accentSoft, contentColor = c.text)
+                            } else MochiListStatusChip(text = "本机档案", containerColor = c.glassPill, contentColor = c.text2)
+                            if (state.currentMotto.isNotBlank()) AccountCaption(state.currentMotto)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.size(28.dp).clip(CircleShape).background(c.glassPill)
+                                .border(.6.dp, rememberGlassRimBrush(), CircleShape), contentAlignment = Alignment.Center) {
+                                ChevronRightIcon(tint = c.text, size = 14.dp)
+                            }
+                            AccountCaption("资料")
+                        }
                     }
-                    ChevronRightIcon(tint = c.text3, size = 15.dp)
-                }
                 }
             }
             item("reading") {
-                AccountGroup("阅读手记") {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ProfileFigure("累计阅读", formatDuration(stats.localSeconds + stats.wereadSeconds), Modifier.weight(1f))
-                            ProfileFigure("连续阅读", "${stats.streakDays} 天", Modifier.weight(1f))
+                val stacked = LocalDensity.current.fontScale > 1.35f
+                val local = stats.localSeconds.coerceAtLeast(0L)
+                val remote = stats.wereadSeconds.coerceAtLeast(0L)
+                val total = local + remote
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        StatsIcon(c.text2, 14.dp)
+                        Text("阅读手记", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    if (stacked) {
+                        ProfileFigure("累计阅读", formatDuration(total), Modifier.fillMaxWidth(), accented = true)
+                        ProfileFigure("连续阅读", "${stats.streakDays} 天", Modifier.fillMaxWidth())
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProfileFigure("累计阅读", formatDuration(total), Modifier.weight(1.2f), accented = true)
+                            ProfileFigure("连续阅读", "${stats.streakDays} 天", Modifier.weight(.8f))
                         }
-                        HorizontalDivider(thickness = 0.6.dp, color = c.divider)
-                        AccountCaption("本机 ${formatDuration(stats.localSeconds)}　·　微信读书 ${formatDuration(stats.wereadSeconds)}")
-                        AccountCaption("${stats.totalAnnotations} 条划线　·　${stats.totalNotes} 个想法")
+                    }
+                    AccountSurface(radius = 17.dp) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("本机", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text(formatDuration(local), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("微信读书", color = c.text2, fontSize = 12.sp, modifier = Modifier.padding(start = 5.dp))
+                                Text(formatDuration(remote), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                            // A proportion of the two genuine reading-time sources, not a fabricated goal.
+                            MochiProgressBar(progress = if (total > 0) local.toDouble().div(total.toDouble()).toFloat() else 0f,
+                                color = c.accent, trackColor = if (total > 0) c.track else c.chipBg, height = 4.dp,
+                                modifier = Modifier.semantics { contentDescription = "本机与微信读书累计阅读时间比例" })
+                            AccountRule()
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HighlightIcon(tint = c.text2, size = 13.dp)
+                                AccountCaption("${stats.totalAnnotations} 条划线", Modifier.weight(1f))
+                                NoteIcon(tint = c.text2, size = 13.dp)
+                                AccountCaption("${stats.totalNotes} 个想法", Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
             item("history") {
-                AccountGroup("最近十二周") {
-                    val levels = stats.heatmapLevels
-                    val active = levels.take(84).count { it > 0 }
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val levels = stats.heatmapLevels
+                val active = levels.take(84).count { it > 0 }
+                AccountSurface(radius = 20.dp, strong = true) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("最近十二周", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            AccountCaption("${active} 天")
+                        }
                         Row(
                             Modifier.fillMaxWidth().semantics { contentDescription = "过去十二周有 ${active} 天阅读记录，颜色越深读时越长" },
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -100,12 +171,21 @@ fun ProfileScreen(
                                     for (day in 0 until 7) {
                                         val level = (levels.getOrNull(week * 7 + day) ?: 0).coerceIn(0, 4)
                                         val fill = if (level == 0) c.chipBg else c.accent.copy(alpha = listOf(0f, .22f, .46f, .72f, 1f)[level])
-                                        Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(2.dp)).background(fill))
+                                        Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(3.dp)).background(fill))
                                     }
                                 }
                             }
                         }
-                        AccountCaption(if (active == 0) "这段时间还没有阅读记录。" else "共阅读 ${active} 天，颜色越深，读时越长。")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            AccountCaption(if (active == 0) "暂无阅读记录" else "阅读时长", Modifier.weight(1f))
+                            AccountCaption("少")
+                            Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                listOf(.22f, .46f, .72f, 1f).forEach { alpha ->
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(c.accent.copy(alpha = alpha)))
+                                }
+                            }
+                            AccountCaption("多")
+                        }
                     }
                 }
             }
@@ -114,11 +194,12 @@ fun ProfileScreen(
                     AccountRow(if (state.isCloudSignedIn) "云端书房" else "登录云端书房",
                         if (state.isCloudSignedIn) "已登录 · 共享书库与共读记录" else "登录或注册，以使用共享书库和共读。",
                         if (!state.isCloudSignedIn) onOpenAuth else if (!state.isSyncingCloud) onSyncCloud else null,
+                        leading = { AccountTile { ServerIcon(c.text2, 16.dp) } },
                         trailing = if (state.isCloudSignedIn) { { AccountCaption(if (state.isSyncingCloud) "同步中…" else "同步") } } else null)
                     AccountRule()
                     AccountRow("微信读书", state.syncProgressMessage ?: if (state.isWeReadConnected)
                         "${state.wereadUserName.ifBlank { "已连接" }} · ${state.wereadLastSyncLabel}" else "未连接 · 单向导入阅读记录",
-                        onOpenWeReadConfig)
+                        onOpenWeReadConfig, leading = { AccountTile { LibraryIcon(c.text2, 16.dp) } })
                     if (state.isWeReadConnected) {
                         AccountRule()
                         AccountRow(if (state.isSyncingProfile) "正在同步微信读书…" else "同步微信读书记录",
@@ -128,21 +209,29 @@ fun ProfileScreen(
             }
             item("preferences") {
                 AccountGroup {
-                    AccountRow("设置", "外观、书架、服务器与权限", onOpenSettings)
+                    AccountRow("设置", "外观、书架、服务器与权限", onOpenSettings, leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } })
                     AccountRule()
-                    AccountRow("重播开屏动画", action = onReplaySplash)
+                    AccountRow("重播开屏动画", action = onReplaySplash, leading = { AccountTile { RefreshIcon(c.text2, 16.dp) } })
                 }
             }
         }
     }
+    }
 }
 
 @Composable
-private fun ProfileFigure(label: String, value: String, modifier: Modifier) {
+private fun ProfileFigure(label: String, value: String, modifier: Modifier, accented: Boolean = false) {
     val c = LocalDengyeColors.current
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        AccountCaption(label)
-        Text(value, color = c.text, fontSize = 24.sp, lineHeight = 31.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
+    AccountSurface(modifier, radius = 20.dp, strong = !accented, accented = accented) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                AccountCaption(label)
+                if (accented) StatsIcon(tint = c.accent, size = 13.dp) else BookmarkIcon(tint = c.text2, size = 13.dp)
+            }
+            Text(value, color = c.text, fontSize = 21.sp, lineHeight = 28.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -189,10 +278,10 @@ fun RolesManageSheet(
             if (members.isEmpty()) AccountRow("暂无成员", "成员列表同步后会显示在这里。")
             members.forEachIndexed { index, member ->
                 if (index > 0) AccountRule()
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     DengyeUserAvatar(initial = member.initial, fallbackColor = if (member.isMe) c.accent else member.color,
-                        localPath = member.localAvatarPath, avatarUrl = member.avatarUrl, size = 36.dp)
+                        localPath = member.localAvatarPath, avatarUrl = member.avatarUrl, size = 32.dp)
                     Column(Modifier.weight(1f)) {
                         Text(member.name + if (member.isMe) "（我）" else "", color = c.text, fontSize = 15.sp)
                         AccountCaption((if (member.username.isBlank()) "" else "@${member.username} · ") +

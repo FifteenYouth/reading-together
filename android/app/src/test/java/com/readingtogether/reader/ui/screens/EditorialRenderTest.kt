@@ -1,0 +1,349 @@
+package com.readingtogether.reader.ui.screens
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import ui.feice.mochi.theme.MochiGraphics
+import ui.feice.mochi.theme.MochiGraphicsLevel
+import org.junit.Before
+import org.junit.After
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.readingtogether.reader.data.AppTab
+import com.readingtogether.reader.data.ChapterPreview
+import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.data.ProfileReadingStats
+import com.readingtogether.reader.reader.engine.PaperTheme
+import com.readingtogether.reader.reader.parser.ParsedChapter
+import com.readingtogether.reader.reader.parser.ReaderBlock
+import com.readingtogether.reader.reader.parser.ReaderDocument
+import com.readingtogether.reader.reader.parser.TocNode
+import com.readingtogether.reader.ui.components.DengyeSplashOverlay
+import com.readingtogether.reader.ui.components.LiteraryBookCover
+import com.readingtogether.reader.ui.components.VresoBrandFrame
+import com.readingtogether.reader.ui.theme.AccentLamp
+import com.readingtogether.reader.ui.theme.DengyeTheme
+import dev.chrisbanes.haze.HazeState
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.io.File
+
+/**
+ * Render the production composables, using synthetic book metadata and real local
+ * cover image files. These are not design mockups. Screenshot writing is opt-in
+ * for review; the layout and actual menu/navigation assertions run on CI too.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w360dp-h792dp-port-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class EditorialRenderTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    private lateinit var originalGraphics: MochiGraphicsLevel
+    private var originalCaptureMode: String? = null
+
+    @Before fun prepareSoftwareReviewCapture() {
+        originalGraphics = MochiGraphics.level
+        originalCaptureMode = System.getProperty("robolectric.pixelCopyRenderMode")
+        if (!System.getenv("VRESO_RENDER_DIR").isNullOrBlank()) {
+            // Robolectric's native software screenshot supports actual window layers,
+            // not the hardware refraction framebuffer. Use the library's supported
+            // solid material fallback for this visual audit only; shipping stays High.
+            MochiGraphics.level = MochiGraphicsLevel.Mid
+            System.setProperty("robolectric.pixelCopyRenderMode", "software")
+        }
+    }
+
+    @After fun restoreGraphics() {
+        MochiGraphics.level = originalGraphics
+        originalCaptureMode?.let { System.setProperty("robolectric.pixelCopyRenderMode", it) }
+            ?: System.clearProperty("robolectric.pixelCopyRenderMode")
+    }
+    private fun shot(filename: String) {
+        val output = System.getenv("VRESO_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
+        ui.waitForIdle()
+        // Robolectric's UiAutomation screenshot composes the actual activity and
+        // popup windows on native Canvas when pixelCopyRenderMode=software. It
+        // avoids the unavailable hardware window PixelCopy surface, and captures
+        // the real Mochi menu instead of only the activity underneath it.
+        val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        assertTrue("Actual native Compose screenshot dimensions", bitmap.width >= 360 && bitmap.height >= 760)
+        val samples = HashSet<Int>()
+        for (y in 0 until bitmap.height step 8) for (x in 0 until bitmap.width step 8) samples += bitmap.getPixel(x, y)
+        assertTrue("Rendered page must contain actual content; colors=${samples.size}", samples.size > 12)
+        val dir = File(output).apply { mkdirs() }
+        File(dir, "$filename.png").outputStream().use {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        bitmap.recycle()
+    }
+
+    private fun awaitCover(title: String) {
+        // The image is decoded on IO by the real cover component.
+        ui.waitUntil(8_000) {
+            ui.onAllNodes(hasContentDescription(title) and !hasClickAction(), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test fun actualPopulatedShelfAndRectangularCovers() {
+        val fixture = editorialBooks(ui.activity)
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.SHELF) {
+                    ShelfScreen(ReaderUiState(books = fixture), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        awaitCover(fixture.first().title)
+        ui.onAllNodesWithText("纸灯小径").onFirst().assertIsDisplayed()
+        val row = ui.onNodeWithTag("shelf-covers-editorial-0").fetchSemanticsNode().boundsInRoot
+        val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
+        assertTrue("Populated shelf first cover row: ${row.top / root.height}", row.top / root.height <= .35f)
+        val cover = ui.onNodeWithTag("shelf-cover-editorial-0", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(kotlin.math.abs(cover.width / cover.height - 2f / 3f) < .025f)
+        shot("01-shelf")
+    }
+
+    @Test fun actualCoversKeepNaturalProportionsWithinUniformSlots() {
+        val books = editorialBooks(ui.activity)
+        fun adjusted(index: Int, width: Int, height: Int): com.readingtogether.reader.data.BookItem {
+            val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.rgb(75 + index * 30, 88, 105))
+            val file = File(ui.activity.cacheDir, "varied-aspect-$index.png")
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+            return books[index].copy(coverImagePath = file.absolutePath)
+        }
+        val wide = adjusted(0, 240, 180)
+        val slim = adjusted(1, 120, 270)
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                Row {
+                    LiteraryBookCover(wide, Modifier.size(100.dp, 150.dp).testTag("wide-slot"))
+                    LiteraryBookCover(slim, Modifier.size(100.dp, 150.dp).testTag("slim-slot"))
+                }
+            }
+        }
+        awaitCover(wide.title); awaitCover(slim.title)
+        fun ratio(title: String) = ui.onNodeWithContentDescription(title, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.let { it.width / it.height }
+        assertTrue(kotlin.math.abs(ratio(wide.title) - 240f / 180f) < .03f)
+        assertTrue(kotlin.math.abs(ratio(slim.title) - 120f / 270f) < .03f)
+        assertEquals(ui.onNodeWithTag("wide-slot").fetchSemanticsNode().boundsInRoot.width,
+            ui.onNodeWithTag("slim-slot").fetchSemanticsNode().boundsInRoot.width)
+    }
+
+    @Test fun actualCatalogueAndGlassyAdminMenu() {
+        val fixture = editorialBooks(ui.activity)
+        var selected: String? = null
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.LIBRARY) {
+                    LibraryScreen(ReaderUiState(books = fixture, authToken = "fixture-no-network",
+                        serverBaseUrl = "https://example.invalid", isAdmin = true, activeTab = AppTab.LIBRARY),
+                        onQueryChange = {}, onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {},
+                        onManageBook = { selected = it })
+                }
+            }
+        }
+        awaitCover(fixture.first().title)
+        ui.onAllNodesWithText("纸灯小径").onFirst().assertIsDisplayed()
+        shot("02-library")
+        ui.onAllNodesWithContentDescription("更多书目操作").onFirst().performClick()
+        ui.onNodeWithText("管理书目").assertIsDisplayed()
+        shot("03-library-menu")
+        ui.onNodeWithText("管理书目").performClick()
+        ui.runOnIdle { assertEquals(fixture.first().id, selected) }
+    }
+
+    @Test fun actualEditorialDetailWithTocExpanded() {
+        val book = editorialBooks(ui.activity).first()
+        val chapters = listOf(
+            ChapterPreview("第一卷 · 春日", 0, 0, 0, true),
+            ChapterPreview("第一部 · 渡口", 0, 1, 0, true),
+            ChapterPreview("第一章　纸上的风", 0, 2, 0),
+            ChapterPreview("第二章　灯火之间", 3, 2, 1),
+            ChapterPreview("第三章　旧日信封", 0, 2, 2),
+            ChapterPreview("第二部 · 旅途", 0, 1, 3, true),
+            ChapterPreview("第四章　路边花园", 0, 2, 3),
+            ChapterPreview("第二卷 · 秋夜", 0, 0, 4, true),
+            ChapterPreview("第五章　静夜", 0, 1, 4)
+        )
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                BookDetailScreen(book, false, false, chaptersPreview = chapters,
+                    onBack = {}, onToggleIntro = {}, onToggleShelf = {},
+                    onSyncWeRead = {}, onOpenScraper = {}, onStartRead = {})
+            }
+        }
+        awaitCover(book.title)
+        shot("04-detail")
+        val list = ui.onNodeWithTag("book-detail-content")
+        list.performScrollToNode(hasContentDescription("展开：第一卷 · 春日"))
+        ui.onNodeWithContentDescription("展开：第一卷 · 春日").performClick()
+        list.performScrollToNode(hasContentDescription("展开：第一部 · 渡口"))
+        ui.onNodeWithContentDescription("展开：第一部 · 渡口").performClick()
+        list.performScrollToNode(hasText("第三章　旧日信封"))
+        ui.onNodeWithText("第三章　旧日信封").assertIsDisplayed()
+        // Scroll the actual nested list above the floating read-action bar.
+        list.performTouchInput { swipeUp(startY = height * .72f, endY = height * .33f, durationMillis = 350) }
+        shot("05-detail-toc")
+    }
+
+    @Test fun actualReaderHierarchy() {
+        val doc = ReaderDocument("fixture-reader", "纸灯小径", "林舟",
+            (0..7).map { n ->
+                ParsedChapter(n, "第${n + 1}章", listOf(ReaderBlock.Paragraph("灯下的纸页，静静地等待一行文字。")), 14)
+            },
+            tocNodes = listOf(TocNode("第一卷 · 春日", 0, 0, true),
+                TocNode("第一部 · 渡口", 0, 1, true), TocNode("第一章　纸上的风", 0, 2),
+                TocNode("第二章　灯火之间", 1, 2), TocNode("第三章　旧日信封", 2, 2),
+                TocNode("第二部 · 旅途", 3, 1, true), TocNode("第四章　路边花园", 3, 2),
+                TocNode("第二卷 · 秋夜", 4, 0, true), TocNode("第五章　静夜", 4, 1)))
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                Box(Modifier.fillMaxSize().background(PaperTheme.PAPER.bgColor)) {
+                    ReaderLibraryDrawer(doc = doc, allowCoRead = false, onSearch = {}, currentChapterIdx = 1,
+                        annotations = emptyList(), coReadAnnotations = emptyList(), coReadEnabled = false,
+                        bookmarks = emptyList(), paper = PaperTheme.PAPER, hazeState = remember { HazeState() },
+                        onToggleCoRead = {}, onSelectChapter = {}, onJumpToAnnotation = {}, onDeleteAnnotation = {},
+                        onJumpToCoRead = {}, onJumpToBookmark = {}, onDeleteBookmark = {}, onClose = {})
+                }
+            }
+        }
+        ui.onNodeWithText("第二章　灯火之间").assertIsDisplayed()
+        ui.onNodeWithText("第五章　静夜").assertDoesNotExist()
+        shot("06-reader-toc")
+    }
+
+    @Test fun actualBrandMotionRepresentativeFrames() {
+        var fraction by mutableFloatStateOf(.36f)
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) { VresoBrandFrame(fraction, isDark = false) }
+        }
+        shot("07-brand-unfold")
+        ui.runOnIdle { fraction = .78f }
+        ui.onNodeWithText("Vreso").assertIsDisplayed()
+        shot("08-brand-finish")
+    }
+    @Test fun actualBrandPlaybackRevealsTheRealShelf() {
+        val fixture = editorialBooks(ui.activity)
+        var finished by mutableStateOf(false)
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.setContent {
+                DengyeTheme(false, AccentLamp.MAPLE) {
+                    Box(Modifier.fillMaxSize()) {
+                        EditorialBrowsePreview(AppTab.SHELF) {
+                            ShelfScreen(ReaderUiState(books = fixture), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                        }
+                        if (!finished) DengyeSplashOverlay(false, onProgressChanged = {}, onFinished = { finished = true })
+                    }
+                }
+            }
+            ui.mainClock.advanceTimeByFrame()
+            // Native screenshots of the actual timeline, including the real shelf
+            // uncovered at the end; no animation is drawn from a separate mockup.
+            repeat(19) { frame ->
+                ui.mainClock.advanceTimeBy(80L)
+                if (!System.getenv("VRESO_RENDER_MOTION").isNullOrBlank()) {
+                    shot("motion-${frame.toString().padStart(2, '0')}")
+                }
+            }
+            ui.mainClock.advanceTimeBy(200L)
+        } finally { ui.mainClock.autoAdvance = true }
+        ui.waitForIdle()
+        ui.runOnIdle { assertTrue("Opening animation finished", finished) }
+        ui.onAllNodesWithText("纸灯小径").onFirst().assertIsDisplayed()
+    }
+
+    @Test fun actualProfileAndReadingStats() {
+        val stats = ProfileReadingStats(localSeconds = 8175, wereadSeconds = 3650, streakDays = 6,
+            totalAnnotations = 18, totalNotes = 5, heatmapLevels = List(84) { i ->
+                if (i < 33) listOf(0, 2, 1, 3, 0, 4, 2, 0, 1)[i % 9] else 0
+            })
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.PROFILE) {
+                    ProfileScreen(ReaderUiState(profileStats = stats, serverBaseUrl = "https://example.invalid"),
+                        onOpenAuth = {}, onOpenSettings = {}, onPickAvatar = {}, onSyncCloud = {},
+                        onSyncWeRead = {}, onOpenWeReadConfig = {})
+                }
+            }
+        }
+        ui.onNodeWithText("最近十二周").assertIsDisplayed()
+        shot("09-profile")
+    }
+
+    @Test fun actualCompactSettingsIndex() {
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                SettingsScreen(state = ReaderUiState(), onBack = {}, onOpenAuth = {}, onTestServer = {},
+                    onSaveServerUrl = {}, onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {},
+                    onSelectThemeMode = {}, onSelectAccent = {}, onToggleDefaultCoread = {}, onReplaySplash = {},
+                    onOpenRoles = {}, onLoadInviteCode = {}, onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = {})
+            }
+        }
+        ui.onNodeWithText("存储与关于").assertIsDisplayed()
+        shot("10-settings")
+        ui.onNodeWithText("阅读外观").performClick()
+        ui.onNodeWithText("强调色").assertIsDisplayed()
+        shot("11-appearance")
+    }
+
+    @Test fun actualAuthWithHiddenDefaultAddress() {
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                AuthScreen("http://124.222.81.154:8787", false, false, null, null,
+                    onTestServer = {}, onLogin = { _, _, _ -> }, onRegister = { _, _, _, _, _ -> }, onDismiss = {})
+            }
+        }
+        ui.onNodeWithText("服务器地址").assertDoesNotExist()
+        shot("12-auth")
+    }
+
+    @Test fun actualDarkShelf() {
+        val fixture = editorialBooks(ui.activity)
+        ui.setContent {
+            DengyeTheme(true, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.SHELF) {
+                    ShelfScreen(ReaderUiState(books = fixture), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        awaitCover(fixture.first().title)
+        shot("13-dark-shelf")
+    }
+
+    @Test fun actualDarkCatalogue() {
+        val fixture = editorialBooks(ui.activity)
+        ui.setContent {
+            DengyeTheme(true, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.LIBRARY) {
+                    LibraryScreen(ReaderUiState(books = fixture, authToken = "fixture-no-network",
+                        serverBaseUrl = "https://example.invalid", isAdmin = true, activeTab = AppTab.LIBRARY),
+                        onQueryChange = {}, onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {})
+                }
+            }
+        }
+        awaitCover(fixture.first().title)
+        shot("14-dark-library")
+    }
+
+}

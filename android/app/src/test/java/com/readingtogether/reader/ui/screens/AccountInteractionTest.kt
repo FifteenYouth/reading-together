@@ -8,6 +8,9 @@ import com.readingtogether.reader.data.BookItem
 import com.readingtogether.reader.data.CoReadRound
 import com.readingtogether.reader.data.CoReadAnnotation
 import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.data.AppThemeMode
+import com.readingtogether.reader.data.ProfileReadingStats
+import androidx.compose.ui.unit.dp
 import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import org.junit.Assert.assertEquals
@@ -30,12 +33,15 @@ class AccountInteractionTest {
             var state by remember { mutableStateOf(ReaderUiState()) }
             DengyeTheme(isDark = false, accentLamp = AccentLamp.MAPLE) {
                 SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = {}, onSaveServerUrl = {},
-                    onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onToggleDark = {}, onSelectAccent = {},
+                    onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onSelectThemeMode = {}, onSelectAccent = {},
                     onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = { loadedInvites++ },
                     onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = { openedProfile++ },
                     onToggleShelfHideFocusCard = { toggled++; state = state.copy(shelfHideHero = !state.shelfHideHero) })
             }
         }
+        // Compact first-level directory makes the entire normal settings index visible on 360dp.
+        ui.onNodeWithText("存储与关于").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").assertWidthIsEqualTo(44.dp)
         ui.onNodeWithText("个人资料").performClick()
         assertEquals(1, openedProfile)
         ui.onNodeWithText("成员与注册").assertDoesNotExist()
@@ -47,6 +53,62 @@ class AccountInteractionTest {
         assertEquals(0, loadedInvites)
     }
 
+    @Test fun profileShowsRealReadingMetricsAndCloudEntryTogether() {
+        val stats = ProfileReadingStats(localSeconds = 1800, wereadSeconds = 900, streakDays = 3,
+            totalAnnotations = 7, totalNotes = 2, heatmapLevels = List(84) { if (it < 3) 2 else 0 })
+        var openedProfile = 0
+        var signIn = 0
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ProfileScreen(state = ReaderUiState(profileStats = stats, serverBaseUrl = "http://fixture.invalid"),
+                    onOpenAuth = { signIn++ }, onOpenSettings = {}, onPickAvatar = { openedProfile++ }, onSyncCloud = {},
+                    onSyncWeRead = {}, onOpenWeReadConfig = {})
+            }
+        }
+        ui.onNodeWithText("45 分钟").assertIsDisplayed()
+        ui.onAllNodesWithText("3 天").assertCountEquals(2)
+        ui.onNodeWithText("7 条划线").assertIsDisplayed()
+        ui.onNodeWithText("2 个想法").assertIsDisplayed()
+        ui.onNodeWithText("最近十二周").assertIsDisplayed()
+        ui.onNodeWithText("http://fixture.invalid").assertDoesNotExist()
+        ui.onNodeWithText("离线读者").performClick()
+        ui.onNodeWithText("登录云端书房").performClick()
+        assertEquals(1, openedProfile)
+        assertEquals(1, signIn)
+    }
+
+    @Test fun visualThemeChoicesApplyOnlyWhenSelectionChangesAndSystemIsDistinct() {
+        var selected by mutableStateOf(AppThemeMode.SYSTEM)
+        var deviceDark by mutableStateOf(false)
+        var changes = 0
+        ui.setContent {
+            val state = ReaderUiState(themeMode = selected, systemDark = deviceDark)
+            DengyeTheme(state.isDark, AccentLamp.MAPLE) {
+                SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = {}, onSaveServerUrl = {},
+                    onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {},
+                    onSelectThemeMode = { changes++; selected = it }, onSelectAccent = {},
+                    onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = {},
+                    onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = {})
+            }
+        }
+        ui.onNodeWithText("阅读外观").performClick()
+        ui.onNodeWithText("跟随系统").assertIsSelected().performClick()
+        assertEquals(0, changes)
+        ui.onNodeWithText("深色").performClick().assertIsSelected()
+        ui.onNodeWithText("已固定为深色，不随设备切换").assertIsDisplayed()
+        assertEquals(1, changes)
+        ui.runOnIdle { deviceDark = true }
+        ui.onNodeWithText("浅色").performClick().assertIsSelected()
+        assertEquals(2, changes)
+        ui.onNodeWithText("跟随系统").performClick().assertIsSelected()
+        assertEquals(3, changes)
+        ui.onNodeWithText("跟随设备外观 · 当前深色").assertIsDisplayed()
+        ui.runOnIdle { deviceDark = false }
+        ui.onNodeWithText("跟随设备外观 · 当前浅色").assertIsDisplayed()
+        assertEquals(3, changes)
+        ui.onNodeWithText("默认显示共读层").assertIsDisplayed()
+    }
+
     @Test fun changingTheEndpointRequiresSigningOutButAnOfflineReaderCanClearIt() {
         var profileOpened = 0
         var probed: String? = null
@@ -55,7 +117,7 @@ class AccountInteractionTest {
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = { probed = it }, onSaveServerUrl = { saved = it },
-                    onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onToggleDark = {}, onSelectAccent = {},
+                    onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onSelectThemeMode = {}, onSelectAccent = {},
                     onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = {},
                     onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = { profileOpened++ })
             }
@@ -65,15 +127,15 @@ class AccountInteractionTest {
         ui.onNodeWithText("https://a.invalid").assertDoesNotExist()
         ui.onNodeWithText("高级设置").performClick()
         ui.onNodeWithContentDescription("服务器地址").performTextReplacement("https://b.invalid")
-        ui.onNodeWithText("保存地址").assertIsNotEnabled()
-        ui.onNodeWithText("检测连接").performClick()
+        ui.onNodeWithText("保存地址").assertWidthIsAtLeast(100.dp).assertIsNotEnabled()
+        ui.onNodeWithText("检测连接").assertWidthIsAtLeast(100.dp).performClick()
         assertEquals("https://b.invalid", probed)
         ui.onNodeWithText("前往个人资料退出账号").performClick()
         assertEquals(1, profileOpened)
         assertEquals(null, saved)
         ui.runOnIdle { state = state.copy(authToken = "") }
         ui.onNodeWithContentDescription("服务器地址").performTextClearance()
-        ui.onNodeWithText("清除地址").assertIsEnabled().performClick()
+        ui.onNodeWithText("清除地址").assertWidthIsAtLeast(100.dp).assertIsEnabled().performClick()
         assertEquals("", saved)
     }
 

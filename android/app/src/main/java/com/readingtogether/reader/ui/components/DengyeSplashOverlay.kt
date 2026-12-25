@@ -3,34 +3,39 @@ package com.readingtogether.reader.ui.components
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.readingtogether.reader.R
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
-import kotlinx.coroutines.delay
 
 internal fun shouldPlayBrandLaunch(
     restored: Boolean,
@@ -39,25 +44,165 @@ internal fun shouldPlayBrandLaunch(
     motionEnabled: Boolean
 ): Boolean = !restored && !externalOpen && !hasCrashReceipt && motionEnabled
 
+private val foldEase = CubicBezierEasing(.20f, .77f, .18f, 1f)
+private val pageEase = CubicBezierEasing(.34f, 0f, .2f, 1f)
+private fun stage(value: Float, start: Float, end: Float) =
+    foldEase.transform(((value - start) / (end - start)).coerceIn(0f, 1f))
+
 /**
- * A short, dismissible continuation of Android's system launch screen using the existing
- * brand sculpture. All library IO continues underneath; no invented extra intro page,
- * black frame or extra renderer/backdrop allocation on launch.
+ * The three-plane motif from the existing launcher, made into a short opening
+ * folio: a reflected spine, the rear leaf, translucent middle leaf and final
+ * ink leaf unfold independently. The glass plaque and wordmark settle before
+ * the page-reveal transition. Draw on a small Canvas, not a full-screen GPU
+ * capture; launch animation must never be a prerequisite for the reader.
  */
+@Composable
+internal fun VresoBrandFrame(fraction: Float, isDark: Boolean, modifier: Modifier = Modifier) {
+    val c = LocalDengyeColors.current
+    val t = fraction.coerceIn(0f, 1f)
+    val plaque = stage(t, 0f, .28f)
+    val back = stage(t, .045f, .42f)
+    val centre = stage(t, .12f, .58f)
+    val front = stage(t, .27f, .69f)
+    val word = stage(t, .47f, .76f)
+    val glint = stage(t, .16f, .70f)
+    val backInk = if (isDark) Color(0xFF989C9F) else Color(0xFF2C3031)
+    val frontInk = if (isDark) Color(0xFFEFEEE8) else Color(0xFF1D2123)
+    Box(modifier.fillMaxSize().background(c.bg), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2, size.height * .43f)
+            drawRect(Brush.verticalGradient(listOf(
+                if (isDark) Color(0xFF202125) else Color(0xFFECE7DC), c.bg,
+                if (isDark) Color(0xFF111214) else Color(0xFFF6F2E8))))
+            drawCircle(Brush.radialGradient(listOf(
+                if (isDark) Color(0x255C687A) else Color(0xF0FFFBF1), Color.Transparent),
+                center, radius = size.minDimension * .66f), size.minDimension * .66f, center)
+        }
+        Column(Modifier.offset(y = (-21).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Canvas(Modifier.size(178.dp)) {
+                val u = size.width / 178f
+                val origin = Offset(size.width / 2, size.height / 2 - 4f * u)
+                // Continuous movement from a shallow secret seam to a tactile rounded tile.
+                val halfW = (33f + 43f * plaque) * u
+                val halfH = (45f + 31f * plaque) * u
+                val corner = (24f + 11f * plaque) * u
+                val topLeft = Offset(origin.x - halfW, origin.y - halfH)
+                val tileSize = Size(halfW * 2f, halfH * 2f)
+                val tileColor = if (isDark) Color(0xFF25272B) else Color(0xFFF5F2E9)
+                for (i in 8 downTo 1) {
+                    val d = i * .65f * u
+                    drawRoundRect(Color.Black.copy(alpha = (.009f + (8 - i) * .0018f) * plaque),
+                        topLeft + Offset(-d, d * .48f + 3f * u),
+                        Size(tileSize.width + d * 2, tileSize.height + d * 2),
+                        CornerRadius(corner + d))
+                }
+                drawRoundRect(Brush.linearGradient(listOf(
+                    if (isDark) Color(0xFF3D4145) else Color(0xFFFFFFFF), tileColor,
+                    if (isDark) Color(0xFF191B1E) else Color(0xFFE4DED1)), topLeft,
+                    topLeft + Offset(tileSize.width, tileSize.height)), topLeft, tileSize, CornerRadius(corner))
+                drawRoundRect(Brush.linearGradient(listOf(Color.White.copy(alpha = if (isDark) .31f else .96f),
+                    Color.White.copy(alpha = .04f), Color.Black.copy(alpha = if (isDark) .22f else .11f)),
+                    topLeft, topLeft + Offset(tileSize.width, tileSize.height)), topLeft, tileSize,
+                    CornerRadius(corner), style = Stroke(.85f * u))
+                // Each leaf turns from its own hinge. Arc-shaped leading edge and a
+                // moving highlight express the bend, instead of simply scaling a logo.
+                fun leaf(x0: Float, x1: Float, y0: Float, y1: Float, h: Float,
+                         hinge: Float, p: Float, stagger: Float): Path {
+                    val spread = .035f + .965f * p
+                    val bend = sin(p * PI).toFloat() * (if (x0 < hinge) -1 else 1) * 12f
+                    fun point(x: Float, y: Float) = Offset(origin.x + (hinge + (x - hinge) * spread) * u,
+                        origin.y + (y + (1f - p) * stagger) * u)
+                    val a = point(x0, y0); val b = point(x1, y1)
+                    val d = point(x0, y0 + h); val e = point(x1, y1 + h)
+                    return Path().apply {
+                        moveTo(a.x, a.y)
+                        cubicTo(a.x + (b.x - a.x) * .36f, a.y - bend * u,
+                            b.x - (b.x - a.x) * .20f, b.y - bend * .28f * u, b.x, b.y)
+                        cubicTo(b.x + bend * .16f * u, b.y + h * .33f * u,
+                            e.x + bend * .24f * u, e.y - h * .31f * u, e.x, e.y)
+                        cubicTo(e.x - (e.x - d.x) * .28f, e.y + bend * .34f * u,
+                            d.x + (e.x - d.x) * .38f, d.y + bend * .75f * u, d.x, d.y)
+                        close()
+                    }
+                }
+                fun renderLeaf(path: Path, ink: List<Color>, drawShadow: Boolean) {
+                    if (drawShadow) {
+                        val shadow = path.translateCopy(2.8f * u, 4.3f * u)
+                        drawPath(shadow, Color.Black.copy(alpha = if (isDark) .28f else .14f))
+                    }
+                    drawPath(path, Brush.linearGradient(ink,
+                        origin + Offset(-49f * u, -45f * u), origin + Offset(49f * u, 56f * u)))
+                }
+                // Match the recognizable three upright planes in ic_launcher_foreground_img.
+                translate(top = -7f * u) { scale(scaleX = .86f, scaleY = .86f, pivot = origin) {
+                val seam = (1f - .8f * centre) * stage(t, 0f, .16f)
+                drawLine(Brush.verticalGradient(listOf(Color.Transparent,
+                    c.accent.copy(alpha = .82f * seam), Color.Transparent),
+                    origin.y - 54f * u, origin.y + 63f * u),
+                    origin - Offset(0f, 54f * u), origin + Offset(0f, 63f * u), (1.4f + 2f * (1f - back)) * u)
+                if (back > .015f) {
+                    val path = leaf(-40f, -7f, -37f, -54f, 86f, -7f, back, -7f)
+                    renderLeaf(path, listOf(backInk.copy(alpha = .85f), backInk, backInk.copy(alpha = .98f)), true)
+                }
+                if (centre > .015f) {
+                    val path = leaf(-23f, 39f, -16f, -46f, 83f, -7f, centre, 7f)
+                    val light = if (isDark) Color(0xFFB9C4CD) else Color(0xFFF9F8F5)
+                    val shade = if (isDark) Color(0xFF59616A) else Color(0xFF90979C)
+                    renderLeaf(path, listOf(shade.copy(alpha = .87f), light.copy(alpha = .88f),
+                        light.copy(alpha = .53f), shade.copy(alpha = .83f)), true)
+                    clipPath(path) {
+                        val x = origin.x + (-63f + 113f * glint) * u
+                        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .45f),
+                            Color.Transparent), startX = x - 10f * u, endX = x + 12f * u),
+                            topLeft = Offset(x - 10f * u, origin.y - 58f * u), size = Size(22f * u, 125f * u))
+                        drawLine(Color.White.copy(alpha = .68f * centre),
+                            Offset(origin.x + (-7f - 16f * centre) * u, origin.y - 16f * u),
+                            Offset(origin.x + (-7f - 16f * centre) * u, origin.y + 67f * u), .8f * u)
+                    }
+                    drawPath(path, Color.White.copy(alpha = if (isDark) .21f else .51f), style = Stroke(.48f * u))
+                }
+                if (front > .015f) {
+                    val path = leaf(16f, 39f, 1f, -10f, 75f, 39f, front, 10f)
+                    renderLeaf(path, listOf(frontInk.copy(alpha = .87f), frontInk), true)
+                    drawPath(path, Color.White.copy(alpha = if (isDark) .25f else .09f), style = Stroke(.45f * u))
+                }
+                } }
+            }
+            Spacer(Modifier.height(12.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.graphicsLayer {
+                    alpha = word
+                    translationY = (1f - word) * 8.dp.toPx()
+                }) {
+                Text("Vreso", color = c.text, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold,
+                    fontSize = 29.sp, lineHeight = 37.sp, letterSpacing = (-.35).sp)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Box(Modifier.width((12f + word * 8f).dp).height(.7.dp).background(c.accent.copy(alpha = .6f)))
+                    Text("灯页", Modifier.padding(horizontal = 8.dp), color = c.text2, fontFamily = VresoSans,
+                        fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 3.sp)
+                    Box(Modifier.width((12f + word * 8f).dp).height(.7.dp).background(c.accent.copy(alpha = .6f)))
+                }
+            }
+        }
+    }
+}
+
+private fun Path.translateCopy(x: Float, y: Float): Path = Path().apply {
+    addPath(this@translateCopy, Offset(x, y))
+}
+
 @Composable
 fun DengyeSplashOverlay(
     isDark: Boolean,
     onProgressChanged: (exitProgress: Float) -> Unit,
     onFinished: () -> Unit
 ) {
-    val colors = LocalDengyeColors.current
     val motion = ValueAnimator.areAnimatorsEnabled()
     val finish by rememberUpdatedState(onFinished)
     val progress by rememberUpdatedState(onProgressChanged)
-    val unfold = remember { Animatable(0f) }
-    val dissolve = remember { Animatable(0f) }
+    val timeline = remember { Animatable(0f) }
     var finished by remember { mutableStateOf(false) }
-    val ease = remember { CubicBezierEasing(.16f, .9f, .24f, 1f) }
     fun complete() {
         if (finished) return
         finished = true
@@ -65,72 +210,29 @@ fun DengyeSplashOverlay(
         finish()
     }
     LaunchedEffect(motion) {
-        if (!motion) {
-            complete()
-        } else {
-            unfold.animateTo(1f, tween(durationMillis = 460, easing = ease))
-            delay(65)
-            dissolve.animateTo(1f, tween(durationMillis = 235)) { progress(value) }
+        if (!motion) complete()
+        else {
+            timeline.animateTo(1f, tween(durationMillis = 1340, easing = LinearEasing)) {
+                progress(pageEase.transform(((value - .78f) / .22f).coerceIn(0f, 1f)))
+            }
             complete()
         }
     }
     if (!motion || finished) return
-
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - dissolve.value }
-        .background(colors.bg)
+    val exit = pageEase.transform(((timeline.value - .78f) / .22f).coerceIn(0f, 1f))
+    Box(Modifier.fillMaxSize().clipToBounds()
         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() },
-            role = Role.Button, onClickLabel = "跳过开场动画", onClick = ::complete),
-        contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val p = unfold.value
-            val center = Offset(size.width * .5f, size.height * .43f)
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(colors.accent.copy(alpha = if (isDark) .065f else .04f), Color.Transparent),
-                    center = center, radius = size.minDimension * .53f
-                ),
-                radius = size.minDimension * .53f, center = center
-            )
-            drawLine(
-                Brush.verticalGradient(listOf(Color.Transparent, colors.accent.copy(alpha = .17f * p), Color.Transparent),
-                    startY = size.height * .18f, endY = size.height * .78f),
-                start = Offset(center.x, size.height * .18f),
-                end = Offset(center.x, size.height * .78f), strokeWidth = .65.dp.toPx()
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.graphicsLayer {
-                val p = unfold.value
-                translationY = (1f - p) * 7.dp.toPx() - dissolve.value * 9.dp.toPx()
-            }) {
-            val iconShape = RoundedCornerShape(34.dp)
-            Box(Modifier.size(138.dp)
-                .graphicsLayer {
-                    val scale = .92f + .08f * unfold.value
-                    scaleX = scale; scaleY = scale
-                }
-                .shadow(18.dp, iconShape, clip = false)
-                .clip(iconShape)
-                .background(Color(0xFFF0EFED))
-                .border(.65.dp, Color.White.copy(alpha = .8f), iconShape),
-                contentAlignment = Alignment.Center) {
-                // The shared launcher foreground contains the original document/glass motif.
-                Image(painter = painterResource(R.drawable.ic_launcher_foreground_img),
-                    contentDescription = null, modifier = Modifier.requiredSize(202.dp))
-                Canvas(Modifier.fillMaxSize()) {
-                    val x = (-.45f + 1.9f * unfold.value) * size.width
-                    drawRect(Brush.linearGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = .20f), Color.Transparent),
-                        start = Offset(x - size.width * .24f, 0f), end = Offset(x + size.width * .24f, size.height * .30f)
-                    ))
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-            Text("Vreso", color = colors.text, fontFamily = VresoSans, fontWeight = FontWeight.Medium,
-                fontSize = 29.sp, lineHeight = 36.sp, letterSpacing = (-.35).sp,
-                modifier = Modifier.graphicsLayer { alpha = .7f + .3f * unfold.value })
-            Spacer(Modifier.height(7.dp))
-            Box(Modifier.width(28.dp).height(2.dp).background(colors.accent, RoundedCornerShape(1.dp)))
-        }
+            role = Role.Button, onClickLabel = "跳过开场动画", onClick = ::complete)) {
+        VresoBrandFrame(timeline.value, isDark, Modifier.fillMaxSize().graphicsLayer {
+            // The folio rolls back toward the edge, exposing the real underlying
+            // app as it travels. No second bitmap or full window capture.
+            transformOrigin = TransformOrigin(0f, .5f)
+            scaleX = 1f - .12f * exit
+            scaleY = 1f - .045f * exit
+            shape = RoundedCornerShape((32f * exit).dp)
+            clip = exit > 0f
+            translationX = -size.width * exit
+            translationY = -size.height * .012f * exit
+        })
     }
 }

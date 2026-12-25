@@ -30,10 +30,12 @@ import {
   handleListBooks,
   handleUpdateBook,
 } from "./routes/books.ts";
+import { handleListBookReviews, handleCreateBookReview, handleUpdateBookReview, handleDeleteBookReview } from "./routes/reviews.ts";
 import {
   handleCreateBookmark,
   handleDeleteAnnotation,
   handleDeleteBookmark,
+  handleGetBookReadingStats,
   handleGetProfileStats,
   handleListAnnotations,
   handleListBookmarks,
@@ -131,6 +133,13 @@ function buildRoutes(): RouteEntry[] {
     compileRoute("GET", "/api/books/:id/file", handleDownloadBookFile),
     compileRoute("GET", "/api/books/:id/cover", handleGetBookCover),
 
+    // Book-level short and long reviews; not chapter annotations or co-reading replies.
+    compileRoute("GET", "/api/books/:id/reviews", handleListBookReviews),
+    compileRoute("POST", "/api/books/:id/reviews", handleCreateBookReview),
+    compileRoute("PUT", "/api/books/:id/reviews/:reviewId", handleUpdateBookReview),
+    compileRoute("PATCH", "/api/books/:id/reviews/:reviewId", handleUpdateBookReview),
+    compileRoute("DELETE", "/api/books/:id/reviews/:reviewId", handleDeleteBookReview),
+
     // Shelf, Progress, Annotations, Bookmarks & Dual-Source Reading Stats
     compileRoute("PUT", "/api/books/:id/shelf", handleUpdateShelf),
     compileRoute("PUT", "/api/books/:id/progress", handleUpdateProgress),
@@ -141,6 +150,7 @@ function buildRoutes(): RouteEntry[] {
     compileRoute("POST", "/api/books/:id/bookmarks", handleCreateBookmark),
     compileRoute("DELETE", "/api/books/:id/bookmarks/:bmId", handleDeleteBookmark),
     compileRoute("POST", "/api/stats/reading", handleRecordReadingStats),
+    compileRoute("GET", "/api/books/:id/reading-stats", handleGetBookReadingStats),
     compileRoute("GET", "/api/stats/profile", handleGetProfileStats),
 
     // Multi-User Co-Reading & Replies

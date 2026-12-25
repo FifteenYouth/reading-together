@@ -28,6 +28,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -109,10 +110,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val appDark = state.themeMode.resolve(systemDark)
+            LaunchedEffect(systemDark) { viewModel.onSystemDarkChanged(systemDark) }
             val effectiveDarkBars = if (state.activeReaderBook != null) {
                 state.readerTypography.effectiveIsDark
             } else {
-                state.isDark
+                appDark
             }
 
             LaunchedEffect(effectiveDarkBars) {
@@ -127,7 +131,7 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
 
-            DengyeTheme(isDark = state.isDark, accentLamp = state.accentLamp) {
+            DengyeTheme(isDark = appDark, accentLamp = state.accentLamp) {
                 DengyeApp(viewModel = viewModel, animateLaunch = animateLaunch)
                 var receipt by remember { mutableStateOf(previousError) }
                 if (receipt != null) {
@@ -201,6 +205,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val reviewState by viewModel.detailReviews.collectAsStateWithLifecycle()
     val colors = LocalDengyeColors.current
     val tabs = AppTab.entries
     val pagerState = rememberPagerState(initialPage = tabs.indexOf(state.activeTab)) { tabs.size }
@@ -403,7 +408,7 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
                         state = state,
                         onSetFilter = viewModel::setShelfFilter,
                         onOpenDetail = viewModel::openDetail,
-                        onQuickRead = { book -> viewModel.openReader(book.id) },
+                        onQuickRead = { book -> viewModel.openReader(book.id, if (book.progress >= 100f) 0 else null) },
                         onSetShelfMode = viewModel::setShelfMode,
                         onDismissImportFeedback = viewModel::clearShelfImportFeedback,
                         onShelfSort = { sort -> viewModel.updateShelfCustomization(
@@ -441,7 +446,7 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
                         onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
                         onSyncWeRead = viewModel::syncWeReadFromProfile,
                         onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
-                        onToggleDark = viewModel::toggleDark,
+                        onSelectThemeMode = viewModel::setThemeMode,
                         onReplaySplash = {
                             showSplash = true
                         }
@@ -505,6 +510,7 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
             ) + fadeOut(tween(160))
         ) {
             state.detailBook?.let { book ->
+                val reviews = reviewState.forBook(book, state)
                 BookDetailScreen(
                     book = book,
                     introExpanded = state.detailIntroExpanded,
@@ -517,6 +523,21 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
                     personalAnnotations = state.activeBookAnnotations.filter { it.bookId == book.id },
                     coReadRounds = state.allCoReadRounds.filter { it.bookId == book.id },
                     bookStatSummary = state.activeBookStatSummary,
+                    bookStatsReady = state.bookStatsReadyFor(book),
+                    bookStatsSourceLabel = state.activeBookStatSourceLabel,
+                    reviewScopeIdentity = reviews.scope?.let { if (it.local) "本机" else "${it.server}|${it.account}" },
+                    reviewPage = reviews.page,
+                    reviewLoading = reviews.loading,
+                    reviewError = reviews.error,
+                    reviewsUnsupported = reviews.unsupported,
+                    reviewsCanWrite = reviews.scope != null,
+                    reviewKind = reviews.kind,
+                    onSelectReviewKind = viewModel::selectReviewKind,
+                    onRefreshReviews = viewModel::refreshReviews,
+                    onLoadMoreReviews = viewModel::loadMoreReviews,
+                    onSaveReview = viewModel::saveReview,
+                    onDeleteReview = viewModel::deleteReview,
+                    onReviewLogin = viewModel::openAuthScreen,
                     isAdmin = state.isCurrentUserAdmin,
                     isHiddenFromShelf = book.id in state.hiddenBookIds,
                     onBack = viewModel::closeDetail,
@@ -557,7 +578,7 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
                 onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
                 onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
                 onSyncWeRead = viewModel::syncWeReadFromProfile,
-                onToggleDark = viewModel::toggleDark,
+                onSelectThemeMode = viewModel::setThemeMode,
                 onSelectAccent = viewModel::setAccent,
                 onToggleDefaultCoread = viewModel::toggleDefaultCoread,
                 onReplaySplash = {
@@ -833,7 +854,7 @@ private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
                     bookBookmarks = state.activeBookBookmarks,
                     coReadAnnotations = state.activeBookCoReadAnnotations.filter { it.bookId == book.id },
                     initialCoReadEnabled = state.defaultCoreadOn,
-                    bookStatSummary = state.activeBookStatSummary,
+                    bookStatSummary = if (state.bookStatsReadyFor(book)) state.activeBookStatSummary else com.readingtogether.reader.data.BookReadingStatSummary(),
                     onRefreshBookStats = { viewModel.refreshBookStats(book.id) },
                     onPickCustomBackground = { pickCustomBgLauncher.launch(arrayOf("image/*")) },
                     onPickCustomFont = { pickCustomFontLauncher.launch(arrayOf("*/*")) },

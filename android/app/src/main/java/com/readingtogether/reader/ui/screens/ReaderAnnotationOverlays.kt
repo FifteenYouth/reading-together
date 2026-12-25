@@ -517,7 +517,7 @@ fun ReaderLibraryDrawer(
     var tabIndex by rememberSaveable(doc.bookId, allowCoRead) { mutableIntStateOf(0) }
     val selectedIndex = tabIndex.coerceIn(tabs.indices)
     val activeTab = tabs[selectedIndex]
-    val shape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
+    val shape = RoundedCornerShape(topEnd = 29.dp, bottomEnd = 29.dp)
     val noteCountByChapter = remember(annotations, coReadAnnotations, coReadEnabled) {
         val map = mutableMapOf<Int, Int>()
         annotations.filter { it.isAnchored }.forEach {
@@ -540,172 +540,50 @@ fun ReaderLibraryDrawer(
                 .statusBarsPadding().navigationBarsPadding()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 17.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(doc.title, color = paper.textColor, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Medium,
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(doc.title, color = paper.textColor, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
                         fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                    Text(listOf(doc.author, "${doc.chapters.size} 章").filter(String::isNotBlank).joinToString(" · "), color = paper.mutedColor, fontSize = 13.sp)
+                    Text(listOf(doc.author, "${doc.chapters.size} 章").filter(String::isNotBlank).joinToString(" · "),
+                        color = paper.mutedColor, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                ReaderIconAction("搜索本书", onSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
-                ReaderIconAction("关闭书内导航", onClose) {
-                    CloseIcon(tint = paper.mutedColor, size = 18.dp)
+                ReaderRaisedIconAction("搜索本书", paper, onSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
+                ReaderRaisedIconAction("关闭书内导航", paper, onClose) {
+                    CloseIcon(tint = paper.mutedColor, size = 17.dp)
                 }
             }
 
-            MacSegmentedControl(
-                options = tabs,
-                selectedIndex = selectedIndex,
-                onSelect = { tabIndex = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            )
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider(thickness = 0.6.dp, color = paper.dividerColor)
+            ReaderLibraryTabs(tabs, selectedIndex, paper) { tabIndex = it }
 
             when (activeTab) {
-                "目录" -> {
-                    val tocNodes = remember(doc) { doc.resolvedTocNodes() }
-                    val hasHierarchy = remember(tocNodes) { tocNodes.any { it.depth > 0 } }
-                    val hasChildrenSet = remember(tocNodes) {
-                        buildSet {
-                            for (i in 0 until tocNodes.lastIndex) {
-                                if (tocNodes[i + 1].depth > tocNodes[i].depth) add(i)
-                            }
-                        }
-                    }
-                    val collapsedParents = remember(doc.bookId) { mutableStateMapOf<Int, Boolean>() }
-                    val visibleIndices = remember(tocNodes, collapsedParents.toMap()) {
-                        val out = mutableListOf<Int>()
-                        var hideAboveDepth: Int? = null
-                        for (i in tocNodes.indices) {
-                            val d = tocNodes[i].depth
-                            if (hideAboveDepth != null) {
-                                if (d > hideAboveDepth) continue
-                                else hideAboveDepth = null
-                            }
-                            out.add(i)
-                            if (i in hasChildrenSet && collapsedParents[i] == true) {
-                                hideAboveDepth = d
-                            }
-                        }
-                        out
-                    }
-
-                    // Land at the reader's actual chapter, not always at the cover.
-                    val openingIndex = remember(doc.bookId, currentChapterIdx) {
-                        visibleIndices.indexOfFirst { !tocNodes[it].isSectionOnly && tocNodes[it].chapterIndex == currentChapterIdx }
-                            .coerceAtLeast(0)
-                    }
-                    val contentsState = rememberLazyListState(initialFirstVisibleItemIndex = openingIndex)
-                    LazyColumn(state = contentsState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 6.dp)) {
-                        items(visibleIndices, key = { it }) { i ->
-                            val node = tocNodes[i]
-                            val isParent = i in hasChildrenSet
-                            val isCollapsed = collapsedParents[i] == true
-                            val active = !node.isSectionOnly && node.chapterIndex == currentChapterIdx
-                            val count = if (node.isSectionOnly) 0 else (noteCountByChapter[node.chapterIndex] ?: 0)
-                            val indentDp = (node.depth.coerceAtMost(3) * 18).dp
-                            val isTop = !hasHierarchy || node.depth == 0
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (node.isSectionOnly && isParent) {
-                                            collapsedParents[i] = !isCollapsed
-                                        } else {
-                                            onSelectChapter(node.chapterIndex)
-                                        }
-                                    }
-                                    .background(if (active) paper.titleAccentColor.copy(alpha = .08f) else Color.Transparent)
-                                    .padding(
-                                        start = 18.dp + indentDp,
-                                        end = 18.dp,
-                                        top = if (isTop) 12.dp else 10.dp,
-                                        bottom = if (isTop) 12.dp else 10.dp
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (isParent) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .clickable(role = Role.Button) { collapsedParents[i] = !isCollapsed }
-                                                .semantics { contentDescription = if (isCollapsed) "展开${node.title}" else "折叠${node.title}" },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = if (isCollapsed) "▸" else "▾",
-                                                color = paper.mutedColor,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    } else if (hasHierarchy && node.depth > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(2.dp)
-                                                .height(14.dp)
-                                                .clip(CircleShape)
-                                                .background(if (active) paper.titleAccentColor.copy(alpha = 0.65f) else paper.dividerColor)
-                                        )
-                                    }
-                                    Text(
-                                        text = node.title,
-                                        color = if (active) paper.titleAccentColor else if (isTop) paper.textColor else paper.textColor.copy(alpha = 0.82f),
-                                        fontSize = if (isTop) 16.sp else 14.sp,
-                                        fontWeight = if (active || isParent || (hasHierarchy && node.depth == 0)) FontWeight.SemiBold else FontWeight.Normal,
-                                        fontFamily = VresoSans,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (count > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(paper.titleAccentColor.copy(alpha = 0.16f))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("$count", color = paper.titleAccentColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                } else if (active) {
-                                    Box(Modifier.size(6.dp).clip(CircleShape).background(paper.titleAccentColor))
-                                }
-                            }
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = paper.dividerColor,
-                                modifier = Modifier.padding(start = 18.dp + indentDp, end = 18.dp)
-                            )
-                        }
-                    }
-                }
+                "目录" -> ReaderTocList(
+                    doc = doc,
+                    currentChapterIdx = currentChapterIdx,
+                    noteCountByChapter = noteCountByChapter,
+                    paper = paper,
+                    onSelectChapter = onSelectChapter,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
 
                 "划线" -> if (annotations.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
                         Text("还没有划线。长按正文可标记或写想法。", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                     }
                 } else {
                     val anchoredList = remember(annotations) { annotations.filter { it.isAnchored } }
                     val unmatchedWeRead = remember(annotations) { annotations.filter { !it.isAnchored } }
                     val weReadTint = Color(0xFF2F7D63)
-                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    LazyColumn(modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).readerIndexSurface(paper), contentPadding = PaddingValues(vertical = 4.dp)) {
                         item(key = "my_header") {
                             Text(
                                 text = if (allowCoRead) "我的划线 · ${annotations.size} 条" else "本机划线 · ${annotations.size} 条",
                                 color = paper.mutedColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                             )
                         }
                         items(anchoredList, key = { it.id }) { ann ->
@@ -714,7 +592,7 @@ fun ReaderLibraryDrawer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onJumpToAnnotation(ann) }
-                                    .padding(horizontal = 18.dp, vertical = 11.dp),
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -747,13 +625,13 @@ fun ReaderLibraryDrawer(
                                     Text(ann.noteText, color = c, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 11.dp))
                         }
 
                         if (unmatchedWeRead.isNotEmpty()) {
                             item(key = "unmatched_header") {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -772,7 +650,7 @@ fun ReaderLibraryDrawer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onJumpToAnnotation(ann) }
-                                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -789,7 +667,7 @@ fun ReaderLibraryDrawer(
                                         Text(ann.noteText, color = c, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
+                                HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 11.dp))
                             }
                         }
                     }
@@ -799,7 +677,7 @@ fun ReaderLibraryDrawer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -817,7 +695,7 @@ fun ReaderLibraryDrawer(
                         }
                     } else {
                         val gold = if (paper.isDark) Color(0xFFE5A44D) else Color(0xFFC48618)
-                        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+                        LazyColumn(modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).readerIndexSurface(paper), contentPadding = PaddingValues(vertical = 4.dp)) {
                             items(coReadAnnotations, key = { it.id }) { cr ->
                                 val isOverlap = annotations.any { my ->
                                     my.isAnchored && my.chapterIndex == cr.chapterIndex &&
@@ -829,7 +707,7 @@ fun ReaderLibraryDrawer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onJumpToCoRead(cr) }
-                                        .padding(horizontal = 18.dp, vertical = 11.dp),
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Row(
@@ -874,18 +752,18 @@ fun ReaderLibraryDrawer(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
+                                HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 11.dp))
                             }
                         }
                     }
                 }
 
                 "书签" -> if (bookmarks.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
                         Text("还没有书签。轻触阅读工具栏的书签可收藏当前页。", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    LazyColumn(modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).readerIndexSurface(paper), contentPadding = PaddingValues(vertical = 4.dp)) {
                         items(bookmarks, key = { it.id }) { bm ->
                             val timeStr = remember(bm.createdAt) {
                                 SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(bm.createdAt))
@@ -894,7 +772,7 @@ fun ReaderLibraryDrawer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onJumpToBookmark(bm) }
-                                    .padding(horizontal = 18.dp, vertical = 11.dp),
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -905,7 +783,7 @@ fun ReaderLibraryDrawer(
                                 }
                                 Text(bm.excerpt, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 11.dp))
                         }
                     }
                 }

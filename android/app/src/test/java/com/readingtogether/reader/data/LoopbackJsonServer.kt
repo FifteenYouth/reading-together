@@ -14,7 +14,7 @@ internal class LoopbackJsonServer(
     answer: (Call) -> Pair<Int, String>
 ) : Closeable {
     data class BinaryResponse(val status: Int, val mime: String, val bytes: ByteArray, val declaredLength: Int = bytes.size)
-    data class Call(val method: String, val path: String, val hasAuthorization: Boolean, val body: ByteArray)
+    data class Call(val method: String, val path: String, val hasAuthorization: Boolean, val body: ByteArray, val rawTarget: String = path)
 
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
@@ -47,7 +47,7 @@ internal class LoopbackJsonServer(
                 }
                 require(length in 0..1_048_576)
                 val body = ByteArray(length).also(input::readFully)
-                val call = Call(first[0], first[1].substringBefore('?'), hasAuth, body)
+                val call = Call(first[0], first[1].substringBefore('?'), hasAuth, body, first[1])
                 val response = binaryAnswer?.invoke(call) ?: answer(call).let { (status, json) ->
                     BinaryResponse(status, "application/json; charset=utf-8", json.encodeToByteArray())
                 }

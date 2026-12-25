@@ -2,7 +2,11 @@ package com.readingtogether.reader.ui.screens
 
 import com.readingtogether.reader.ui.theme.VresoSans
 
+import android.os.Build
 import android.graphics.Bitmap
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -56,8 +60,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -299,6 +301,7 @@ fun ReaderScreen(
     }
 
     val readerHazeState = remember { HazeState() }
+    val readerChromeBackdrop = rememberMochiBackdrop(paper.bgColor)
 
     var document by remember(book.id) { mutableStateOf<ReaderDocument?>(null) }
     var isLoadingDoc by remember(book.id) { mutableStateOf(true) }
@@ -778,19 +781,30 @@ fun ReaderScreen(
             // Reading itself does not need a retained off-screen blur layer. Keep the same
             // page/gesture subtree alive; attach only this draw modifier while an actual glass
             // consumer is visible, retaining it through the chrome's fade-out.
-            val needsPageGlass = showChrome || showPanel || showLibraryDrawer || showSearchSheet ||
+            val overlayNeedsGlass = showPanel || showLibraryDrawer || showSearchSheet ||
                 activeSelection != null || activeFootnote != null || noteComposer != null ||
                 activeCoReadDiscussionId != null || showWeReadAheadBanner
+            val wantsMochiChrome = showChrome && !overlayNeedsGlass &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            val needsHaze = overlayNeedsGlass || (showChrome && !wantsMochiChrome)
             var retainPageGlass by remember { mutableStateOf(false) }
-            LaunchedEffect(needsPageGlass) {
-                if (needsPageGlass) retainPageGlass = true
-                else if (retainPageGlass) {
-                    delay(300)
-                    retainPageGlass = false
-                }
+            var retainMochiChrome by remember { mutableStateOf(false) }
+            LaunchedEffect(needsHaze) {
+                if (needsHaze) retainPageGlass = true
+                else if (retainPageGlass) { delay(300); retainPageGlass = false }
             }
+            LaunchedEffect(wantsMochiChrome, overlayNeedsGlass) {
+                if (wantsMochiChrome) retainMochiChrome = true
+                else if (overlayNeedsGlass) retainMochiChrome = false
+                else if (retainMochiChrome) { delay(220); retainMochiChrome = false }
+            }
+            // Mutually exclusive sources, with no off-screen capture in pure reading.
+            val chromeBackdrop = if (wantsMochiChrome || (retainMochiChrome && !overlayNeedsGlass && !needsHaze))
+                readerChromeBackdrop else null
             Box(modifier = Modifier.fillMaxSize()
-                .then(if (needsPageGlass || retainPageGlass) Modifier.hazeSource(state = readerHazeState) else Modifier)
+                .then(if (chromeBackdrop != null) Modifier.mochiBackdropSource(chromeBackdrop)
+                    else if (needsHaze || retainPageGlass) Modifier.hazeSource(state = readerHazeState)
+                    else Modifier)
                 .semantics {
                     contentDescription = "阅读正文"
                     stateDescription = "${curChapter.title}，第 ${safePageIdx + 1} 页"
@@ -2018,6 +2032,7 @@ fun ReaderScreen(
                     isBookmarked = isCurrentPageBookmarked,
                     coReadEnabled = coReadEnabled,
                     hazeState = readerHazeState,
+                    backdrop = chromeBackdrop,
                     onBack = onBack,
                     onToggleCoRead = {
                         coReadEnabled = !coReadEnabled
@@ -2047,6 +2062,7 @@ fun ReaderScreen(
                     sliderValue = chapterSliderValue,
                     paper = paper,
                     hazeState = readerHazeState,
+                    backdrop = chromeBackdrop,
                     onChapterScrub = { newIdx ->
                         if (newIdx != safeChapterIdx && newIdx in doc.chapters.indices) {
                             chapterIndex = newIdx; pageIndexInChapter = 0; anchorCharOffset = 0
@@ -2568,7 +2584,7 @@ private fun FootnoteGlassPopover(
 }
 
 @Composable
-private fun ReaderGlassTopBar(
+internal fun ReaderGlassTopBar(
     title: String,
     chapterTitle: String,
     allowCoRead: Boolean,
@@ -2576,46 +2592,55 @@ private fun ReaderGlassTopBar(
     isBookmarked: Boolean,
     coReadEnabled: Boolean,
     hazeState: HazeState,
+    backdrop: MochiBackdrop? = null,
     onBack: () -> Unit,
     onToggleCoRead: () -> Unit,
     onOpenSearch: () -> Unit,
     onToggleBookmark: () -> Unit
 ) {
     val accent = paper.titleAccentColor
-    Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-        .readerGlass(paper, hazeState, RoundedCornerShape(34.dp), panel = false).readerSurfaceInput()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 20.dp) }
-            Column(Modifier.weight(1f).padding(end = 6.dp)) {
-                Text(title, color = paper.textColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                    fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (chapterTitle != title) Text(chapterTitle, color = paper.mutedColor, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+    DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
+        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.size(48.dp), radius = 24.dp) {
+                ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 21.dp) }
             }
-            if (allowCoRead) {
-                ReaderIconAction(if (coReadEnabled) "关闭共读层" else "打开共读层", onToggleCoRead) {
-                    CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.weight(1f).heightIn(min = 48.dp),
+                radius = 24.dp, frosted = true) {
+                Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 3.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(title, color = paper.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (chapterTitle != title) Text(chapterTitle, color = paper.mutedColor, fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (allowCoRead) ReaderIconAction(if (coReadEnabled) "关闭共读层" else "打开共读层", onToggleCoRead) {
+                        Box(Modifier.size(31.dp).clip(CircleShape)
+                            .background(if (coReadEnabled) accent.copy(alpha = .13f) else Color.Transparent),
+                            contentAlignment = Alignment.Center) {
+                            CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
+                        }
+                    }
+                    ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
+                        BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 20.dp)
+                    }
                 }
-            }
-            ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 19.dp) }
-            ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
-                BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 19.dp)
             }
         }
     }
 }
 
 @Composable
-private fun ReaderGlassBottomIsland(
+internal fun ReaderGlassBottomIsland(
     percentText: String,
     chapterLabel: String,
     chapterCount: Int,
     sliderValue: Float,
     paper: PaperTheme,
     hazeState: HazeState,
+    backdrop: MochiBackdrop? = null,
     onChapterScrub: (Int) -> Unit,
     onOpenToc: () -> Unit,
     onOpenStats: () -> Unit,
@@ -2624,38 +2649,53 @@ private fun ReaderGlassBottomIsland(
     onToggleNight: () -> Unit
 ) {
     var localSlider by remember(sliderValue) { mutableFloatStateOf(sliderValue) }
-    Column(
-        Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
-            .readerGlass(paper, hazeState, RoundedCornerShape(30.dp), panel = false).readerSurfaceInput()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(if (localSlider != sliderValue) "第 ${localSlider.roundToInt() + 1} / $chapterCount 章" else chapterLabel,
-                    color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            }
-            Text(percentText, color = paper.mutedColor, fontSize = 13.sp)
-        }
-        Slider(
+    val chapterText = if (localSlider != sliderValue) "第 ${localSlider.roundToInt() + 1} / $chapterCount 章" else chapterLabel
+    val scrubber: @Composable (Modifier) -> Unit = { sliderModifier ->
+        ReaderMochiSlider(
             value = localSlider,
             onValueChange = { localSlider = it },
             onValueChangeFinished = { if (chapterCount > 1) onChapterScrub(localSlider.roundToInt().coerceIn(0, chapterCount - 1)) },
             valueRange = 0f..(chapterCount - 1).coerceAtLeast(1).toFloat(),
             enabled = chapterCount > 1,
-            colors = SliderDefaults.colors(thumbColor = paper.titleAccentColor, activeTrackColor = paper.titleAccentColor,
-                inactiveTrackColor = paper.dividerColor),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                .semantics { contentDescription = "章节位置" }
+            paper = paper,
+            keyboardStep = 1f,
+            modifier = sliderModifier.semantics { contentDescription = "章节位置" }
         )
-        HorizontalDivider(Modifier.padding(horizontal = 8.dp), .5.dp, paper.dividerColor)
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-            ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 21.dp) }
-            ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 21.dp) }
-            ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 21.dp) }
-            ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 21.dp) }
-            ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight, Modifier.weight(1f)) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 21.dp) else MoonIcon(tint = paper.textColor, size = 21.dp)
+    }
+    DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
+        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            // A frosted progress inset and a separate optical tool island. Reading stays visible
+            // through the narrow gap, rather than a single large opaque settings slab.
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 23.dp, frosted = true) {
+                if (LocalDensity.current.fontScale <= 1.25f) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(chapterText, color = paper.textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        scrubber(Modifier.weight(1f).heightIn(min = 44.dp))
+                        Text(percentText, color = paper.titleAccentColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(chapterText, color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(percentText, color = paper.titleAccentColor, fontSize = 13.sp)
+                        }
+                        scrubber(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 27.dp) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
+                    ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 21.dp) }
+                    ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 21.dp) }
+                    ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 20.dp) }
+                    ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight, Modifier.weight(1f)) {
+                        if (paper.isDark) SunIcon(tint = paper.textColor, size = 20.dp) else MoonIcon(tint = paper.textColor, size = 20.dp)
+                    }
+                }
             }
         }
     }
@@ -2665,12 +2705,12 @@ private fun ReaderGlassBottomIsland(
 private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, modifier: Modifier, icon: @Composable () -> Unit) {
     Column(
         modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp).padding(vertical = 8.dp),
+            .heightIn(min = 44.dp).padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         icon()
-        Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

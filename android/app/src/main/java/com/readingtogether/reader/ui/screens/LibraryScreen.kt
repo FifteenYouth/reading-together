@@ -28,8 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.BookItem
+import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.LiteraryBookCover
@@ -63,9 +62,15 @@ import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.TrashIcon
 import com.readingtogether.reader.ui.components.UploadIcon
 import com.readingtogether.reader.ui.components.tapScale
+import com.readingtogether.reader.ui.components.vresoPaperGround
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiPageMenuHost
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 
 @Composable
 fun LibraryScreen(
@@ -95,19 +100,18 @@ fun LibraryScreen(
     }
     val admin = state.isCloudSignedIn && state.isCurrentUserAdmin
 
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 132.dp, start = 22.dp, end = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(15.dp)) {
-        item("heading") {
-            CollectionTitle("书库", "公共藏书 · ${catalog.size} 本") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.isCloudSignedIn) CollectionIconButton("刷新公共书库", onRefreshCatalog) { com.readingtogether.reader.ui.components.RefreshIcon(c.text2, 18.dp) }
-                    if (admin) CollectionAction("上传电子书", onOpenUpload, filled = true, description = "上传电子书到公共书库") { UploadIcon(c.text, 16.dp) }
-                }
+    MochiPageMenuHost(Modifier.fillMaxSize().statusBarsPadding()) {
+    val headerHeight = CollectionNavHeight()
+    val backdrop = rememberMochiBackdrop(c.bg)
+    LazyColumn(Modifier.fillMaxSize().mochiBackdropSource(backdrop).vresoPaperGround(),
+        contentPadding = PaddingValues(top = headerHeight + 11.dp, bottom = 115.dp, start = 18.dp, end = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item("controls") {
+            Column(Modifier.fillMaxWidth().collectionDeck().padding(horizontal = 8.dp, vertical = 3.dp)) {
+                CollectionCompactSearch(state.libQuery, "搜索公共书名、作者或译者", onQueryChange)
+                CollectionFilterRow(categories.map { it to it }, state.libCategory, onSelectCategory)
             }
         }
-        item("search") { CollectionSearch(state.libQuery, "搜索公共书名、作者或译者", onChange = onQueryChange) }
-        item("categories") { CollectionTabs(categories.map { it to it }, state.libCategory, onSelectCategory) }
         if (filtered.isEmpty()) {
             item("empty") {
                 when {
@@ -134,43 +138,67 @@ fun LibraryScreen(
         } else items(filtered, key = { it.id }) { book ->
             val round = rounds[book.id]
             var menuOpen by remember(book.id) { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().collectionPanel().padding(14.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.width(76.dp).aspectRatio(.69f).clickable(role = Role.Button, onClickLabel = "打开书籍详情") { onOpenDetail(book.id) }
-                            .semantics { contentDescription = book.title }) {
-                        LiteraryBookCover(book, titleSize = 13.sp, showKicker = false, showAuthor = false,
+            LaunchedEffect(state.activeTab) { if (state.activeTab != AppTab.LIBRARY) menuOpen = false }
+            // One softly inset bibliographic panel: artwork, edition metadata, and actions.
+            // Edges remain between cards, not around every on-screen label.
+            Column(Modifier.fillMaxWidth().collectionDeck()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(13.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.width(74.dp).aspectRatio(2f/3f).clickable(role = Role.Button, onClickLabel = "打开书籍详情") { onOpenDetail(book.id) }
+                        .semantics { contentDescription = book.title }) {
+                        LiteraryBookCover(book, titleSize = 12.sp, showKicker = false, showAuthor = false,
                             showCoreadBadge = false, modifier = Modifier.fillMaxSize())
                     }
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenDetail(book.id) },
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(book.title, color = c.text, fontFamily = VresoSans, fontSize = 20.sp, lineHeight = 26.sp,
-                                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(book.title, color = c.text, fontFamily = VresoSans, fontSize = 17.sp, lineHeight = 23.sp,
+                                letterSpacing = (-.20).sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOf(book.author, book.translator.takeIf { it.isNotBlank() }?.let { "${it} 译" }.orEmpty())
-                                    .filter(String::isNotBlank).joinToString("  /  "), color = c.text2, fontSize = 14.sp,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (book.intro.isNotBlank()) Text(book.intro, color = c.text2, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(listOf(book.category, book.format, when { round != null -> "共读中"; book.coread -> "共读精选"; else -> "" })
-                                .filter(String::isNotBlank).joinToString("  ·  "), color = c.text2, fontSize = 12.sp)
+                                .filter(String::isNotBlank).joinToString(" / "), color = c.text2, fontSize = 12.5.sp,
+                                lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (book.intro.isNotBlank()) Text(book.intro, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (book.category.isNotBlank()) MochiBadge(book.category, color = c.chipBg, contentColor = c.text2)
+                                if (book.format.isNotBlank()) Text(book.format, color = c.text2, fontSize = 10.5.sp, lineHeight = 15.sp)
+                                if (round != null || book.coread) MochiBadge(if (round != null) "共读中" else "共读精选",
+                                    color = c.friendSoft, contentColor = c.friendText)
+                            }
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                            CollectionAction(if (book.inShelf) "已在书架" else "加入书架", { onToggleShelf(book.id) },
-                                filled = true, description = if (book.inShelf) "从书架移除：${book.title}" else "加入书架：${book.title}")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            CollectionCompactAction(if (book.inShelf) "已在书架" else "加入书架", { onToggleShelf(book.id) },
+                                description = if (book.inShelf) "从书架移除：${book.title}" else "加入书架：${book.title}", emphasis = !book.inShelf) {
+                                if (book.inShelf) com.readingtogether.reader.ui.components.CheckIcon(c.text2, 13.dp)
+                                else com.readingtogether.reader.ui.components.PlusIcon(c.text, 13.dp)
+                            }
+                            Spacer(Modifier.weight(1f))
                             if (admin || (round != null && !round.hasMeJoined)) {
-                                Box {
-                                    CollectionIconButton("更多书目操作", { menuOpen = true }) { MoreDotsIcon(c.text2) }
-                                    DropdownMenu(menuOpen, { menuOpen = false }, containerColor = c.bgSolid) {
-                                        if (round != null && !round.hasMeJoined)
-                                            DropdownMenuItem(text = { Text("加入共读", color = c.text) }, onClick = { menuOpen = false; onJoinCoReadRound(round.id) })
-                                        if (admin) DropdownMenuItem(text = { Text("管理书目", color = c.text) }, onClick = { menuOpen = false; onManageBook(book.id) })
-                                    }
+                                val actions = buildList<Pair<MochiItem, () -> Unit>> {
+                                    if (round != null && !round.hasMeJoined) add(MochiItem("加入共读", icon = { tint -> com.readingtogether.reader.ui.components.FlagSparkIcon(tint = tint, size = 18.dp) }) to { onJoinCoReadRound(round.id) })
+                                    if (admin) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
                                 }
+                                CollectionMenu("更多书目操作", menuOpen, { menuOpen = it }, actions.map { it.first },
+                                    { index -> actions.getOrNull(index)?.second?.invoke(); menuOpen = false }) { MoreDotsIcon(c.text2, size = 18.dp) }
                             }
                         }
                     }
                 }
             }
         }
+    }
+    CollectionNavHeader("书库", "${catalog.size} 本共享藏书", backdrop,
+        Modifier.align(Alignment.TopCenter).padding(horizontal = 18.dp, vertical = 5.dp),
+        left = {
+            if (state.isCloudSignedIn) CollectionCompactAction("刷新", onRefreshCatalog, description = "刷新公共书库", optical = true) {
+                com.readingtogether.reader.ui.components.RefreshIcon(c.text, size = 14.dp)
+            } else CollectionCompactAction("登录", onOpenAuth, emphasis = true)
+        },
+        right = {
+            if (admin) CollectionCompactAction("上传", onOpenUpload, emphasis = true, description = "上传电子书到公共书库") {
+                UploadIcon(c.text, size = 14.dp)
+            }
+        })
     }
 }
 

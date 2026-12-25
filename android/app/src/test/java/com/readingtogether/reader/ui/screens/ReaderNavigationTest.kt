@@ -1,6 +1,15 @@
 package com.readingtogether.reader.ui.screens
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,6 +25,7 @@ import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.parser.ParsedChapter
 import com.readingtogether.reader.reader.parser.ReaderBlock
 import com.readingtogether.reader.reader.parser.ReaderDocument
+import com.readingtogether.reader.reader.parser.TocNode
 import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import dev.chrisbanes.haze.HazeState
@@ -70,6 +80,68 @@ class ReaderNavigationTest {
         }
         compose.onNodeWithText("纸上有风").performClick()
         compose.runOnIdle { assertEquals(90, hit?.chapterIndex); assertEquals(2, hit?.charOffset) }
+    }
+
+    @Test fun groupedContentsRevealsActiveAncestorsAndSeparatesChapterFromDisclosure() {
+        var selectedChapter: Int? = null
+        val hierarchical = doc.copy(
+            bookId = "hierarchy",
+            title = "精装书",
+            tocNodes = listOf(
+                TocNode("第一册", 0, depth = 0, isSectionOnly = true),
+                TocNode("上篇", 0, depth = 1),
+                TocNode("正文子章", 1, depth = 2),
+                TocNode("下篇", 2, depth = 1),
+                TocNode("第二册", 3, depth = 0, isSectionOnly = true),
+                TocNode("其他章节", 3, depth = 1)
+            )
+        )
+        compose.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderLibraryDrawer(doc = hierarchical, allowCoRead = false, onSearch = {},
+                    currentChapterIdx = 1, annotations = emptyList(), coReadAnnotations = emptyList(),
+                    coReadEnabled = false, bookmarks = emptyList(), paper = PaperTheme.PAPER,
+                    hazeState = remember { HazeState() }, onToggleCoRead = {}, onSelectChapter = { selectedChapter = it },
+                    onJumpToAnnotation = {}, onDeleteAnnotation = {}, onJumpToCoRead = {},
+                    onJumpToBookmark = {}, onDeleteBookmark = {}, onClose = {})
+            }
+        }
+        // Reader opens with the complete current branch, but not unrelated volumes.
+        compose.onNodeWithText("正文子章").assertIsDisplayed()
+        compose.onNodeWithText("其他章节").assertDoesNotExist()
+        compose.onNodeWithContentDescription("展开第二册").performClick()
+        compose.onNodeWithText("其他章节").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, selectedChapter) }
+
+        // A real parent chapter may both navigate and expand: these are separate actions.
+        compose.onNodeWithContentDescription("折叠上篇").performClick()
+        compose.onNodeWithText("正文子章").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(null, selectedChapter) }
+        compose.onNodeWithContentDescription("展开上篇").performClick()
+        compose.onNodeWithText("正文子章").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, selectedChapter) }
+        compose.onNodeWithText("上篇").performClick()
+        compose.runOnIdle { assertEquals(0, selectedChapter) }
+    }
+
+    @Test fun nativeChapterSliderTapDragAndTalkBackCommitOnce() {
+        var current by mutableFloatStateOf(0f)
+        val commits = mutableListOf<Int>()
+        compose.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderGlassBottomIsland(percentText = "25%", chapterLabel = "第 1/2 章",
+                    chapterCount = 2, sliderValue = current, paper = PaperTheme.PAPER,
+                    hazeState = remember { HazeState() }, onChapterScrub = { current = it.toFloat(); commits += it },
+                    onOpenToc = {}, onOpenStats = {}, onOpenAppearance = {}, onOpenLayout = {}, onToggleNight = {})
+            }
+        }
+        val slider = compose.onNode(hasContentDescription("章节位置") and SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        slider.assertIsDisplayed().performTouchInput { click(Offset(width * .94f, height / 2f)) }
+        compose.runOnIdle { assertEquals(listOf(1), commits) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+        compose.runOnIdle { assertEquals(listOf(1, 0), commits) }
+        slider.performTouchInput { swipe(Offset(width * .1f, height / 2f), Offset(width * .92f, height / 2f), 240) }
+        compose.runOnIdle { assertEquals(listOf(1, 0, 1), commits) }
     }
 
     @Test fun spoilerIsAbsentFromAccessibilityUntilExplicitReveal() {

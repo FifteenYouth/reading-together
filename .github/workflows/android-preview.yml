@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'android/**'
+      - 'server/**'
       - '.github/workflows/android-preview.yml'
 permissions:
   contents: read
@@ -10,6 +11,19 @@ concurrency:
   group: android-preview-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  server-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # The new native server is zero-dependency and tests use temporary SQLite
+      # and loopback-only sockets. Never deploy or contact the user's server.
+      - name: Native book reviews and server regression
+        working-directory: server
+        run: npm test
   preview:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -95,25 +109,62 @@ jobs:
             echo 'Android 14 native reader smoke: skipped (hardware acceleration unavailable).' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          avd="$RUNNER_TEMP/reader-api34.avd"
-          printf 'no\n' > "$RUNNER_TEMP/reader-avd-answer"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
-            --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
-          # Match the actual 360 x 792 dp/480 dpi Android 14 review handset.
-          sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
-          printf 'hw.lcd.width=1080\nhw.lcd.height=2376\nhw.lcd.density=480\n' >> "$avd/config.ini"
+          # Give avdmanager and emulator the same explicit temporary Android home.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-native-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/reader-api34.avd"
+          log="$RUNNER_TEMP/reader-emulator.log"
+          emulator_pid=""
           export ANDROID_SERIAL=emulator-5554
+          cleanup() {
+            result=$?
+            trap - EXIT
+            if (( result != 0 )); then
+              echo 'Android 14 native smoke failed; emulator and device diagnostics:' >&2
+              tail -n 240 "$log" 2>/dev/null || true
+              timeout 15 adb devices -l || true
+              timeout 15 adb logcat -d -t 240 || true
+            fi
+            if [[ -n "$emulator_pid" ]]; then
+              timeout 15 adb emu kill >/dev/null 2>&1 || true
+              kill "$emulator_pid" >/dev/null 2>&1 || true
+            fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          printf 'no\n' > "$RUNNER_TEMP/reader-avd-answer"
+          timeout 120 "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
+            --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
+          # Keep the actual 360 x 792 dp viewport but halve raster dimensions to
+          # reduce SwiftShader startup/texture cost in headless CI.
+          sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
+          printf 'hw.lcd.width=540\nhw.lcd.height=1188\nhw.lcd.density=240\n' >> "$avd/config.ini"
+          adb start-server
           "$emulator" -avd reader-api34 -port 5554 -no-window -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 \
-            > "$RUNNER_TEMP/reader-emulator.log" 2>&1 &
+            -no-snapshot -accel on -gpu swiftshader -memory 3072 -cores 2 \
+            > "$log" 2>&1 &
           emulator_pid=$!
-          trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" >/dev/null 2>&1 || true' EXIT
-          timeout 180 adb wait-for-device
-          for ((attempt=0; attempt<120; attempt++)); do
-            [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break
-            sleep 2
+          deadline=$((SECONDS + 420))
+          booted=false
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo 'Android emulator exited before completing boot.' >&2
+              exit 1
+            fi
+            if [[ "$(timeout 10 adb get-state 2>/dev/null || true)" == device ]] &&
+               [[ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 4
           done
-          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          if [[ "$booted" != true ]]; then
+            echo 'Android emulator did not complete boot within 420 seconds.' >&2
+            exit 1
+          fi
+          timeout 30 adb shell pm list packages >/dev/null
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0

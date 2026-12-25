@@ -35,6 +35,8 @@ import com.readingtogether.reader.ui.theme.VresoSans
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.list.MochiListStatusChip
 
 @Composable
 fun CoReadRoundDetailDrawer(
@@ -51,7 +53,7 @@ fun CoReadRoundDetailDrawer(
         val round = allRounds.find { it.id == selectedRoundId } ?: allRounds.firstOrNull { it.isActive } ?: allRounds.firstOrNull()
         if (round == null) {
             AccountPage(onBack = onDismiss) {
-                Column(Modifier.padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 12.dp)) { AccountTitle("共读", "这本书还没有共读轮次。") }
+                Column(Modifier.padding(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 12.dp)) { AccountTitle("共读", "这本书还没有共读轮次。") }
             }
             return@AnimatedVisibility
         }
@@ -81,7 +83,7 @@ fun CoReadRoundDetailDrawer(
         AccountPage(onBack = onDismiss, navTitle = "共读", trailing = {
             TextButton(onClick = { read(b.currentChapter) }) { Text("去阅读", color = c.text) }
         }) {
-            Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current, bottom = 4.dp),
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current, bottom = 1.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("第 ${round.roundNumber} 次 · $area", modifier = Modifier.weight(1f), color = c.text2,
@@ -93,23 +95,30 @@ fun CoReadRoundDetailDrawer(
                 AccountChoices(listOf("概览", "书友", "想法"), tab) { tab = it }
             }
             key(round.id, tab) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 30.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (tab) {
                         0 -> {
                             item {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                AccountSurface(radius = 22.dp, strong = true, accented = true) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(11.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     LiteraryBookCover(book = b, modifier = Modifier.width(67.dp).height(95.dp), titleSize = 11.sp,
                                         showKicker = false, showAuthor = false, paddingHorizontal = 5.dp, paddingVertical = 7.dp)
-                                    AccountTitle(round.title.ifBlank { "本次共读" }, b.title, Modifier.weight(1f))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(round.title.ifBlank { "本次共读" }, color = c.text, fontSize = 18.sp,
+                                            lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+                                        AccountCaption(b.title)
+                                        MochiListStatusChip(text = area, containerColor = c.glassPill, contentColor = c.text2)
+                                    }
+                                }
                                 }
                             }
                             item {
                                 AccountGroup("本轮记录") {
                                     val until = round.finishedAt ?: System.currentTimeMillis()
                                     val days = ((until - round.startedAt).coerceAtLeast(0) / 86_400_000L) + 1
-                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         DengyeUserAvatar(initial = round.initiatorInitial.ifBlank { "书" }, fallbackColor = c.accent,
                                             localPath = round.initiatorLocalAvatarPath, avatarUrl = round.initiatorAvatarUrl, size = 32.dp)
@@ -140,24 +149,23 @@ fun CoReadRoundDetailDrawer(
                             item { AccountTitle("书友", "本轮共有 ${sorted.size} 位参与者，按阅读进度排列。") }
                             if (sorted.isEmpty()) item { AccountGroup { AccountRow("还没有参与者") } }
                             else items(sorted, key = { it.userId }) { p ->
-                                AccountGroup {
-                                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    DengyeUserAvatar(initial = p.initial, fallbackColor = Color(p.colorArgb), size = 38.dp,
+                                Column {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    DengyeUserAvatar(initial = p.initial, fallbackColor = Color(p.colorArgb), size = 32.dp,
                                         localPath = p.localAvatarPath, avatarUrl = p.avatarUrl)
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(p.name.ifBlank { "书友" } + (if (p.isMe) "（我）" else "") +
                                                 (if (sorted.first() == p && p.progress > 0f) " · 领读" else ""),
                                                 Modifier.weight(1f), color = c.text, fontSize = 15.sp)
                                             AccountCaption(String.format(Locale.getDefault(), "%.1f%%", p.progress))
                                         }
-                                        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.track)) {
-                                            Box(Modifier.fillMaxHeight().fillMaxWidth((p.progress / 100f).coerceIn(0f, 1f))
-                                                .background(if (p.isMe) c.accent else c.text2))
-                                        }
+                                        MochiProgressBar(progress = p.progress / 100f, height = 3.dp, trackColor = c.track,
+                                            color = if (p.isMe) c.accent else c.text2)
                                     }
                                 }
+                                AccountRule()
                                 }
                             }
                         }
@@ -211,7 +219,7 @@ private fun RoundNote(note: CoReadAnnotation, overlaps: Boolean, stamp: String, 
     val c = LocalDengyeColors.current
     var revealed by rememberSaveable(note.id, note.isSpoiler) { mutableStateOf(!note.isSpoiler) }
     AccountGroup {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DengyeUserAvatar(initial = note.authorInitial, fallbackColor = Color(note.authorColorArgb),
                     localPath = note.authorLocalAvatarPath, avatarUrl = note.authorAvatarUrl, size = 32.dp)
@@ -221,8 +229,14 @@ private fun RoundNote(note: CoReadAnnotation, overlaps: Boolean, stamp: String, 
                 }
             }
             if (revealed) {
-                if (note.quoteText.isNotBlank()) Text(note.quoteText, color = c.text2, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp)
-                if (note.thoughtText.isNotBlank()) Text(note.thoughtText, color = c.text, fontSize = 16.sp, lineHeight = 25.sp)
+                if (note.quoteText.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(10.dp))
+                        .background(c.chipBg).padding(7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxHeight().width(2.dp).clip(RoundedCornerShape(2.dp)).background(c.accent.copy(alpha = .72f)))
+                        Text(note.quoteText, Modifier.weight(1f), color = c.text2, fontFamily = VresoSans, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                }
+                if (note.thoughtText.isNotBlank()) Text(note.thoughtText, color = c.text, fontSize = 14.sp, lineHeight = 22.sp)
                 if (note.replies.isNotEmpty()) {
                     AccountCaption("${note.replies.size} 条回复")
                     note.replies.forEach { reply ->

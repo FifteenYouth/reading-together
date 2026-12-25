@@ -15,6 +15,7 @@ import com.readingtogether.reader.reader.parser.SavedBookProgress
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -338,6 +339,8 @@ class PrivateShelfImportTest {
                 "/api/members" -> """{"members":[]}"""
                 "/api/stats/profile" -> """{"stats":{}}"""
                 "/api/coread/rounds" -> """{"rounds":[]}"""
+                "/api/books/bk_remote/reviews" -> """{"reviews":[],"shortCount":0,"longCount":0,"nextOffset":null}"""
+                "/api/books/bk_remote/reading-stats" -> """{"readerSeconds":3600,"wereadSeconds":900}"""
                 else -> "{}"
             }
             (if (publishing && !acceptUpload.get()) 503 else 200) to data
@@ -372,9 +375,29 @@ class PrivateShelfImportTest {
                     notes.loadBookReadingStatSummary(book.id).bookLocalSeconds > 0 &&
                     LocalBookRepository(app).loadState().progressMap[book.id]?.charOffset == 9
             } }
-            // Positive control: the real cloud client is live and observes a shared-book read.
+            // Exercise actual ViewModel review routing, not just a presentation mock.
+            model.closeReader()
+            model.openDetail(book.id)
+            until { model.detailReviews.value.scope?.local == true && model.detailReviews.value.page != null &&
+                model.uiState.value.bookStatsReadyFor(model.uiState.value.detailBook!!) }
+            val savedReview = java.util.concurrent.atomic.AtomicReference<Result<Unit>?>()
+            model.viewModelScope.launch { savedReview.set(model.saveReview(null, ReviewKind.SHORT, "", "仅本机书评测试")) }
+            until { savedReview.get() != null }
+            assertTrue(savedReview.get()?.exceptionOrNull()?.message, savedReview.get()!!.isSuccess)
+            until { model.detailReviews.value.page?.shortCount == 1 }
+            val privateReviews = runBlocking { ReviewRepository(app).listReviews(book) }
+            assertEquals("仅本机书评测试", privateReviews.reviews.single().content)
+            assertEquals(2L, model.uiState.value.activeBookStatSummary.bookLocalSeconds)
+            // Both sources intentionally overlap. Use the max per provenance, never sum them.
+            runBlocking { notes.recordReadingSeconds("bk_remote", 120); notes.upsertWeReadBookStats("bk_remote", 1200, emptyMap()) }
+            // Positive control: the real cloud client is live and observes scoped shared-book reads.
             model.openDetail("bk_remote")
-            until { requests.any { it.startsWith("GET /api/books/bk_remote/coread") } }
+            until { requests.any { it.startsWith("GET /api/books/bk_remote/coread") } &&
+                model.detailReviews.value.scope?.bookId == "bk_remote" && model.detailReviews.value.page != null &&
+                model.uiState.value.activeBookStatSourceLabel == "本机及云端记录" }
+            assertEquals(0, model.detailReviews.value.page!!.shortCount)
+            assertEquals(3600L, model.uiState.value.activeBookStatSummary.bookLocalSeconds)
+            assertEquals(1200L, model.uiState.value.activeBookStatSummary.bookWeReadSeconds)
             assertTrue(requests.joinToString("\n"), requests.none {
                 it.contains(book.id) || it.contains("仅本机") || it.startsWith("POST ") || it.startsWith("PUT ") || it.startsWith("PATCH ")
             })

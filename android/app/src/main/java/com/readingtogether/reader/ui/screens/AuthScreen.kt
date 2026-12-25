@@ -37,18 +37,22 @@ fun AuthScreen(
     var showServer by remember { mutableStateOf(false) }
     val register = mode == 1
 
-    AccountPage(onBack = onDismiss) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)) {
-            AccountTitle("云端书房", "共享书库、共读与跨设备记录。离线阅读无需账号。")
-            AccountChoices(listOf("登录", "注册"), mode) { mode = it; localError = null }
+    AccountPage(onBack = onDismiss, navTitle = "云端书房", prominentTitle = true) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 4.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            AccountSurface(radius = 22.dp, accented = true) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    AccountCaption("共享书库、共读与跨设备记录。离线阅读无需账号。")
+                    AccountChoices(listOf("登录", "注册"), mode) { mode = it; localError = null }
+                }
+            }
             AccountGroup(if (register) "创建账号" else "账号资料") {
                 AccountField("账号", username, { username = it; localError = null }, "字母、数字、下划线或点")
                 if (register) AccountField("昵称", displayName, { displayName = it; localError = null }, "展示给书友的名字")
                 AccountField("密码", password, { password = it; localError = null }, "输入密码",
                     password = !showPassword, secretKeyboard = true, trailing = {
                         Box(Modifier.clickable(role = Role.Button) { showPassword = !showPassword }
-                            .heightIn(min = 40.dp).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                            .heightIn(min = 32.dp).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
                             Text(if (showPassword) "隐藏密码" else "显示密码", color = c.text2, fontSize = 13.sp)
                         }
                     })
@@ -81,7 +85,7 @@ fun AuthScreen(
                     else -> onLogin(server.trim(), username.trim(), password)
                 }
             }, Modifier.fillMaxWidth(), primary = true, enabled = !isSubmitting)
-            AccountAction("继续离线阅读", onDismiss, Modifier.fillMaxWidth())
+            AccountAction("继续离线阅读", onDismiss, Modifier.fillMaxWidth(), quiet = true)
             Spacer(Modifier.height(12.dp))
         }
     }

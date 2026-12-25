@@ -1,5 +1,11 @@
 package com.readingtogether.reader.ui.screens
 
+import android.graphics.Bitmap
+import androidx.test.platform.app.InstrumentationRegistry
+import ui.feice.mochi.theme.MochiGraphics
+import ui.feice.mochi.theme.MochiGraphicsLevel
+import java.io.File
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import kotlinx.coroutines.Dispatchers
@@ -25,5 +31,28 @@ class ReaderOpenRobolectricTest : ReaderOpenCases() {
     // Robolectric has no reliable window PixelCopy service; check the real canvas node here.
     override fun assertReaderFrame() {
         ui.onNodeWithContentDescription("阅读正文").assertIsDisplayed()
+    }
+
+    // A review-only capture of the real opened EPUB, never an imitation reader.
+    // The normal test and actual device keep the production High graphics path.
+    override fun reviewFrame(name: String) {
+        val dir = System.getenv("VRESO_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
+        val original = MochiGraphics.level
+        val priorMode = System.getProperty("robolectric.pixelCopyRenderMode")
+        try {
+            ui.runOnIdle { MochiGraphics.level = MochiGraphicsLevel.Mid }
+            System.setProperty("robolectric.pixelCopyRenderMode", "software")
+            ui.waitForIdle()
+            val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+            File(File(dir).apply { mkdirs() }, "$name.png").outputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            bitmap.recycle()
+        } finally {
+            ui.runOnIdle { MochiGraphics.level = original }
+            if (priorMode == null) System.clearProperty("robolectric.pixelCopyRenderMode")
+            else System.setProperty("robolectric.pixelCopyRenderMode", priorMode)
+            ui.waitForIdle()
+        }
     }
 }

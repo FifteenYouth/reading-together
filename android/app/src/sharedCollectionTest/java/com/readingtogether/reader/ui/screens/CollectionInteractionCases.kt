@@ -22,6 +22,7 @@ import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -98,7 +99,7 @@ abstract class CollectionInteractionCases {
                     onOpenDetail = { opened = it }, onToggleShelf = {})
             }
         }
-        screen.onNodeWithContentDescription("搜索公共书名、作者或译者").performTextInput(local.title)
+        screen.onNode(hasSetTextAction()).performTextInput(local.title)
         screen.onNodeWithText("没有找到书籍").assertExists()
         screen.onNodeWithContentDescription(local.title).assertDoesNotExist()
         screen.onNodeWithText("清除筛选").performScrollTo().performClick()
@@ -126,9 +127,56 @@ abstract class CollectionInteractionCases {
         screen.onNodeWithText("全选").performClick()
         screen.runOnIdle { assertEquals(listOf(local.id), selected) }
         screen.onNodeWithText("完成").performClick()
-        screen.onNodeWithContentDescription("在书架中搜索书名或作者").performTextInput("不存在")
+        screen.onNode(hasSetTextAction()).performTextInput("不存在")
         screen.onNodeWithText("查看全部").performScrollTo().performClick()
         screen.runOnIdle { assertEquals("all", state.shelfFilter) }
+    }
+
+    @Test fun shelfShowsThreeRectangularCoversEarlyAndMigratesOldSpineViewToThumbnailList() {
+        val books = (1..9).map { local.copy(id = "shelf-$it", title = "书籍 $it") }
+        var state by mutableStateOf(ReaderUiState(books = books))
+        var opened: String? = null
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ShelfScreen(state, onSetFilter = {}, onOpenDetail = { opened = it }, onQuickRead = {},
+                    onImportLocalBook = {}, onOpenCustomize = {}, onEnterManage = {}, onExitManage = {},
+                    onToggleSelectBook = {}, onToggleSelectAll = {}, onSetShelfMode = { state = state.copy(shelfViewMode = it) })
+            }
+        }
+        val root = screen.onRoot().fetchSemanticsNode().boundsInRoot
+        val title = screen.onNodeWithText("书架").fetchSemanticsNode().boundsInRoot
+        assertTrue("The shelf navigation title stays genuinely centred, independently of side buttons",
+            kotlin.math.abs(title.center.x - root.center.x) <= root.width * .025f)
+        val row = screen.onNodeWithTag("shelf-covers-shelf-1").fetchSemanticsNode().boundsInRoot
+        assertTrue("First populated shelf row should start near the first quarter, not mid-screen", row.top <= root.height * .35f)
+        val covers = (1..3).map { n ->
+            screen.onNodeWithTag("shelf-cover-shelf-$n", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(covers.zipWithNext().all { (left, right) -> left.right < right.left && kotlin.math.abs(left.top - right.top) <= 1f })
+        assertTrue(covers.all { kotlin.math.abs(it.width / it.height - 2f / 3f) < .02f })
+        screen.onNodeWithContentDescription("排序与书架显示").performClick()
+        screen.onNodeWithText("切换为列表").performClick()
+        screen.onNodeWithTag("shelf-list-shelf-1").performClick()
+        screen.runOnIdle { assertEquals("spine", state.shelfViewMode); assertEquals("shelf-1", opened) }
+    }
+
+    @Test fun publicAdminDropdownUsesTheSelectedPublicBookWithoutExposingPrivateData() {
+        var target: String? = null
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                LibraryScreen(ReaderUiState(books = listOf(local, shared), serverBaseUrl = "https://example.invalid",
+                    authToken = "fixture", isAdmin = true), onQueryChange = {}, onSelectCategory = {},
+                    onOpenDetail = {}, onToggleShelf = {}, onManageBook = { target = it })
+            }
+        }
+        val root = screen.onRoot().fetchSemanticsNode().boundsInRoot
+        val title = screen.onNodeWithText("书库").fetchSemanticsNode().boundsInRoot
+        assertTrue("Catalogue title remains centred with refresh and upload on its sides",
+            kotlin.math.abs(title.center.x - root.center.x) <= root.width * .025f)
+        screen.onNodeWithContentDescription("更多书目操作").performClick()
+        screen.onNodeWithText("管理书目").performClick()
+        screen.runOnIdle { assertEquals(shared.id, target) }
+        screen.onNodeWithContentDescription(local.title).assertDoesNotExist()
     }
 
     @Test fun nestedDetailContentsExpandIndependentlyAndRememberChildState() {
@@ -158,6 +206,14 @@ abstract class CollectionInteractionCases {
         }
         list.performScrollToNode(hasText("第一卷"))
         list.performScrollToNode(hasText("第二卷"))
+        // Top-level collapsed rows occupy one continuous paper group, not an icon-card per chapter.
+        val firstBounds = screen.onNodeWithTag("detail-toc-row-0").getUnclippedBoundsInRoot()
+        val secondBounds = screen.onNodeWithTag("detail-toc-row-6").getUnclippedBoundsInRoot()
+        val firstHeight = firstBounds.bottom.value - firstBounds.top.value
+        val secondHeight = secondBounds.bottom.value - secondBounds.top.value
+        org.junit.Assert.assertTrue("compact accessible first row: $firstHeight", firstHeight in 43f..48f)
+        org.junit.Assert.assertTrue("compact accessible second row: $secondHeight", secondHeight in 43f..48f)
+        org.junit.Assert.assertTrue("continuous grouped rows", kotlin.math.abs(secondBounds.top.value - firstBounds.bottom.value) <= 1f)
         screen.onNodeWithText("第一部").assertDoesNotExist()
         screen.onNodeWithText("甲章").assertDoesNotExist()
         screen.onNodeWithText("末章").assertDoesNotExist()
@@ -182,17 +238,19 @@ abstract class CollectionInteractionCases {
 
     @Test fun completedBookRestartsFromFirstChapterAndPreparingDisablesRepeatOpen() {
         var target: Int? = null
+        var opens = 0
         var preparing by mutableStateOf(false)
         screen.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 BookDetailScreen(shared.copy(progress = 100f, currentChapter = 12), false, false,
                     onBack = {}, onToggleIntro = {}, onToggleShelf = {}, onSyncWeRead = {}, onOpenScraper = {},
-                    onStartRead = { target = it; preparing = true }, isPreparingBook = preparing)
+                    onStartRead = { opens++; target = it; preparing = true }, isPreparingBook = preparing)
             }
         }
         screen.onNodeWithText("重读此书").performClick()
         screen.runOnIdle { assertEquals(0, target) }
-        screen.onNodeWithText("正在准备正文…").assertIsNotEnabled()
+        screen.onNodeWithText("正在准备正文…").assertIsNotEnabled().performTouchInput { click() }
+        screen.runOnIdle { assertEquals(1, opens) }
     }
 
     @Test fun remoteBookMissingBodyDisplaysDownloadGuidanceInsteadOfFalseChapter() {

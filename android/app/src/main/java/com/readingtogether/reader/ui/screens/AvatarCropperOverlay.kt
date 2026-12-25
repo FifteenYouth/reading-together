@@ -16,8 +16,6 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -44,6 +42,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.ui.components.GlassPanel
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
 import ui.feice.mochi.effect.glass.mochiBackdropSource
@@ -93,12 +93,12 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
         Box(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
             Box(Modifier.fillMaxSize().mochiBackdropSource(paper)
                 .background(Brush.verticalGradient(listOf(c.bgSolid, c.bg))))
-        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassPanel(Modifier.fillMaxWidth(), radius = 28.dp, backdrop = paper, strong = true) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically,
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GlassPanel(Modifier.fillMaxWidth(), radius = 19.dp, backdrop = paper, strong = true) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = onCancel, enabled = !saving) { Text("取消", color = muted) }
-                Text("裁剪头像", color = c.text, fontSize = 17.sp, fontFamily = VresoSans, fontWeight = FontWeight.Medium)
+                Text("裁剪头像", color = c.text, fontSize = 15.sp, fontFamily = VresoSans, fontWeight = FontWeight.Medium)
                 TextButton(enabled = image != null && !saving && viewport.width > 0 && viewport.height > 0, onClick = {
                     val src = image ?: return@TextButton
                     val snapshot = frame
@@ -113,7 +113,7 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
                 }
             }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp))
+            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(20.dp))
                 .background(Color(0xFF111216)).onSizeChanged { viewport = it }, contentAlignment = Alignment.Center) {
                 if (image != null) {
                     val bitmap = remember(image) { image.asImageBitmap() }
@@ -151,18 +151,18 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
                     }
                 } else if (error == null) CircularProgressIndicator(color = white, modifier = Modifier.size(26.dp))
             }
-            GlassPanel(Modifier.fillMaxWidth(), radius = 30.dp, backdrop = paper, strong = true) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            GlassPanel(Modifier.fillMaxWidth(), radius = 20.dp, backdrop = paper, strong = true) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 error?.let { AccountError(it) }
                 if (image != null) {
                     Text("拖动照片调整位置，双指或滑动下方刻度缩放。", color = muted, fontSize = 13.sp, lineHeight = 19.sp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(String.format(java.util.Locale.getDefault(), "%.1f×", zoom), color = c.text, fontSize = 14.sp)
-                        Slider(value = zoom, onValueChange = { grid = true; move(it, pan) }, enabled = !saving,
+                        MochiSlider(value = zoom, onValueChange = { grid = true; move(it, pan) }, enabled = !saving,
                             valueRange = 1f..5f, modifier = Modifier.weight(1f).semantics { contentDescription = "照片缩放" },
-                            colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.track))
+                            colors = MochiSliderDefaults.colors(activeTrack = c.accent, inactiveTrack = c.track, thumb = c.bgSolid))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(enabled = !saving, onClick = { rotation = (rotation + 90) % 360; reset() }) {

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
@@ -87,12 +88,17 @@ import java.net.URL
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -113,22 +119,74 @@ import kotlin.math.abs
 import kotlin.math.sin
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.BookItem
-import com.readingtogether.reader.data.CoverMotif
 import com.readingtogether.reader.ui.theme.LocalDengyeAvatarAuth
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.dengyeGlassHazeStyle
 import dev.chrisbanes.haze.HazeState
+import kotlinx.collections.immutable.toImmutableList
 import dev.chrisbanes.haze.hazeEffect
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.MochiGlassSurface
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
+import ui.feice.mochi.theme.MochiGraphics
+import ui.feice.mochi.theme.MochiGraphicsLevel
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
-/** A quiet reading ground. Movement and specular highlights belong to floating controls, not the paper. */
+/** A fixed 128px grain tile: warm fibers and fine alternating flecks. This is
+ * cached paper, not a shader recalculating random noise while scrolling. */
+private fun paperGrainTile(dark: Boolean): androidx.compose.ui.graphics.ImageBitmap {
+    val edge = 128
+    val random = kotlin.random.Random(0x225A7)
+    val pixels = IntArray(edge * edge) {
+        val light = random.nextBoolean()
+        val alpha = random.nextInt(0, if (dark) 7 else 8)
+        val ink = if (light) 0x00FFF9EE else if (dark) 0x00101418 else 0x006E5B43
+        (alpha shl 24) or ink
+    }
+    // Sparse little irregular paper fibers. Wrapped coordinates prevent tile seams.
+    repeat(72) {
+        val x = random.nextInt(edge); val y = random.nextInt(edge)
+        val length = random.nextInt(2, 6)
+        val ink = if (dark) 0x08CBC8BD else 0x09978973
+        repeat(length) { n -> pixels[((y + n / 3) % edge) * edge + (x + n) % edge] = ink }
+    }
+    return android.graphics.Bitmap.createBitmap(pixels, edge, edge,
+        android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+/** Soft paper ground with quiet light pools and a cached, deterministic grain.
+ * Place this inside any existing backdrop-source modifier rather than adding a
+ * second recording layer. The actual reader's chosen paper remains independent. */
+@Composable
+fun Modifier.vresoPaperGround(): Modifier {
+    val c = LocalDengyeColors.current
+    val tile = remember(c.isDark) { paperGrainTile(c.isDark) }
+    return this.drawWithCache {
+        val ground = Brush.verticalGradient(listOf(
+            if (c.isDark) Color(0xFF202124) else Color(0xFFECE7DC), c.bg,
+            if (c.isDark) Color(0xFF161719) else Color(0xFFF5F1E8)))
+        val lightCenter = Offset(size.width * .18f, size.height * .12f)
+        val lightRadius = (size.width * .9f).coerceAtLeast(1f)
+        val light = Brush.radialGradient(listOf(if (c.isDark) Color(0x1AABB5C7) else Color(0xD4FFFAEE),
+            Color.Transparent), lightCenter, lightRadius)
+        val shadowCenter = Offset(size.width * .98f, size.height * .61f)
+        val shadowRadius = size.width.coerceAtLeast(1f)
+        val shadow = Brush.radialGradient(listOf(if (c.isDark) Color(0x103A4C63) else Color(0x0E9F9788),
+            Color.Transparent), shadowCenter, shadowRadius)
+        val grain = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+        onDrawBehind {
+            drawRect(ground)
+            drawCircle(light, lightRadius, lightCenter)
+            drawCircle(shadow, shadowRadius, shadowCenter)
+            drawRect(grain)
+        }
+    }
+}
+
 @Composable
 fun AmbientBackdrop(modifier: Modifier = Modifier) {
-    val colors = LocalDengyeColors.current
-    Box(modifier.fillMaxSize().background(colors.bg))
+    Box(modifier.fillMaxSize().vresoPaperGround())
 }
 
 /**
@@ -149,7 +207,7 @@ fun rememberGlassRimBrush(): Brush {
             Brush.linearGradient(
                 0f to Color.White.copy(alpha = 0.90f),
                 0.38f to Color.White.copy(alpha = 0.32f),
-                0.68f to Color(0xFF221E1A).copy(alpha = 0.06f),
+                0.68f to Color(0xFF463F34).copy(alpha = 0.09f),
                 1f to Color.White.copy(alpha = 0.52f)
             )
         }
@@ -157,9 +215,24 @@ fun rememberGlassRimBrush(): Brush {
 }
 
 /**
+ * A solid material fallback retains the same continuous-corner geometry, fine
+ * rim and shadow. It is deliberately not presented as simulated refraction.
+ * Actual high-tier glass already draws its own optical shadow and highlight.
+ */
+@Composable
+fun Modifier.vresoGlassEdge(shape: Shape, fallback: Boolean): Modifier {
+    val c = LocalDengyeColors.current
+    return if (fallback) this.shadow(2.dp, shape, clip = false,
+        ambientColor = Color.Black.copy(alpha = if (c.isDark) .28f else .07f),
+        spotColor = Color.Black.copy(alpha = if (c.isDark) .28f else .08f))
+        .border(.65.dp, rememberGlassRimBrush(), shape)
+    else this
+}
+
+/**
  * Rounded, optically sampled surface. Capture the scrolling page in a separate
  * sibling with mochiBackdropSource; never capture a subtree with its own glass.
- * The older/platform-disabled path has the same radius and opaque legible ink.
+ * Solid material fallback preserves the same continuous curve and legible ink.
  */
 @Composable
 fun GlassPanel(
@@ -170,21 +243,37 @@ fun GlassPanel(
     content: @Composable BoxScope.() -> Unit
 ) {
     val c = LocalDengyeColors.current
-    val shape = RoundedCornerShape(radius)
-    val material = remember(c, strong) {
+    // Legacy Android's solid path must use a platform round-rect outline.
+    // Generic continuous-curve clipping on older graphics backends can exclude
+    // the hit area of children even when their material is visibly rendered.
+    val shape = remember(radius) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MochiRoundedRectangle(radius)
+        else RoundedCornerShape(radius)
+    }
+    val solid = if (c.isDark) Color(0xFF292A2D) else Color(0xFFFAF7EF)
+    val material = remember(c, strong, solid) {
         MochiGlass(
             style = if (strong) MochiGlassStyle.Thick else MochiGlassStyle.Regular,
             adaptive = false,
-            tint = c.bgSolid.copy(alpha = if (strong) 0.24f else 0.07f),
-            fallback = c.bgSolid
+            tint = c.bgSolid.copy(alpha = if (strong) 0.16f else 0.045f),
+            fallback = solid
         )
     }
+    val fallback = backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        MochiGraphics.level == MochiGraphicsLevel.Mid
+    val styled = modifier.vresoGlassEdge(shape, fallback)
     if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        MochiGlassSurface(modifier = modifier, material = material, backdrop = backdrop,
-            cornerRadius = radius, contentAlignment = Alignment.TopStart, content = content)
+        // The actual library chooses its supported AGSL/GPU path or its material fallback.
+        MochiGlassSurface(modifier = styled, material = material, backdrop = backdrop,
+            cornerRadius = radius, contentAlignment = Alignment.TopStart) {
+            if (fallback) Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                Color.White.copy(alpha = if (c.isDark) .045f else .5f), Color.Transparent,
+                Color.Black.copy(alpha = if (c.isDark) .045f else .018f))), shape))
+            content()
+        }
     } else {
-        Box(modifier.clip(shape).background(c.bgSolid).border(.7.dp, rememberGlassRimBrush(), shape),
-            contentAlignment = Alignment.TopStart, content = content)
+        Box(styled.clip(shape).background(Brush.verticalGradient(listOf(
+            c.bgSolid, solid))), contentAlignment = Alignment.TopStart, content = content)
     }
 }
 
@@ -251,18 +340,20 @@ private fun DialogGlassEnvironment(onAvailable: (Boolean) -> Unit) {
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = MochiRoundedRectangle(24.dp),
     hazeState: HazeState? = null,
     strong: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalDengyeColors.current
-    // Content is paper; real glass is reserved for a surface above the page.
+    // A grouped paper surface is subtly lit; actual glass is used only above
+    // separately captured content rather than sampling the card itself.
     val fill = if (hazeState != null) {
         Modifier.hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong))
-    } else Modifier.background(colors.bgSolid)
-    Column(modifier.clip(shape).then(fill).border(0.5.dp, colors.divider, shape)
+    } else Modifier.background(Brush.verticalGradient(listOf(colors.bgSolid,
+        if (colors.isDark) Color(0xFF242527) else Color(0xFFF8F4EB))))
+    Column(modifier.clip(shape).then(fill).border(0.65.dp, colors.divider, shape)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier), content = content)
 }
 
@@ -293,7 +384,9 @@ fun Modifier.tapScale(onClick: () -> Unit): Modifier {
 }
 
 /**
- * macOS 分段滑动控件
+ * Compact, actual Mochi segmented control: the visual track is about 34 dp,
+ * with a 44 dp reserved interaction row; real drag/gel/haptic behavior comes
+ * from the library rather than maintaining a second imitation implementation.
  */
 @Composable
 fun MacSegmentedControl(
@@ -303,61 +396,26 @@ fun MacSegmentedControl(
     modifier: Modifier = Modifier
 ) {
     if (options.isEmpty()) return
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val colors = LocalDengyeColors.current
-    val haptic = LocalHapticFeedback.current
+    val c = LocalDengyeColors.current
     val density = LocalDensity.current
-    BoxWithConstraints(
-        modifier = modifier
-            .height((45 + 14 * (density.fontScale - 1f).coerceIn(0f, 2f)).dp)
-            .clip(CircleShape)
-            .background(colors.chipBg)
-            .border(0.8.dp, colors.glassBorder, CircleShape)
-            .padding(3.dp)
-    ) {
-        val segW = maxWidth / options.size
-        val segWPx = with(density) { segW.toPx() }
-        val thumbProgress by animateFloatAsState(
-            targetValue = selectedIndex.coerceIn(options.indices).toFloat(),
-            animationSpec = spring(stiffness = 380f, dampingRatio = 0.84f),
-            label = "segThumb"
+    val visualHeight = (34f + 12f * (density.fontScale - 1f).coerceIn(0f, 2f)).dp
+    Box(modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+        ui.feice.mochi.basic.MochiSegmentedControl(
+            selectedIndex = selectedIndex.coerceIn(options.indices),
+            onSelect = onSelect,
+            items = remember(options) { options.toImmutableList() },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ui.feice.mochi.basic.MochiSegmentedDefaults.colors(
+                track = c.chipBg.compositeOver(c.bgSolid),
+                thumb = c.bgSolid, selectedContent = c.text,
+                content = c.text2,
+                shadow = c.text.copy(alpha = .035f)
+            ),
+            behavior = ui.feice.mochi.basic.MochiSegmentedDefaults.behavior(
+                height = visualHeight, segmentPadding = 7.dp, gel = .5f,
+                trail = .42f, pressScale = 1.08f
+            )
         )
-        Box(
-            modifier = Modifier
-                .width(segW)
-                .fillMaxHeight()
-                .graphicsLayer { translationX = segWPx * thumbProgress * if (rtl) -1f else 1f }
-                .clip(CircleShape)
-                .background(colors.glassActive)
-        )
-        Row(modifier = Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            options.forEachIndexed { idx, label ->
-                val active = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .selectable(
-                            selected = active, role = Role.Tab,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (!active) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(idx)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                        color = if (active) colors.text else colors.text3
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -395,10 +453,11 @@ private fun rememberBookImage(path: String?, largestEdge: Int): androidx.compose
 }
 
 /**
- * 现代主义出版物艺术封面（Fitzcarraldo / Suhrkamp / Swiss International Typographic Style）
- * - 移除古典内细框、山水弯月与拱门纹样
- * - 极细 2dp 建筑书角、6 种分解几何构图、Monospace 索引副标 + 大留白 Serif 书名 + 细线分隔 Sans 作者
+ * A cover is the publication's actual proportions, not an app-generated binding.
+ * Preserve the original artwork aspect and colours; subtle corner/edge finish only. A missing source is explicitly
+ * a small typographic placeholder, never invented jacket art.
  */
+@Suppress("UNUSED_PARAMETER") // Legacy callers still pass display/kicker/badge preferences.
 @Composable
 fun LiteraryBookCover(
     book: BookItem,
@@ -410,183 +469,40 @@ fun LiteraryBookCover(
     paddingHorizontal: Dp = 9.dp,
     paddingVertical: Dp = 10.dp
 ) {
-    val ink = if (book.lightInk) Color(0xFF141518) else Color(0xFFF4F3EE)
-    val ruleColor = if (book.lightInk) Color(0x28141518) else Color(0x2EFFFFFF)
-    val coverShape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
-
-    // Covers can be large. Never decode full-size bitmaps on the composition thread.
-    val coverBitmap = rememberBookImage(book.coverImagePath, largestEdge = 1000)
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = 2.dp,
-                shape = coverShape,
-                ambientColor = Color.Black.copy(alpha = 0.22f),
-                spotColor = Color.Black.copy(alpha = 0.24f)
-            )
-            .clip(coverShape)
-            .background(Brush.linearGradient(listOf(book.bgTop, book.bgBottom)))
-    ) {
-        val artwork = coverBitmap
+    val c = LocalDengyeColors.current
+    val artwork = rememberBookImage(book.coverImagePath, largestEdge = 1000)
+    // Keep the shelf's aligned slot, but render the actual jacket at its natural
+    // aspect ratio inside it. Very small continuous corners, a restrained print
+    // edge and contact shadow improve touch without inventing a spine or artwork.
+    val shape = remember { MochiRoundedRectangle(2.dp) }
+    val paperEdge = c.text.copy(alpha = if (c.isDark) .11f else .075f)
+    val ambient = Color.Black.copy(alpha = if (c.isDark) .24f else .095f)
+    val spot = Color.Black.copy(alpha = if (c.isDark) .28f else .12f)
+    Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (artwork != null) {
-            Image(
-                bitmap = artwork,
-                contentDescription = book.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0f to Color.Black.copy(alpha = 0.20f),
-                            0.04f to Color.White.copy(alpha = 0.08f),
-                            0.07f to Color.Black.copy(alpha = 0.08f),
-                            0.12f to Color.Transparent
-                        )
-                    )
-            )
-            return@Box
-        }
-
-        // 现代主义分解几何构成 + 书脊光影
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val geoFill = ink.copy(alpha = 0.13f)
-            val geoStrong = ink.copy(alpha = 0.22f)
-            val geoLine = ink.copy(alpha = 0.26f)
-            val stroke = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Square)
-
-            when (book.motif) {
-                CoverMotif.RIVER -> {
-                    // 水平错位色带（Deconstructed bands）
-                    drawRect(geoFill, Offset(0f, h * 0.68f), Size(w * 0.66f, h * 0.065f))
-                    drawRect(geoStrong, Offset(w * 0.34f, h * 0.76f), Size(w * 0.66f, h * 0.045f))
-                    drawRect(book.aura.copy(alpha = 0.55f), Offset(0f, h * 0.83f), Size(w * 0.28f, h * 0.025f))
-                }
-                CoverMotif.ARCH -> {
-                    // 包豪斯四分之一圆弧 + 十字网格线
-                    drawLine(geoLine, Offset(w * 0.54f, 0f), Offset(w * 0.54f, h), strokeWidth = stroke.width * 0.7f)
-                    drawArc(
-                        color = geoFill,
-                        startAngle = 180f,
-                        sweepAngle = 90f,
-                        useCenter = true,
-                        topLeft = Offset(w * 0.14f, h * 0.48f),
-                        size = Size(w * 0.82f, w * 0.82f)
-                    )
-                    drawRect(book.aura.copy(alpha = 0.50f), Offset(w * 0.54f, h * 0.62f), Size(w * 0.12f, h * 0.12f))
-                }
-                CoverMotif.SUN -> {
-                    // 切半几何圆盘（Split disc）
-                    drawArc(
-                        color = geoStrong,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = true,
-                        topLeft = Offset(w * 0.28f, h * 0.52f),
-                        size = Size(w * 0.56f, w * 0.56f)
-                    )
-                    drawArc(
-                        color = geoLine,
-                        startAngle = 0f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.36f, h * 0.55f),
-                        size = Size(w * 0.56f, w * 0.56f),
-                        style = stroke
-                    )
-                }
-                CoverMotif.WINDOW -> {
-                    // 瑞士非对称网格块
-                    drawLine(geoLine, Offset(0f, h * 0.66f), Offset(w, h * 0.66f), strokeWidth = stroke.width * 0.7f)
-                    drawRect(geoFill, Offset(w * 0.08f, h * 0.66f), Size(w * 0.36f, h * 0.14f))
-                    drawRect(geoStrong, Offset(w * 0.52f, h * 0.66f), Size(w * 0.40f, h * 0.07f))
-                    drawRect(book.aura.copy(alpha = 0.55f), Offset(w * 0.52f, h * 0.76f), Size(w * 0.14f, h * 0.04f))
-                }
-                CoverMotif.ORBIT -> {
-                    // 精准技术同心圆 + 斜轴
-                    drawCircle(geoLine, radius = w * 0.27f, center = Offset(w * 0.68f, h * 0.66f), style = stroke)
-                    drawCircle(geoFill, radius = w * 0.14f, center = Offset(w * 0.68f, h * 0.66f))
-                    drawLine(geoLine, Offset(w * 0.12f, h * 0.84f), Offset(w * 0.94f, h * 0.48f), strokeWidth = stroke.width)
-                }
-                CoverMotif.MOON -> {
-                    // 斜向双色断层切面
-                    val diag = Path().apply {
-                        moveTo(0f, h * 0.82f)
-                        lineTo(w, h * 0.56f)
-                        lineTo(w, h)
-                        lineTo(0f, h)
-                        close()
-                    }
-                    drawPath(diag, color = geoFill)
-                    drawLine(book.aura.copy(alpha = 0.62f), Offset(0f, h * 0.82f), Offset(w, h * 0.56f), strokeWidth = 1.6.dp.toPx())
-                }
-            }
-
-            // 克制的书脊压痕光影
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    0f to Color.Black.copy(alpha = 0.22f),
-                    0.04f to Color.White.copy(alpha = 0.09f),
-                    0.07f to Color.Black.copy(alpha = 0.09f),
-                    0.12f to Color.Transparent
-                ),
-                size = size
-            )
-        }
-
-        // 排印层：Monospace 副标 / 高对比 Serif 书名 / 细线分隔 Sans 作者
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
+            val ratio = artwork.width.toFloat() / artwork.height.coerceAtLeast(1)
+            Image(bitmap = artwork, contentDescription = book.title, contentScale = ContentScale.Fit,
+                modifier = Modifier.aspectRatio(ratio)
+                    .shadow(1.7.dp, shape, clip = false, ambientColor = ambient, spotColor = spot)
+                    .clip(shape).border(.4.dp, paperEdge, shape))
+        } else {
+            Column(Modifier.fillMaxSize().shadow(1.7.dp, shape, clip = false,
+                ambientColor = ambient, spotColor = spot).clip(shape).background(c.bgSolid)
+                .border(.5.dp, c.divider, shape)
                 .padding(horizontal = paddingHorizontal, vertical = paddingVertical),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            if (showKicker) {
-                Text(
-                    text = book.kicker,
-                    color = ink.copy(alpha = 0.68f),
-                    fontSize = 6.5.sp,
-                    lineHeight = 8.5.sp,
-                    letterSpacing = 1.1.sp,
-                    fontFamily = VresoSans,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                )
-            } else {
-                Spacer(modifier = Modifier.height(2.dp))
-            }
-
-            Text(
-                text = book.displayTitle,
-                color = ink,
-                fontSize = titleSize,
-                lineHeight = titleSize * 1.28f,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = VresoSans,
-                letterSpacing = 0.4.sp
-            )
-
-            if (showAuthor) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(modifier = Modifier.fillMaxWidth().height(0.6.dp).background(ruleColor))
-                    Text(
-                        text = book.author,
-                        color = ink.copy(alpha = 0.80f),
-                        fontSize = 11.sp,
-                        lineHeight = 11.5.sp,
-                        fontFamily = VresoSans,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                verticalArrangement = Arrangement.SpaceBetween) {
+                if (showKicker) {
+                    Text("无封面", fontFamily = VresoSans, fontSize = 10.sp, lineHeight = 13.sp,
+                        color = c.text3, fontWeight = FontWeight.Normal, maxLines = 1)
+                } else Spacer(Modifier.height(2.dp))
+                Text(book.displayTitle.ifBlank { book.title }, fontFamily = VresoSans,
+                    fontSize = titleSize, lineHeight = titleSize * 1.25f,
+                    fontWeight = FontWeight.Medium, color = c.text,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (showAuthor && book.author.isNotBlank()) {
+                    Text(book.author, fontFamily = VresoSans, fontSize = 10.sp, lineHeight = 13.sp,
+                        color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            } else {
-                Spacer(modifier = Modifier.height(2.dp))
             }
         }
     }

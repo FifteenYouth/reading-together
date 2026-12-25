@@ -138,6 +138,8 @@ data class ServerCoReadItemDto(
     val authorAvatarUrl: String? = null
 )
 
+data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long)
+
 data class ServerProfileStatsDto(
     val localSeconds: Long,
     val wereadSeconds: Long,
@@ -460,7 +462,93 @@ class DengyeApiClient(
         }.getOrNull()
     }
 
+    // ==================== Authenticated Book Reviews ====================
+
+    suspend fun fetchBookReviews(bookId: String, kind: ReviewKind? = null, offset: Int = 0,
+                                 limit: Int = BookReviewValidation.DEFAULT_PAGE_SIZE): BookReviewPage {
+        BookReviewValidation.requirePage(offset, limit)
+        val route = "/api/books/${encodeSegment(bookId)}/reviews?offset=$offset&limit=$limit" +
+            (kind?.let { "&kind=${it.key}" } ?: "")
+        val json = requestReviewJson("GET", route, null)
+        return parseReviewResponse {
+            val rows = json.getJSONArray("reviews")
+            val reviews = List(rows.length()) { parseBookReview(rows.getJSONObject(it), bookId) }
+            val shortCount = json.getInt("shortCount")
+            val longCount = json.getInt("longCount")
+            require(shortCount >= 0 && longCount >= 0 && reviews.size <= limit &&
+                (kind == null || reviews.all { it.kind == kind }) && reviews.map { it.id }.distinct().size == reviews.size)
+            require(json.has("nextOffset"))
+            val next = if (json.isNull("nextOffset")) null else json.getInt("nextOffset")
+            require(next == null || (reviews.isNotEmpty() && next == offset + reviews.size))
+            BookReviewPage(reviews, shortCount, longCount, next)
+        }
+    }
+
+    suspend fun createBookReview(bookId: String, kind: ReviewKind, title: String, content: String): BookReview {
+        val body = reviewDraft(kind, title, content)
+        val json = requestReviewJson("POST", "/api/books/${encodeSegment(bookId)}/reviews", body)
+        return parseReviewResponse { parseBookReview(json.getJSONObject("review"), bookId).also { require(it.isMine && it.kind == kind) } }
+    }
+
+    suspend fun updateBookReview(bookId: String, reviewId: String, kind: ReviewKind, title: String, content: String): BookReview {
+        val body = reviewDraft(kind, title, content)
+        val json = requestReviewJson("PUT", "/api/books/${encodeSegment(bookId)}/reviews/${encodeSegment(reviewId)}", body)
+        return parseReviewResponse {
+            parseBookReview(json.getJSONObject("review"), bookId).also { require(it.isMine && it.kind == kind && it.id == reviewId) }
+        }
+    }
+
+    suspend fun deleteBookReview(bookId: String, reviewId: String) {
+        requestReviewJson("DELETE", "/api/books/${encodeSegment(bookId)}/reviews/${encodeSegment(reviewId)}", null)
+    }
+
+    private fun reviewDraft(kind: ReviewKind, title: String, content: String): JSONObject {
+        BookReviewValidation.requireValid(kind, title, content)
+        return JSONObject().put("kind", kind.key).put("title", title.trim()).put("content", content.trim())
+    }
+
+    private suspend fun requestReviewJson(method: String, path: String, body: JSONObject?): JSONObject = try {
+        requestJson(method, path, body, authRequired = true)
+    } catch (err: DengyeApiException) {
+        // Older server distributions have no reviews routes. Never treat that as an empty library,
+        // and never fall back to a pretend public review stored locally.
+        if (err.statusCode == 404 && err.errorCode in setOf("not_found", "http_404")) {
+            throw DengyeApiException(404, "review_api_unavailable", "服务器版本尚不支持书评，请升级服务器后重试")
+        }
+        throw err
+    }
+
+    private fun <T> parseReviewResponse(parse: () -> T): T = try { parse() } catch (err: Exception) {
+        throw DengyeApiException(0, "invalid_review_response", "服务器返回的书评数据不完整，请稍后重试")
+    }
+
+    private fun parseBookReview(o: JSONObject, bookId: String): BookReview {
+        require(o.getString("bookId") == bookId)
+        val kind = requireNotNull(ReviewKind.fromKey(o.getString("kind")))
+        val title = o.getString("title")
+        val content = o.getString("content")
+        BookReviewValidation.requireValid(kind, title, content)
+        val id = o.getString("id")
+        val authorId = o.getString("authorId")
+        val authorName = o.getString("authorName")
+        val createdAt = o.getLong("createdAt")
+        val updatedAt = o.getLong("updatedAt")
+        require(id.isNotBlank() && authorId.isNotBlank() && authorName.isNotBlank() && createdAt > 0 && updatedAt >= createdAt)
+        return BookReview(id, bookId, kind, title, content, authorId, authorName, o.getString("authorInitial"),
+            o.optString("authorAccentLamp", "maple"), o.optNullableString("authorAvatarUrl"), o.getBoolean("isMine"),
+            createdAt, updatedAt, false)
+    }
+
     // ==================== Reading State & Stats ====================
+
+    suspend fun fetchBookReadingStats(bookId: String): BookReadingTime {
+        val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/reading-stats", null, authRequired = true)
+        return try {
+            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L))
+        } catch (err: Exception) {
+            throw DengyeApiException(0, "invalid_reading_stats", "服务器返回的本书阅读时长不完整")
+        }
+    }
 
     suspend fun updateShelf(bookId: String, inShelf: Boolean) {
         val body = JSONObject().apply { put("inShelf", inShelf) }
@@ -885,7 +973,7 @@ class DengyeApiClient(
         motto = o.optString("motto", ""),
         avatarUrl = o.optNullableString("avatarUrl"),
         accentLamp = o.optString("accentLamp", "maple"),
-        themeMode = o.optString("themeMode", "light"),
+        themeMode = o.optString("themeMode", AppThemeMode.SYSTEM.wireKey),
         defaultCoreadOn = o.optBoolean("defaultCoreadOn", true),
         isAdmin = o.optBoolean("isAdmin", false),
         wereadConnected = o.optBoolean("wereadConnected", false),

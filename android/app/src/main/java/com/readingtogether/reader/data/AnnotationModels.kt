@@ -178,4 +178,10 @@ data class BookReadingStatSummary(
     val last7Days: List<DailyStatPoint> = emptyList()
 )
 
+/** Both histories may contain the same synchronized reading events. Merge per
+ * provenance conservatively; never add overlapping server and local counters. */
+internal fun BookReadingStatSummary.mergeVerifiedReadingTime(remote: BookReadingTime): BookReadingStatSummary =
+    copy(bookLocalSeconds = maxOf(bookLocalSeconds, remote.readerSeconds.coerceAtLeast(0L)),
+        bookWeReadSeconds = maxOf(bookWeReadSeconds, remote.wereadSeconds.coerceAtLeast(0L)))
+
 fun rangesOverlap(s1: Int, e1: Int, s2: Int, e2: Int): Boolean = s1 < e2 && s2 < e1

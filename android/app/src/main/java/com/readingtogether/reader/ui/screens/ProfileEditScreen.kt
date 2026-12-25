@@ -39,14 +39,14 @@ fun ProfileEditScreen(
         var passwordError by remember { mutableStateOf<String?>(null) }
         var confirmSignOut by remember { mutableStateOf(false) }
 
-        AccountPage(onBack = onDismiss) {
+        AccountPage(onBack = onDismiss, navTitle = "个人资料", prominentTitle = true) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                AccountTitle("个人资料", if (state.isCloudSignedIn) "@${state.currentUsername} · " +
-                    if (state.isCurrentUserAdmin) "管理员" else "成员" else "本机档案")
-                AccountGroup("头像") {
-                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 18.dp, end = 18.dp, top = LocalAccountHeaderInset.current + 4.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                AccountSurface(radius = 22.dp, strong = true, accented = true) {
+                    AccountCaption(if (state.isCloudSignedIn) "@${state.currentUsername} · " +
+                        if (state.isCurrentUserAdmin) "管理员" else "成员" else "本机档案", Modifier.padding(start = 14.dp, top = 12.dp))
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         DengyeUserAvatar(initial = state.currentUserInitial, fallbackColor = c.accent,
                             localPath = state.localAvatarPath, avatarUrl = state.currentAvatarUrl, size = 62.dp)
@@ -93,9 +93,9 @@ fun ProfileEditScreen(
                         AccountRule()
                         AccountRow("退出云端账号", action = { confirmSignOut = !confirmSignOut })
                         if (confirmSignOut) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 AccountCaption("确认退出当前账号？")
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     AccountAction("取消", { confirmSignOut = false }, Modifier.weight(1f))
                                     AccountAction("确认退出", { confirmSignOut = false; onSignOut(); onDismiss() }, Modifier.weight(1f), destructive = true)
                                 }

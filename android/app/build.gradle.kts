@@ -32,8 +32,10 @@ android {
             // Optional review build: side-by-side install, never open the production app's data
             // or require uninstalling an existing build signed with another debug keystore.
             if (providers.gradleProperty("isolatedPreview").orNull?.toBoolean() == true) {
-                applicationIdSuffix = ".preview"
-                manifestPlaceholders["appLabel"] = "Vreso 预览"
+                val suffix = providers.gradleProperty("previewSuffix").orElse(".preview").get()
+                require(Regex("\\.preview[0-9]*").matches(suffix)) { "previewSuffix must be .preview or .preview followed by digits" }
+                applicationIdSuffix = suffix
+                manifestPlaceholders["appLabel"] = "Vreso 预览" + suffix.removePrefix(".preview")
             }
             isDebuggable = false
             isMinifyEnabled = false

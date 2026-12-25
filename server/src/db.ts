@@ -74,6 +74,22 @@ function migrateSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_books_category ON books(category);
 
+    -- Shared book reviews are separate from chapter annotations and co-reading discussions.
+    -- Additive migration for existing deployments; existing books/users and reading state remain intact.
+    CREATE TABLE IF NOT EXISTS book_reviews (
+      id TEXT PRIMARY KEY,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('short', 'long')),
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_book_reviews_book_order ON book_reviews(book_id, updated_at DESC, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_book_reviews_book_kind ON book_reviews(book_id, kind, updated_at DESC, created_at DESC, id DESC);
+
     CREATE TABLE IF NOT EXISTS user_books (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
