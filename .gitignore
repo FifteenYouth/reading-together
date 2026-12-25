@@ -12,6 +12,9 @@ next-env.d.ts
 *.tsbuildinfo
 test-results/
 
+# Server
+/server/data/
+
 # Android
 *.apk
 *.aab

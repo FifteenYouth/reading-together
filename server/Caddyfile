@@ -1,0 +1,6 @@
+# 绑定域名后将下方 example.com 改为你的域名，并运行：
+# docker compose --profile https up -d
+dengye.example.com {
+    encode gzip
+    reverse_proxy dengye-api:8787
+}

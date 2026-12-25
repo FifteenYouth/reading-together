@@ -242,8 +242,158 @@ object AnnotationCanvasDrawer {
 }
 
 /**
+ * 共享阅读器背景渲染器（纹理 / 山影 / 星夜 / 相册自定义背景图）：
+ * 同时服务 3D 仿真位图渲染器（PageSheetRenderer）与矢量画布（覆盖/平移/滚动），确保 4 种翻页模式质感完全一致。
+ */
+object ReaderBackgroundDrawer {
+    fun drawBackground(
+        canvas: Canvas,
+        widthPx: Float,
+        heightPx: Float,
+        config: ReaderTypographyConfig,
+        customBgBitmap: Bitmap?,
+        density: Float
+    ) {
+        val paper = config.paper
+        if (config.customBgImagePath != null && customBgBitmap != null) {
+            val bw = customBgBitmap.width.toFloat().coerceAtLeast(1f)
+            val bh = customBgBitmap.height.toFloat().coerceAtLeast(1f)
+            val scale = maxOf(widthPx / bw, heightPx / bh)
+            val sw = bw * scale
+            val sh = bh * scale
+            val left = (widthPx - sw) * 0.5f
+            val top = (heightPx - sh) * 0.5f
+            canvas.drawBitmap(
+                customBgBitmap,
+                null,
+                RectF(left, top, left + sw, top + sh),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            val scrimColor = if (config.customBgDarkMode) {
+                Color.argb((config.customBgScrimAlpha.coerceIn(0.05f, 0.85f) * 255).toInt(), 12, 15, 22)
+            } else {
+                Color.argb((config.customBgScrimAlpha.coerceIn(0.05f, 0.85f) * 255).toInt(), 248, 243, 234)
+            }
+            canvas.drawColor(scrimColor)
+            return
+        }
+
+        canvas.drawColor(paper.bgColor.toArgb())
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        when (paper.textureStyle) {
+            PaperTextureStyle.NONE -> Unit
+
+            PaperTextureStyle.PARCHMENT_GRAIN -> {
+                // 柔和顶部受光与纸纤维微粒
+                p.shader = LinearGradient(
+                    0f, 0f, 0f, heightPx,
+                    Color.argb(18, 255, 252, 244),
+                    Color.argb(20, 120, 96, 66),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, widthPx, heightPx, p)
+                p.shader = null
+                p.color = Color.argb(10, 110, 88, 60)
+                val step = (28f * density).coerceAtLeast(24f)
+                var seed = 17
+                var y = 0f
+                while (y < heightPx) {
+                    seed = (seed * 1103515245 + 12345) and 0x7fffffff
+                    val x = (seed % widthPx.toInt().coerceAtLeast(1)).toFloat()
+                    canvas.drawCircle(x, y, 0.9f * density, p)
+                    y += step
+                }
+            }
+
+            PaperTextureStyle.VINTAGE_VIGNETTE -> {
+                p.shader = android.graphics.RadialGradient(
+                    widthPx * 0.5f, heightPx * 0.45f,
+                    maxOf(widthPx, heightPx) * 0.72f,
+                    intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(38, 108, 76, 40)),
+                    floatArrayOf(0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, widthPx, heightPx, p)
+                p.shader = null
+            }
+
+            PaperTextureStyle.SILK_WAVE -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.0f * density
+                p.color = Color.argb(16, 42, 92, 68)
+                val wave = Path()
+                for (row in 0..3) {
+                    val baseY = heightPx * (0.78f + row * 0.055f)
+                    wave.reset()
+                    wave.moveTo(-10f, baseY)
+                    wave.cubicTo(
+                        widthPx * 0.28f, baseY - 22f * density,
+                        widthPx * 0.68f, baseY + 20f * density,
+                        widthPx + 10f, baseY - 8f * density
+                    )
+                    canvas.drawPath(wave, p)
+                }
+                p.style = Paint.Style.FILL
+            }
+
+            PaperTextureStyle.MIST_MOUNTAIN -> {
+                // 现代主义极简水平色阶切层（去除古典水墨山峦）
+                p.shader = LinearGradient(
+                    0f, 0f, 0f, heightPx,
+                    Color.argb(18, 30, 77, 216),
+                    Color.argb(4, 233, 238, 243),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, widthPx, heightPx, p)
+                p.shader = null
+                p.color = Color.argb(14, 24, 32, 43)
+                canvas.drawRect(0f, heightPx * 0.84f, widthPx, heightPx * 0.90f, p)
+                p.color = Color.argb(20, 24, 32, 43)
+                canvas.drawRect(0f, heightPx * 0.90f, widthPx, heightPx, p)
+                p.color = Color.argb(28, 30, 77, 216)
+                canvas.drawRect(widthPx * 0.08f, heightPx * 0.84f, widthPx * 0.34f, heightPx * 0.84f + 1.5f * density, p)
+            }
+
+            PaperTextureStyle.STARRY_PEAK -> {
+                // 暗房极简建筑网格与冷星微点（去除山脊剪影）
+                p.shader = LinearGradient(
+                    0f, 0f, 0f, heightPx,
+                    Color.rgb(11, 14, 20),
+                    Color.rgb(16, 21, 30),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, widthPx, heightPx, p)
+                p.shader = null
+                p.color = Color.argb(12, 224, 226, 230)
+                val gridStep = 56f * density
+                var gx = gridStep
+                while (gx < widthPx) {
+                    canvas.drawLine(gx, 0f, gx, heightPx, p.apply { strokeWidth = 0.6f * density })
+                    gx += gridStep
+                }
+                var gy = gridStep
+                while (gy < heightPx) {
+                    canvas.drawLine(0f, gy, widthPx, gy, p)
+                    gy += gridStep
+                }
+                var seed = 202612
+                for (i in 0..18) {
+                    seed = (seed * 1103515245 + 12345) and 0x7fffffff
+                    val sx = (seed % widthPx.toInt().coerceAtLeast(1)).toFloat()
+                    seed = (seed * 1103515245 + 12345) and 0x7fffffff
+                    val sy = (seed % heightPx.toInt().coerceAtLeast(1)).toFloat()
+                    p.color = Color.argb(30 + (i * 11) % 60, 220, 226, 240)
+                    canvas.drawCircle(sx, sy, (0.6f + (i % 2) * 0.4f) * density, p)
+                }
+            }
+        }
+    }
+}
+
+/**
  * 整页离屏位图渲染器：
- * 将背景纸色 + 顶部章名元信息 + 正文/标题竖条/正楷或仿宋引言/圆形「注」徽标/插图 + 底部页码时间
+ * 将背景纸色/纹理/相册背景图 + 自定义页眉 + 正文/标题/引言/「注」徽标/插图 + 自定义页脚
  * 一次性绘制到 Bitmap 中，让 120Hz 真 3D 贝塞尔仿真卷页动画零文本重绘、满帧丝滑。
  */
 object PageSheetRenderer {
@@ -267,7 +417,8 @@ object PageSheetRenderer {
         scaledDensity: Float,
         chapterAnnotations: List<BookAnnotation> = emptyList(),
         chapterCoReadAnnotations: List<CoReadAnnotation> = emptyList(),
-        coReadEnabled: Boolean = false
+        coReadEnabled: Boolean = false,
+        customBgBitmap: Bitmap? = null
     ): Bitmap {
         val safeW = widthPx.coerceAtLeast(16)
         val safeH = heightPx.coerceAtLeast(16)
@@ -293,7 +444,8 @@ object PageSheetRenderer {
             scaledDensity = scaledDensity,
             chapterAnnotations = chapterAnnotations,
             chapterCoReadAnnotations = chapterCoReadAnnotations,
-            coReadEnabled = coReadEnabled
+            coReadEnabled = coReadEnabled,
+            customBgBitmap = customBgBitmap
         )
         return bmp
     }
@@ -318,39 +470,57 @@ object PageSheetRenderer {
         scaledDensity: Float,
         chapterAnnotations: List<BookAnnotation>,
         chapterCoReadAnnotations: List<CoReadAnnotation>,
-        coReadEnabled: Boolean
+        coReadEnabled: Boolean,
+        customBgBitmap: Bitmap?
     ) {
-        val paper = typography.paper
-        canvas.drawColor(paper.bgColor.toArgb())
+        val paper = typography.effectivePaper
+        ReaderBackgroundDrawer.drawBackground(canvas, widthPx, heightPx, typography, customBgBitmap, density)
 
         val serifType = ReaderTypefaceProvider.serifTypeface()
-        val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography.font)
-        val quoteType = ReaderTypefaceProvider.quoteTypeface(context, typography.quoteFont)
+        val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
+        val quoteType = ReaderTypefaceProvider.quoteTypeface(context, typography)
+        val mutedArgb = typography.effectiveMutedColor.toArgb()
 
-        // 顶部极细章名 / 书名
-        val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 11.5f * scaledDensity
-            typeface = serifType
-            color = paper.mutedColor.toArgb()
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        // 自定义页眉
+        if (typography.showHeader) {
+            val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 11.5f * scaledDensity
+                typeface = serifType
+                color = mutedArgb
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
+            val topBaseline = topMetaPx - 5f * density
+            val leftStr = when (typography.headerLeft) {
+                HeaderSlot.CHAPTER -> page.chapterTitle
+                HeaderSlot.BOOK -> bookTitle
+                HeaderSlot.TIME -> clockText
+                HeaderSlot.NONE -> ""
+            }
+            val rightStr = when (typography.headerRight) {
+                HeaderSlot.CHAPTER -> page.chapterTitle
+                HeaderSlot.BOOK -> bookTitle
+                HeaderSlot.TIME -> clockText
+                HeaderSlot.NONE -> ""
+            }
+            if (leftStr.isNotEmpty()) {
+                val maxW = (widthPx - horizontalPaddingPx * 2f) * 0.64f
+                canvas.drawText(ellipsizeText(leftStr, metaPaint, maxW), horizontalPaddingPx, topBaseline, metaPaint)
+            }
+            if (rightStr.isNotEmpty()) {
+                val rightPaint = TextPaint(metaPaint).apply {
+                    textSize = 11f * scaledDensity
+                    textAlign = Paint.Align.RIGHT
+                }
+                val maxW = (widthPx - horizontalPaddingPx * 2f) * 0.32f
+                canvas.drawText(ellipsizeText(rightStr, rightPaint, maxW), widthPx - horizontalPaddingPx, topBaseline, rightPaint)
+            }
         }
-        val topBaseline = topMetaPx - 5f * density
-        val maxChapterW = (widthPx - horizontalPaddingPx * 2f) * 0.68f
-        val clippedChapter = ellipsizeText(page.chapterTitle, metaPaint, maxChapterW)
-        canvas.drawText(clippedChapter, horizontalPaddingPx, topBaseline, metaPaint)
-
-        val rightBookPaint = TextPaint(metaPaint).apply {
-            textSize = 11f * scaledDensity
-            textAlign = Paint.Align.RIGHT
-        }
-        val clippedBook = ellipsizeText(bookTitle, rightBookPaint, (widthPx - horizontalPaddingPx * 2f) * 0.28f)
-        canvas.drawText(clippedBook, widthPx - horizontalPaddingPx, topBaseline, rightBookPaint)
 
         // 正文区
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * scaledDensity
             typeface = bodyType
-            color = paper.textColor.toArgb()
+            color = typography.effectiveTextColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -362,13 +532,13 @@ object PageSheetRenderer {
         val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.96f * scaledDensity
             typeface = quoteType
-            color = paper.quoteColor.toArgb()
+            color = typography.effectiveQuoteColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.93f * scaledDensity
             typeface = quoteType
-            color = paper.quoteColor.toArgb()
+            color = typography.effectiveQuoteColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -444,23 +614,39 @@ object PageSheetRenderer {
         )
         canvas.restore()
 
-        // 底部极细阅读进度 / 页码 / 时间
-        val botPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 11f * scaledDensity
-            typeface = Typeface.SANS_SERIF
-            color = paper.mutedColor.toArgb()
+        // 自定义页脚
+        if (typography.showFooter) {
+            val botPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 11f * scaledDensity
+                typeface = Typeface.SANS_SERIF
+                color = mutedArgb
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
+            val botFm = botPaint.fontMetrics
+            val botBaseline = heightPx - bottomMetaPx / 2f - (botFm.ascent + botFm.descent) / 2f
+            fun slotText(slot: FooterSlot): String = when (slot) {
+                FooterSlot.PERCENT -> String.format(Locale.US, "%.1f%%", progressPercent)
+                FooterSlot.PAGE -> pageLabel
+                FooterSlot.TIME -> clockText
+                FooterSlot.CHAPTER -> ellipsizeText(page.chapterTitle, botPaint, (widthPx - horizontalPaddingPx * 2f) * 0.42f)
+                FooterSlot.NONE -> ""
+            }
+            val leftTxt = slotText(typography.footerLeft)
+            val centerTxt = slotText(typography.footerCenter)
+            val rightTxt = slotText(typography.footerRight)
+            if (leftTxt.isNotEmpty()) {
+                botPaint.textAlign = Paint.Align.LEFT
+                canvas.drawText(leftTxt, horizontalPaddingPx, botBaseline, botPaint)
+            }
+            if (centerTxt.isNotEmpty()) {
+                botPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText(centerTxt, widthPx / 2f, botBaseline, botPaint)
+            }
+            if (rightTxt.isNotEmpty()) {
+                botPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(rightTxt, widthPx - horizontalPaddingPx, botBaseline, botPaint)
+            }
         }
-        val botFm = botPaint.fontMetrics
-        val botBaseline = heightPx - bottomMetaPx / 2f - (botFm.ascent + botFm.descent) / 2f
-
-        botPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(String.format(Locale.US, "%.1f%%", progressPercent), horizontalPaddingPx, botBaseline, botPaint)
-
-        botPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText(pageLabel, widthPx / 2f, botBaseline, botPaint)
-
-        botPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(clockText, widthPx - horizontalPaddingPx, botBaseline, botPaint)
     }
 
     private fun ellipsizeText(text: String, paint: TextPaint, maxW: Float): String {

@@ -89,7 +89,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 
 /**
- * 温润环境漫射光斑底景（纯 RadialGradient，零 RenderEffect 额外 GPU 开销）
+ * 现代主义极简中性环境底景（克制斜向切面 + 极淡漫射，保留超通透毛玻璃观感）
  */
 @Composable
 fun AmbientBackdrop(modifier: Modifier = Modifier) {
@@ -100,30 +100,37 @@ fun AmbientBackdrop(modifier: Modifier = Modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(colors.orb1, colors.orb1.copy(alpha = colors.orb1.alpha * 0.35f), Color.Transparent),
-                    center = Offset(size.width * 0.14f, size.height * 0.08f),
+                    colors = listOf(colors.orb1, Color.Transparent),
+                    center = Offset(size.width * 0.16f, size.height * 0.08f),
                     radius = size.width * 0.85f
                 ),
-                center = Offset(size.width * 0.14f, size.height * 0.08f),
+                center = Offset(size.width * 0.16f, size.height * 0.08f),
                 radius = size.width * 0.85f
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(colors.orb2, colors.orb2.copy(alpha = colors.orb2.alpha * 0.35f), Color.Transparent),
-                    center = Offset(size.width * 0.92f, size.height * 0.26f),
-                    radius = size.width * 0.88f
+                    colors = listOf(colors.orb2, Color.Transparent),
+                    center = Offset(size.width * 0.88f, size.height * 0.30f),
+                    radius = size.width * 0.90f
                 ),
-                center = Offset(size.width * 0.92f, size.height * 0.26f),
-                radius = size.width * 0.88f
+                center = Offset(size.width * 0.88f, size.height * 0.30f),
+                radius = size.width * 0.90f
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(colors.orb3, colors.orb3.copy(alpha = colors.orb3.alpha * 0.35f), Color.Transparent),
-                    center = Offset(size.width * 0.48f, size.height * 0.88f),
-                    radius = size.width * 0.86f
+                    colors = listOf(colors.orb3, Color.Transparent),
+                    center = Offset(size.width * 0.45f, size.height * 0.90f),
+                    radius = size.width * 0.85f
                 ),
-                center = Offset(size.width * 0.48f, size.height * 0.88f),
-                radius = size.width * 0.86f
+                center = Offset(size.width * 0.45f, size.height * 0.90f),
+                radius = size.width * 0.85f
+            )
+            // 极淡建筑斜向切线，提供现代主义空间秩序感
+            drawLine(
+                color = if (colors.isDark) Color.White.copy(alpha = 0.035f) else Color.Black.copy(alpha = 0.035f),
+                start = Offset(size.width * 0.78f, 0f),
+                end = Offset(size.width * 0.22f, size.height),
+                strokeWidth = 0.7.dp.toPx()
             )
         }
     }
@@ -160,7 +167,7 @@ fun rememberGlassRimBrush(): Brush {
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = RoundedCornerShape(18.dp),
     hazeState: HazeState? = null,
     strong: Boolean = false,
     onClick: (() -> Unit)? = null,
@@ -213,7 +220,7 @@ fun GlassCard(
             )
             .clip(shape)
             .then(blurMod)
-            .border(1.dp, rimBrush, shape)
+            .border(0.75.dp, rimBrush, shape)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(colors.glassHighlight.copy(alpha = if (colors.isDark) 0.14f else 0.38f), Color.Transparent),
@@ -521,7 +528,9 @@ fun MacSwitch(
 }
 
 /**
- * 精致 CSS 风格转译的原生精装艺术封面（含书脊折痕、内细线框、6 种几何纹样）
+ * 现代主义出版物艺术封面（Fitzcarraldo / Suhrkamp / Swiss International Typographic Style）
+ * - 移除古典内细框、山水弯月与拱门纹样
+ * - 极细 2dp 建筑书角、6 种分解几何构图、Monospace 索引副标 + 大留白 Serif 书名 + 细线分隔 Sans 作者
  */
 @Composable
 fun LiteraryBookCover(
@@ -534,9 +543,9 @@ fun LiteraryBookCover(
     paddingHorizontal: Dp = 9.dp,
     paddingVertical: Dp = 10.dp
 ) {
-    val ink = if (book.lightInk) Color(0xFF26201A) else Color(0xFFF4EDE0)
-    val frameColor = if (book.lightInk) Color(0x2E26201A) else Color(0x38FFF8E8)
-    val coverShape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+    val ink = if (book.lightInk) Color(0xFF141518) else Color(0xFFF4F3EE)
+    val ruleColor = if (book.lightInk) Color(0x28141518) else Color(0x2EFFFFFF)
+    val coverShape = RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)
 
     val coverBitmap = remember(book.coverImagePath) {
         book.coverImagePath?.let { path ->
@@ -550,10 +559,10 @@ fun LiteraryBookCover(
     Box(
         modifier = modifier
             .shadow(
-                elevation = 10.dp,
+                elevation = 8.dp,
                 shape = coverShape,
-                ambientColor = Color.Black.copy(alpha = 0.26f),
-                spotColor = Color.Black.copy(alpha = 0.28f)
+                ambientColor = Color.Black.copy(alpha = 0.22f),
+                spotColor = Color.Black.copy(alpha = 0.24f)
             )
             .clip(coverShape)
             .background(Brush.linearGradient(listOf(book.bgTop, book.bgBottom)))
@@ -565,16 +574,15 @@ fun LiteraryBookCover(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            // 保留淡淡书脊折痕增加实体书质感
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            0f to Color.Black.copy(alpha = 0.22f),
-                            0.045f to Color.White.copy(alpha = 0.10f),
-                            0.075f to Color.Black.copy(alpha = 0.10f),
-                            0.14f to Color.Transparent
+                            0f to Color.Black.copy(alpha = 0.20f),
+                            0.04f to Color.White.copy(alpha = 0.08f),
+                            0.07f to Color.Black.copy(alpha = 0.08f),
+                            0.12f to Color.Transparent
                         )
                     )
             )
@@ -584,115 +592,126 @@ fun LiteraryBookCover(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 6.dp, end = 6.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x800F1014))
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xA60B0C0F))
                         .padding(horizontal = 5.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(colors.accent))
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(colors.friend))
+                    Box(Modifier.size(4.5.dp).background(colors.accent))
+                    Box(Modifier.size(4.5.dp).background(colors.friend))
                 }
             }
             return@Box
         }
 
-        // 书脊光影 + 艺术几何纹样 + 内细边框
+        // 现代主义分解几何构成 + 书脊光影
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            val geoFill = ink.copy(alpha = 0.13f)
+            val geoStrong = ink.copy(alpha = 0.22f)
+            val geoLine = ink.copy(alpha = 0.26f)
+            val stroke = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Square)
 
-            // 左侧书脊压痕渐变
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    0f to Color.Black.copy(alpha = 0.24f),
-                    0.045f to Color.White.copy(alpha = 0.10f),
-                    0.07f to Color.Black.copy(alpha = 0.12f),
-                    0.14f to Color.Transparent
-                ),
-                size = size
-            )
-
-            // 几何装饰纹样
-            val motifColor = ink.copy(alpha = 0.26f)
-            val stroke = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
             when (book.motif) {
                 CoverMotif.RIVER -> {
-                    val p1 = Path().apply {
-                        moveTo(-w * 0.05f, h * 0.78f)
-                        cubicTo(w * 0.22f, h * 0.65f, w * 0.50f, h * 0.88f, w * 0.78f, h * 0.74f)
-                        cubicTo(w * 0.90f, h * 0.68f, w * 0.98f, h * 0.70f, w * 1.05f, h * 0.72f)
-                    }
-                    val p2 = Path().apply {
-                        moveTo(-w * 0.05f, h * 0.85f)
-                        cubicTo(w * 0.24f, h * 0.74f, w * 0.52f, h * 0.94f, w * 0.82f, h * 0.80f)
-                        cubicTo(w * 0.92f, h * 0.75f, w * 1.0f, h * 0.78f, w * 1.06f, h * 0.80f)
-                    }
-                    drawPath(p1, motifColor, style = stroke)
-                    drawPath(p2, motifColor.copy(alpha = 0.16f), style = stroke)
-                    drawCircle(motifColor, radius = w * 0.055f, center = Offset(w * 0.78f, h * 0.60f), style = stroke)
+                    // 水平错位色带（Deconstructed bands）
+                    drawRect(geoFill, Offset(0f, h * 0.68f), Size(w * 0.66f, h * 0.065f))
+                    drawRect(geoStrong, Offset(w * 0.34f, h * 0.76f), Size(w * 0.66f, h * 0.045f))
+                    drawRect(book.aura.copy(alpha = 0.55f), Offset(0f, h * 0.83f), Size(w * 0.28f, h * 0.025f))
                 }
                 CoverMotif.ARCH -> {
-                    drawArc(motifColor, 180f, 180f, false, Offset(w * 0.18f, h * 0.66f), Size(w * 0.64f, h * 0.42f), style = stroke)
-                    drawLine(motifColor, Offset(w * 0.18f, h * 0.87f), Offset(w * 0.18f, h * 1.02f), strokeWidth = stroke.width)
-                    drawLine(motifColor, Offset(w * 0.82f, h * 0.87f), Offset(w * 0.82f, h * 1.02f), strokeWidth = stroke.width)
-                    drawCircle(motifColor, radius = w * 0.04f, center = Offset(w * 0.50f, h * 0.76f), style = stroke)
+                    // 包豪斯四分之一圆弧 + 十字网格线
+                    drawLine(geoLine, Offset(w * 0.54f, 0f), Offset(w * 0.54f, h), strokeWidth = stroke.width * 0.7f)
+                    drawArc(
+                        color = geoFill,
+                        startAngle = 180f,
+                        sweepAngle = 90f,
+                        useCenter = true,
+                        topLeft = Offset(w * 0.14f, h * 0.48f),
+                        size = Size(w * 0.82f, w * 0.82f)
+                    )
+                    drawRect(book.aura.copy(alpha = 0.50f), Offset(w * 0.54f, h * 0.62f), Size(w * 0.12f, h * 0.12f))
                 }
                 CoverMotif.SUN -> {
-                    drawCircle(motifColor, radius = w * 0.28f, center = Offset(w * 0.72f, h * 0.66f), style = stroke)
-                    drawCircle(motifColor.copy(alpha = 0.16f), radius = w * 0.16f, center = Offset(w * 0.72f, h * 0.66f), style = stroke)
-                    drawLine(motifColor.copy(alpha = 0.18f), Offset(w * 0.14f, h * 0.84f), Offset(w * 0.90f, h * 0.84f), strokeWidth = stroke.width)
+                    // 切半几何圆盘（Split disc）
+                    drawArc(
+                        color = geoStrong,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = true,
+                        topLeft = Offset(w * 0.28f, h * 0.52f),
+                        size = Size(w * 0.56f, w * 0.56f)
+                    )
+                    drawArc(
+                        color = geoLine,
+                        startAngle = 0f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(w * 0.36f, h * 0.55f),
+                        size = Size(w * 0.56f, w * 0.56f),
+                        style = stroke
+                    )
                 }
                 CoverMotif.WINDOW -> {
-                    val left = w * 0.36f
-                    val top = h * 0.58f
-                    val ww = w * 0.48f
-                    val hh = h * 0.28f
-                    drawRoundRect(motifColor, Offset(left, top), Size(ww, hh), CornerRadius(2.dp.toPx()), style = stroke)
-                    drawLine(motifColor, Offset(left + ww / 2, top), Offset(left + ww / 2, top + hh), strokeWidth = stroke.width)
-                    drawLine(motifColor, Offset(left, top + hh / 2), Offset(left + ww, top + hh / 2), strokeWidth = stroke.width)
+                    // 瑞士非对称网格块
+                    drawLine(geoLine, Offset(0f, h * 0.66f), Offset(w, h * 0.66f), strokeWidth = stroke.width * 0.7f)
+                    drawRect(geoFill, Offset(w * 0.08f, h * 0.66f), Size(w * 0.36f, h * 0.14f))
+                    drawRect(geoStrong, Offset(w * 0.52f, h * 0.66f), Size(w * 0.40f, h * 0.07f))
+                    drawRect(book.aura.copy(alpha = 0.55f), Offset(w * 0.52f, h * 0.76f), Size(w * 0.14f, h * 0.04f))
                 }
                 CoverMotif.ORBIT -> {
-                    drawOval(motifColor, Offset(w * 0.10f, h * 0.56f), Size(w * 0.80f, h * 0.22f), style = stroke)
-                    drawCircle(motifColor, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.67f), style = stroke)
-                    drawCircle(motifColor, radius = w * 0.03f, center = Offset(w * 0.78f, h * 0.58f))
+                    // 精准技术同心圆 + 斜轴
+                    drawCircle(geoLine, radius = w * 0.27f, center = Offset(w * 0.68f, h * 0.66f), style = stroke)
+                    drawCircle(geoFill, radius = w * 0.14f, center = Offset(w * 0.68f, h * 0.66f))
+                    drawLine(geoLine, Offset(w * 0.12f, h * 0.84f), Offset(w * 0.94f, h * 0.48f), strokeWidth = stroke.width)
                 }
                 CoverMotif.MOON -> {
-                    drawCircle(motifColor, radius = w * 0.20f, center = Offset(w * 0.68f, h * 0.68f), style = stroke)
-                    drawCircle(book.bgBottom, radius = w * 0.17f, center = Offset(w * 0.76f, h * 0.64f))
+                    // 斜向双色断层切面
+                    val diag = Path().apply {
+                        moveTo(0f, h * 0.82f)
+                        lineTo(w, h * 0.56f)
+                        lineTo(w, h)
+                        lineTo(0f, h)
+                        close()
+                    }
+                    drawPath(diag, color = geoFill)
+                    drawLine(book.aura.copy(alpha = 0.62f), Offset(0f, h * 0.82f), Offset(w, h * 0.56f), strokeWidth = 1.6.dp.toPx())
                 }
             }
 
-            // 极细内框
-            val inset = 6.dp.toPx()
-            drawRoundRect(
-                color = frameColor,
-                topLeft = Offset(inset, inset),
-                size = Size(w - inset * 2, h - inset * 2),
-                cornerRadius = CornerRadius(4.dp.toPx()),
-                style = Stroke(width = 0.6.dp.toPx())
+            // 克制的书脊压痕光影
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.Black.copy(alpha = 0.22f),
+                    0.04f to Color.White.copy(alpha = 0.09f),
+                    0.07f to Color.Black.copy(alpha = 0.09f),
+                    0.12f to Color.Transparent
+                ),
+                size = size
             )
         }
 
-        // 右上角共读双灯微点
+        // 右上角现代主义方块共读标识
         if (showCoreadBadge && book.coread) {
             val colors = LocalDengyeColors.current
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 6.dp, end = 6.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x800F1014))
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xA60B0C0F))
                     .padding(horizontal = 5.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(5.dp).clip(CircleShape).background(colors.accent))
-                Box(Modifier.size(5.dp).clip(CircleShape).background(colors.friend))
+                Box(Modifier.size(4.5.dp).background(colors.accent))
+                Box(Modifier.size(4.5.dp).background(colors.friend))
             }
         }
 
-        // 书名 / 英文副标 / 作者
+        // 排印层：Monospace 副标 / 高对比 Serif 书名 / 细线分隔 Sans 作者
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -702,11 +721,11 @@ fun LiteraryBookCover(
             if (showKicker) {
                 Text(
                     text = book.kicker,
-                    color = ink.copy(alpha = 0.72f),
-                    fontSize = 7.sp,
-                    lineHeight = 9.sp,
-                    letterSpacing = 0.9.sp,
-                    fontFamily = FontFamily.Serif,
+                    color = ink.copy(alpha = 0.68f),
+                    fontSize = 6.5.sp,
+                    lineHeight = 8.5.sp,
+                    letterSpacing = 1.1.sp,
+                    fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = if (showCoreadBadge && book.coread) Modifier.padding(end = 22.dp) else Modifier
@@ -719,22 +738,26 @@ fun LiteraryBookCover(
                 text = book.displayTitle,
                 color = ink,
                 fontSize = titleSize,
-                lineHeight = titleSize * 1.3f,
+                lineHeight = titleSize * 1.28f,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Serif,
-                letterSpacing = 0.6.sp
+                letterSpacing = 0.4.sp
             )
 
             if (showAuthor) {
-                Text(
-                    text = book.author,
-                    color = ink.copy(alpha = 0.80f),
-                    fontSize = 9.5.sp,
-                    lineHeight = 12.sp,
-                    fontFamily = FontFamily.Serif,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth().height(0.6.dp).background(ruleColor))
+                    Text(
+                        text = book.author,
+                        color = ink.copy(alpha = 0.80f),
+                        fontSize = 9.sp,
+                        lineHeight = 11.5.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             } else {
                 Spacer(modifier = Modifier.height(2.dp))
             }
@@ -787,7 +810,7 @@ fun GlassOverlaySheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
-            val shape = RoundedCornerShape(30.dp)
+            val shape = RoundedCornerShape(22.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

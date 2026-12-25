@@ -1,0 +1,928 @@
+package com.readingtogether.reader.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+class DengyeApiException(
+    val statusCode: Int,
+    val errorCode: String,
+    val friendlyMessage: String
+) : Exception(friendlyMessage)
+
+data class ServerHealthDto(
+    val ok: Boolean,
+    val version: String,
+    val usersCount: Int,
+    val booksCount: Int
+)
+
+data class ServerUserDto(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val initial: String,
+    val motto: String,
+    val avatarUrl: String?,
+    val accentLamp: String,
+    val themeMode: String,
+    val defaultCoreadOn: Boolean,
+    val isAdmin: Boolean,
+    val wereadConnected: Boolean,
+    val wereadGatewayUrl: String,
+    val wereadUserName: String
+)
+
+data class ServerAuthResult(
+    val token: String,
+    val user: ServerUserDto
+)
+
+data class ServerMemberDto(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val initial: String,
+    val motto: String,
+    val avatarUrl: String?,
+    val accentLamp: String,
+    val isAdmin: Boolean,
+    val isMe: Boolean
+)
+
+data class ServerBookDto(
+    val id: String,
+    val title: String,
+    val author: String,
+    val translator: String,
+    val publisher: String,
+    val words: String,
+    val category: String,
+    val kicker: String,
+    val intro: String,
+    val format: String,
+    val chapterCount: Int,
+    val coreadFeatured: Boolean,
+    val wereadBookId: String?,
+    val hasFile: Boolean,
+    val fileUrl: String?,
+    val coverUrl: String?,
+    val inShelf: Boolean,
+    val currentChapter: Int,
+    val currentCharOffset: Int,
+    val progress: Float,
+    val wereadProgress: Float,
+    val wereadChapterTitle: String?,
+    val wereadSyncAt: String?,
+    val coreadThoughtCount: Int
+)
+
+data class ServerCoReadRoundParticipantDto(
+    val userId: String,
+    val name: String,
+    val initial: String,
+    val accentLamp: String,
+    val avatarUrl: String?,
+    val progress: Float,
+    val isMe: Boolean
+)
+
+data class ServerCoReadRoundDto(
+    val id: String,
+    val bookId: String,
+    val roundNumber: Int,
+    val title: String,
+    val initiatorName: String,
+    val initiatorInitial: String,
+    val status: String,
+    val startedAt: Long,
+    val finishedAt: Long?,
+    val noteCount: Int,
+    val participants: List<ServerCoReadRoundParticipantDto>
+)
+
+data class ServerCoReadReplyDto(
+    val id: String,
+    val annotationId: String,
+    val authorName: String,
+    val authorInitial: String,
+    val authorAccentLamp: String,
+    val isMe: Boolean,
+    val content: String,
+    val createdAt: Long
+)
+
+data class ServerCoReadItemDto(
+    val id: String,
+    val bookId: String,
+    val authorId: String,
+    val authorName: String,
+    val authorInitial: String,
+    val authorAccentLamp: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val startOffset: Int,
+    val endOffset: Int,
+    val quoteText: String,
+    val thoughtText: String,
+    val isSpoiler: Boolean,
+    val createdAt: Long,
+    val replies: List<ServerCoReadReplyDto>
+)
+
+data class ServerProfileStatsDto(
+    val localSeconds: Long,
+    val wereadSeconds: Long,
+    val todayLocalSeconds: Long,
+    val streakDays: Int,
+    val totalAnnotations: Int,
+    val totalNotes: Int,
+    val heatmapLevels: List<Int>
+)
+
+/**
+ * 零外部依赖原生云端后端客户端（HttpURLConnection + org.json），1:1 对接 server/ 路由
+ */
+class DengyeApiClient(
+    baseUrl: String,
+    private val token: String = ""
+) {
+    val baseUrl: String = normalizeBaseUrl(baseUrl)
+
+    companion object {
+        fun normalizeBaseUrl(raw: String): String {
+            var s = raw.trim().trimEnd('/')
+            if (s.isNotEmpty() && !s.startsWith("http://", true) && !s.startsWith("https://", true)) {
+                s = "http://$s"
+            }
+            return s
+        }
+
+        suspend fun checkHealth(rawBaseUrl: String): ServerHealthDto {
+            val client = DengyeApiClient(rawBaseUrl, "")
+            val json = client.requestJson("GET", "/api/health", null, authRequired = false)
+            return ServerHealthDto(
+                ok = json.optBoolean("ok", false),
+                version = json.optString("version", "1.0.0"),
+                usersCount = json.optInt("usersCount", 0),
+                booksCount = json.optInt("booksCount", 0)
+            )
+        }
+    }
+
+    fun resolveUrl(urlOrPath: String): String {
+        val clean = urlOrPath.trim()
+        if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) return clean
+        return if (clean.startsWith("/")) "$baseUrl$clean" else "$baseUrl/$clean"
+    }
+
+    // ==================== Auth ====================
+
+    suspend fun register(
+        username: String,
+        password: String,
+        displayName: String,
+        inviteCode: String,
+        deviceName: String = "Android"
+    ): ServerAuthResult {
+        val body = JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+            put("displayName", displayName.trim())
+            put("inviteCode", inviteCode.trim())
+            put("deviceName", deviceName)
+        }
+        val json = requestJson("POST", "/api/auth/register", body, authRequired = false)
+        return ServerAuthResult(
+            token = json.getString("token"),
+            user = parseUser(json.getJSONObject("user"))
+        )
+    }
+
+    suspend fun login(
+        username: String,
+        password: String,
+        deviceName: String = "Android"
+    ): ServerAuthResult {
+        val body = JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+            put("deviceName", deviceName)
+        }
+        val json = requestJson("POST", "/api/auth/login", body, authRequired = false)
+        return ServerAuthResult(
+            token = json.getString("token"),
+            user = parseUser(json.getJSONObject("user"))
+        )
+    }
+
+    suspend fun logout() {
+        runCatching { requestJson("POST", "/api/auth/logout", JSONObject(), authRequired = true) }
+    }
+
+    suspend fun fetchMe(): ServerUserDto {
+        val json = requestJson("GET", "/api/auth/me", null, authRequired = true)
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    // ==================== Profile & Avatar & WeRead ====================
+
+    suspend fun updateProfile(
+        displayName: String? = null,
+        motto: String? = null,
+        accentLamp: String? = null,
+        themeMode: String? = null,
+        defaultCoreadOn: Boolean? = null
+    ): ServerUserDto {
+        val body = JSONObject().apply {
+            if (displayName != null) put("displayName", displayName.trim())
+            if (motto != null) put("motto", motto.trim())
+            if (accentLamp != null) put("accentLamp", accentLamp)
+            if (themeMode != null) put("themeMode", themeMode)
+            if (defaultCoreadOn != null) put("defaultCoreadOn", defaultCoreadOn)
+        }
+        val json = requestJson("PATCH", "/api/me/profile", body, authRequired = true)
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        val body = JSONObject().apply {
+            put("currentPassword", currentPassword)
+            put("newPassword", newPassword)
+        }
+        requestJson("PUT", "/api/me/password", body, authRequired = true)
+    }
+
+    suspend fun uploadAvatar(jpegBytes: ByteArray, fileName: String = "avatar.jpg"): ServerUserDto {
+        val json = requestMultipart(
+            method = "POST",
+            path = "/api/me/avatar",
+            fields = emptyMap(),
+            files = listOf(MultipartFile("avatar", fileName, "image/jpeg", jpegBytes))
+        )
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    suspend fun deleteAvatar(): ServerUserDto {
+        val json = requestJson("DELETE", "/api/me/avatar", null, authRequired = true)
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    suspend fun saveWeReadConfig(apiKey: String, gatewayUrl: String, wereadUserName: String): ServerUserDto {
+        val body = JSONObject().apply {
+            put("apiKey", apiKey.trim())
+            put("gatewayUrl", gatewayUrl.trim())
+            put("wereadUserName", wereadUserName.trim())
+        }
+        val json = requestJson("PUT", "/api/me/weread", body, authRequired = true)
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    suspend fun deleteWeReadConfig(): ServerUserDto {
+        val json = requestJson("DELETE", "/api/me/weread", null, authRequired = true)
+        return parseUser(json.getJSONObject("user"))
+    }
+
+    // ==================== Members & Admin ====================
+
+    suspend fun fetchMembers(): List<ServerMemberDto> {
+        val json = requestJson("GET", "/api/members", null, authRequired = true)
+        val arr = json.optJSONArray("members") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    ServerMemberDto(
+                        id = o.getString("id"),
+                        username = o.optString("username", ""),
+                        displayName = o.optString("displayName", ""),
+                        initial = o.optString("initial", "D"),
+                        motto = o.optString("motto", ""),
+                        avatarUrl = o.optNullableString("avatarUrl"),
+                        accentLamp = o.optString("accentLamp", "maple"),
+                        isAdmin = o.optBoolean("isAdmin", false),
+                        isMe = o.optBoolean("isMe", false)
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun updateMemberRole(memberId: String, isAdmin: Boolean) {
+        val body = JSONObject().apply { put("isAdmin", isAdmin) }
+        requestJson("PATCH", "/api/members/${encodeSegment(memberId)}/role", body, authRequired = true)
+    }
+
+    suspend fun fetchInviteCode(): String {
+        val json = requestJson("GET", "/api/admin/invite", null, authRequired = true)
+        return json.optString("inviteCode", "")
+    }
+
+    suspend fun updateInviteCode(code: String): String {
+        val body = JSONObject().apply { put("inviteCode", code.trim()) }
+        val json = requestJson("PUT", "/api/admin/invite", body, authRequired = true)
+        return json.optString("inviteCode", "")
+    }
+
+    // ==================== Shared Books ====================
+
+    suspend fun fetchBooks(): List<ServerBookDto> {
+        val json = requestJson("GET", "/api/books", null, authRequired = true)
+        val arr = json.optJSONArray("books") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                add(parseBook(arr.getJSONObject(i)))
+            }
+        }
+    }
+
+    suspend fun createBookMultipart(
+        title: String,
+        author: String,
+        translator: String,
+        publisher: String,
+        words: String,
+        category: String,
+        intro: String,
+        format: String,
+        chapterCount: Int,
+        coreadFeatured: Boolean,
+        wereadBookId: String?,
+        bookBytes: ByteArray?,
+        bookFileName: String?,
+        coverBytes: ByteArray?
+    ): ServerBookDto {
+        val fields = linkedMapOf(
+            "title" to title,
+            "author" to author,
+            "translator" to translator,
+            "publisher" to publisher,
+            "words" to words,
+            "category" to category,
+            "intro" to intro,
+            "format" to format,
+            "chapterCount" to chapterCount.toString(),
+            "coreadFeatured" to if (coreadFeatured) "true" else "false"
+        )
+        if (!wereadBookId.isNullOrBlank()) fields["wereadBookId"] = wereadBookId
+        val files = mutableListOf<MultipartFile>()
+        if (bookBytes != null && !bookFileName.isNullOrBlank()) {
+            val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
+            files.add(MultipartFile("file", bookFileName, mime, bookBytes))
+        }
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            files.add(MultipartFile("cover", "cover.jpg", "image/jpeg", coverBytes))
+        }
+        val json = requestMultipart("POST", "/api/books", fields, files)
+        return parseBook(json.getJSONObject("book"))
+    }
+
+    suspend fun updateBook(bookId: String, fields: JSONObject): ServerBookDto {
+        val json = requestJson("PATCH", "/api/books/${encodeSegment(bookId)}", fields, authRequired = true)
+        return parseBook(json.getJSONObject("book"))
+    }
+
+    suspend fun deleteBook(bookId: String) {
+        requestJson("DELETE", "/api/books/${encodeSegment(bookId)}", null, authRequired = true)
+    }
+
+    suspend fun downloadBookFile(bookId: String, destFile: File): File = withContext(Dispatchers.IO) {
+        if (baseUrl.isBlank()) throw DengyeApiException(0, "no_server", "未配置服务器地址")
+        val conn = (URL("$baseUrl/api/books/${encodeSegment(bookId)}/file").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 45_000
+            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw parseError(code, conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
+            }
+            destFile.parentFile?.mkdirs()
+            conn.inputStream.use { input ->
+                destFile.outputStream().use { out -> input.copyTo(out, 32 * 1024) }
+            }
+            destFile
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun downloadBytes(urlOrPath: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (urlOrPath.isBlank()) return@withContext null
+        val target = resolveUrl(urlOrPath)
+        runCatching {
+            val conn = (URL(target).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            }
+            try {
+                if (conn.responseCode !in 200..299) null else conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    // ==================== Reading State & Stats ====================
+
+    suspend fun updateShelf(bookId: String, inShelf: Boolean) {
+        val body = JSONObject().apply { put("inShelf", inShelf) }
+        requestJson("PUT", "/api/books/${encodeSegment(bookId)}/shelf", body, authRequired = true)
+    }
+
+    suspend fun updateProgress(
+        bookId: String,
+        currentChapter: Int,
+        currentCharOffset: Int,
+        progress: Float,
+        wereadProgress: Float? = null,
+        wereadChapterTitle: String? = null,
+        wereadSyncAt: String? = null
+    ) {
+        val body = JSONObject().apply {
+            put("currentChapter", currentChapter)
+            put("currentCharOffset", currentCharOffset)
+            put("progress", progress.toDouble())
+            if (wereadProgress != null) put("wereadProgress", wereadProgress.toDouble())
+            if (wereadChapterTitle != null) put("wereadChapterTitle", wereadChapterTitle)
+            if (wereadSyncAt != null) put("wereadSyncAt", wereadSyncAt)
+        }
+        requestJson("PUT", "/api/books/${encodeSegment(bookId)}/progress", body, authRequired = true)
+    }
+
+    suspend fun fetchAnnotations(bookId: String): List<BookAnnotation> {
+        val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/annotations", null, authRequired = true)
+        val arr = json.optJSONArray("annotations") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    BookAnnotation(
+                        id = o.getString("id"),
+                        bookId = o.getString("bookId"),
+                        chapterIndex = o.optInt("chapterIndex", 0),
+                        chapterTitle = o.optString("chapterTitle", ""),
+                        startOffset = o.optInt("startOffset", 0),
+                        endOffset = o.optInt("endOffset", 0),
+                        quoteText = o.optString("quoteText", ""),
+                        noteText = o.optString("noteText", ""),
+                        style = HighlightStyle.fromKey(o.optString("style", "wave")),
+                        color = HighlightColor.fromKey(o.optString("color", "lamp")),
+                        source = o.optString("source", "LOCAL"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun upsertAnnotations(
+        bookId: String,
+        annotations: List<BookAnnotation>,
+        replaceWeRead: Boolean = false
+    ) {
+        val arr = JSONArray()
+        annotations.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("chapterIndex", a.chapterIndex)
+                    put("chapterTitle", a.chapterTitle)
+                    put("startOffset", a.startOffset)
+                    put("endOffset", a.endOffset)
+                    put("quoteText", a.quoteText)
+                    put("noteText", a.noteText)
+                    put("style", a.style.key)
+                    put("color", a.color.key)
+                    put("source", a.source)
+                    put("createdAt", a.createdAt)
+                }
+            )
+        }
+        val body = JSONObject().apply {
+            put("replaceWeRead", replaceWeRead)
+            put("annotations", arr)
+        }
+        requestJson("PUT", "/api/books/${encodeSegment(bookId)}/annotations", body, authRequired = true)
+    }
+
+    suspend fun deleteAnnotation(bookId: String, annId: String) {
+        requestJson("DELETE", "/api/books/${encodeSegment(bookId)}/annotations/${encodeSegment(annId)}", null, authRequired = true)
+    }
+
+    suspend fun fetchBookmarks(bookId: String): List<BookBookmark> {
+        val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/bookmarks", null, authRequired = true)
+        val arr = json.optJSONArray("bookmarks") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    BookBookmark(
+                        id = o.getString("id"),
+                        bookId = o.getString("bookId"),
+                        chapterIndex = o.optInt("chapterIndex", 0),
+                        chapterTitle = o.optString("chapterTitle", ""),
+                        charOffset = o.optInt("charOffset", 0),
+                        excerpt = o.optString("excerpt", ""),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun createBookmark(bm: BookBookmark) {
+        val body = JSONObject().apply {
+            put("id", bm.id)
+            put("chapterIndex", bm.chapterIndex)
+            put("chapterTitle", bm.chapterTitle)
+            put("charOffset", bm.charOffset)
+            put("excerpt", bm.excerpt)
+        }
+        requestJson("POST", "/api/books/${encodeSegment(bm.bookId)}/bookmarks", body, authRequired = true)
+    }
+
+    suspend fun deleteBookmark(bookId: String, bmId: String) {
+        requestJson("DELETE", "/api/books/${encodeSegment(bookId)}/bookmarks/${encodeSegment(bmId)}", null, authRequired = true)
+    }
+
+    suspend fun recordReadingStats(
+        bookId: String,
+        readerDeltaSeconds: Int = 0,
+        totalWeReadSeconds: Long? = null,
+        wereadDailyMap: Map<String, Long>? = null
+    ) {
+        val body = JSONObject().apply {
+            put("bookId", bookId)
+            if (readerDeltaSeconds > 0) put("readerDeltaSeconds", readerDeltaSeconds)
+            if (totalWeReadSeconds != null) put("totalWeReadSeconds", totalWeReadSeconds)
+            if (wereadDailyMap != null) {
+                put("wereadDailyMap", JSONObject().apply {
+                    wereadDailyMap.forEach { (k, v) -> put(k, v) }
+                })
+            }
+        }
+        requestJson("POST", "/api/stats/reading", body, authRequired = true)
+    }
+
+    suspend fun fetchProfileStats(): ServerProfileStatsDto {
+        val json = requestJson("GET", "/api/stats/profile", null, authRequired = true)
+        val s = json.getJSONObject("stats")
+        val lvArr = s.optJSONArray("heatmapLevels") ?: JSONArray()
+        val levels = buildList {
+            for (i in 0 until lvArr.length()) add(lvArr.optInt(i, 0))
+        }
+        return ServerProfileStatsDto(
+            localSeconds = s.optLong("localSeconds", 0L),
+            wereadSeconds = s.optLong("wereadSeconds", 0L),
+            todayLocalSeconds = s.optLong("todayLocalSeconds", 0L),
+            streakDays = s.optInt("streakDays", 0),
+            totalAnnotations = s.optInt("totalAnnotations", 0),
+            totalNotes = s.optInt("totalNotes", 0),
+            heatmapLevels = if (levels.size == 84) levels else List(84) { 0 }
+        )
+    }
+
+    // ==================== Co-Reading & Multi-Round ====================
+
+    suspend fun fetchCoRead(bookId: String): List<ServerCoReadItemDto> {
+        val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/coread", null, authRequired = true)
+        val arr = json.optJSONArray("items") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val rArr = o.optJSONArray("replies") ?: JSONArray()
+                val replies = buildList {
+                    for (j in 0 until rArr.length()) {
+                        val r = rArr.getJSONObject(j)
+                        add(
+                            ServerCoReadReplyDto(
+                                id = r.getString("id"),
+                                annotationId = r.getString("annotationId"),
+                                authorName = r.optString("authorName", ""),
+                                authorInitial = r.optString("authorInitial", "D"),
+                                authorAccentLamp = r.optString("authorAccentLamp", "maple"),
+                                isMe = r.optBoolean("isMe", false),
+                                content = r.optString("content", ""),
+                                createdAt = r.optLong("createdAt", 0L)
+                            )
+                        )
+                    }
+                }
+                add(
+                    ServerCoReadItemDto(
+                        id = o.getString("id"),
+                        bookId = o.getString("bookId"),
+                        authorId = o.getString("authorId"),
+                        authorName = o.optString("authorName", ""),
+                        authorInitial = o.optString("authorInitial", "D"),
+                        authorAccentLamp = o.optString("authorAccentLamp", "cyan"),
+                        chapterIndex = o.optInt("chapterIndex", 0),
+                        chapterTitle = o.optString("chapterTitle", ""),
+                        startOffset = o.optInt("startOffset", 0),
+                        endOffset = o.optInt("endOffset", 0),
+                        quoteText = o.optString("quoteText", ""),
+                        thoughtText = o.optString("thoughtText", ""),
+                        isSpoiler = o.optBoolean("isSpoiler", false),
+                        createdAt = o.optLong("createdAt", 0L),
+                        replies = replies
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun createCoRead(
+        bookId: String,
+        chapterIndex: Int,
+        chapterTitle: String,
+        startOffset: Int,
+        endOffset: Int,
+        quoteText: String,
+        thoughtText: String,
+        isSpoiler: Boolean
+    ) {
+        val body = JSONObject().apply {
+            put("chapterIndex", chapterIndex)
+            put("chapterTitle", chapterTitle)
+            put("startOffset", startOffset)
+            put("endOffset", endOffset)
+            put("quoteText", quoteText)
+            put("thoughtText", thoughtText)
+            put("isSpoiler", isSpoiler)
+        }
+        requestJson("POST", "/api/books/${encodeSegment(bookId)}/coread", body, authRequired = true)
+    }
+
+    suspend fun deleteCoRead(bookId: String, crId: String) {
+        requestJson("DELETE", "/api/books/${encodeSegment(bookId)}/coread/${encodeSegment(crId)}", null, authRequired = true)
+    }
+
+    suspend fun createCoReadReply(crId: String, content: String): ServerCoReadReplyDto {
+        val body = JSONObject().apply { put("content", content) }
+        val json = requestJson("POST", "/api/coread/${encodeSegment(crId)}/replies", body, authRequired = true)
+        val r = json.getJSONObject("reply")
+        return ServerCoReadReplyDto(
+            id = r.getString("id"),
+            annotationId = r.getString("annotationId"),
+            authorName = r.optString("authorName", ""),
+            authorInitial = r.optString("authorInitial", "D"),
+            authorAccentLamp = r.optString("authorAccentLamp", "maple"),
+            isMe = r.optBoolean("isMe", true),
+            content = r.optString("content", content),
+            createdAt = r.optLong("createdAt", System.currentTimeMillis())
+        )
+    }
+
+    suspend fun deleteCoReadReply(replyId: String) {
+        requestJson("DELETE", "/api/coread/replies/${encodeSegment(replyId)}", null, authRequired = true)
+    }
+
+    suspend fun fetchAllCoReadRounds(): List<ServerCoReadRoundDto> {
+        val json = requestJson("GET", "/api/coread/rounds", null, authRequired = true)
+        val arr = json.optJSONArray("rounds") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) add(parseRound(arr.getJSONObject(i)))
+        }
+    }
+
+    suspend fun createCoReadRound(bookId: String, title: String): ServerCoReadRoundDto {
+        val body = JSONObject().apply { put("title", title.trim()) }
+        val json = requestJson("POST", "/api/books/${encodeSegment(bookId)}/rounds", body, authRequired = true)
+        return parseRound(json.getJSONObject("round"))
+    }
+
+    suspend fun joinCoReadRound(roundId: String) {
+        requestJson("POST", "/api/rounds/${encodeSegment(roundId)}/join", JSONObject(), authRequired = true)
+    }
+
+    suspend fun leaveCoReadRound(roundId: String) {
+        requestJson("POST", "/api/rounds/${encodeSegment(roundId)}/leave", JSONObject(), authRequired = true)
+    }
+
+    suspend fun finishCoReadRound(roundId: String) {
+        requestJson("POST", "/api/rounds/${encodeSegment(roundId)}/finish", JSONObject(), authRequired = true)
+    }
+
+    // ==================== HTTP Plumbing ====================
+
+    private data class MultipartFile(
+        val fieldName: String,
+        val fileName: String,
+        val contentType: String,
+        val bytes: ByteArray
+    )
+
+    private suspend fun requestJson(
+        method: String,
+        path: String,
+        body: JSONObject?,
+        authRequired: Boolean
+    ): JSONObject = withContext(Dispatchers.IO) {
+        if (baseUrl.isBlank()) throw DengyeApiException(0, "no_server", "请先填写服务器地址")
+        if (authRequired && token.isBlank()) throw DengyeApiException(401, "unauthorized", "请先登录云端账号")
+
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        try {
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            if (code == 204) return@withContext JSONObject()
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                .orEmpty()
+            if (code !in 200..299) throw parseError(code, text)
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (e: DengyeApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw DengyeApiException(0, "network_error", "无法连接服务器：${e.message ?: "请检查地址与网络"}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun requestMultipart(
+        method: String,
+        path: String,
+        fields: Map<String, String>,
+        files: List<MultipartFile>
+    ): JSONObject = withContext(Dispatchers.IO) {
+        if (baseUrl.isBlank()) throw DengyeApiException(0, "no_server", "请先填写服务器地址")
+        if (token.isBlank()) throw DengyeApiException(401, "unauthorized", "请先登录云端账号")
+
+        val boundary = "----DengyeBoundary${UUID.randomUUID().toString().replace("-", "")}"
+        val payload = ByteArrayOutputStream()
+        val dos = DataOutputStream(payload)
+        val crlf = "\r\n"
+
+        for ((k, v) in fields) {
+            dos.writeBytes("--$boundary$crlf")
+            dos.writeBytes("Content-Disposition: form-data; name=\"$k\"$crlf")
+            dos.writeBytes("Content-Type: text/plain; charset=UTF-8$crlf$crlf")
+            dos.write(v.toByteArray(Charsets.UTF_8))
+            dos.writeBytes(crlf)
+        }
+        for (f in files) {
+            val safeName = f.fileName.replace("\"", "_")
+            dos.writeBytes("--$boundary$crlf")
+            dos.writeBytes("Content-Disposition: form-data; name=\"${f.fieldName}\"; filename=\"$safeName\"$crlf")
+            dos.writeBytes("Content-Type: ${f.contentType}$crlf$crlf")
+            dos.write(f.bytes)
+            dos.writeBytes(crlf)
+        }
+        dos.writeBytes("--$boundary--$crlf")
+        dos.flush()
+        val bytes = payload.toByteArray()
+
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            setFixedLengthStreamingMode(bytes.size)
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                .orEmpty()
+            if (code !in 200..299) throw parseError(code, text)
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (e: DengyeApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw DengyeApiException(0, "network_error", "上传失败：${e.message ?: "请检查网络"}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseError(code: Int, rawText: String): DengyeApiException {
+        val parsed = runCatching { JSONObject(rawText) }.getOrNull()
+        val errCode = parsed?.optString("error").orEmpty().ifBlank { "http_$code" }
+        val msg = parsed?.optString("message").orEmpty().ifBlank {
+            when (code) {
+                401 -> "登录已过期，请重新登录"
+                403 -> "没有权限执行此操作"
+                404 -> "目标资源不存在"
+                409 -> "数据冲突或已存在"
+                413 -> "文件体积超过服务器限制"
+                else -> "服务器返回异常（HTTP $code）"
+            }
+        }
+        return DengyeApiException(code, errCode, msg)
+    }
+
+    private fun parseUser(o: JSONObject): ServerUserDto = ServerUserDto(
+        id = o.getString("id"),
+        username = o.optString("username", ""),
+        displayName = o.optString("displayName", ""),
+        initial = o.optString("initial", "D"),
+        motto = o.optString("motto", ""),
+        avatarUrl = o.optNullableString("avatarUrl"),
+        accentLamp = o.optString("accentLamp", "maple"),
+        themeMode = o.optString("themeMode", "light"),
+        defaultCoreadOn = o.optBoolean("defaultCoreadOn", true),
+        isAdmin = o.optBoolean("isAdmin", false),
+        wereadConnected = o.optBoolean("wereadConnected", false),
+        wereadGatewayUrl = o.optString("wereadGatewayUrl", StoredPrefs.DEFAULT_WEREAD_GATEWAY),
+        wereadUserName = o.optString("wereadUserName", "")
+    )
+
+    private fun parseBook(o: JSONObject): ServerBookDto = ServerBookDto(
+        id = o.getString("id"),
+        title = o.optString("title", "未命名"),
+        author = o.optString("author", "佚名"),
+        translator = o.optString("translator", ""),
+        publisher = o.optString("publisher", "馆藏"),
+        words = o.optString("words", "—"),
+        category = o.optString("category", "文学"),
+        kicker = o.optString("kicker", "EDITION"),
+        intro = o.optString("intro", ""),
+        format = o.optString("format", "EPUB"),
+        chapterCount = o.optInt("chapterCount", 1),
+        coreadFeatured = o.optBoolean("coreadFeatured", false),
+        wereadBookId = o.optNullableString("wereadBookId"),
+        hasFile = o.optBoolean("hasFile", false),
+        fileUrl = o.optNullableString("fileUrl"),
+        coverUrl = o.optNullableString("coverUrl"),
+        inShelf = o.optBoolean("inShelf", false),
+        currentChapter = o.optInt("currentChapter", 0),
+        currentCharOffset = o.optInt("currentCharOffset", 0),
+        progress = o.optDouble("progress", 0.0).toFloat(),
+        wereadProgress = o.optDouble("wereadProgress", 0.0).toFloat(),
+        wereadChapterTitle = o.optNullableString("wereadChapterTitle"),
+        wereadSyncAt = o.optNullableString("wereadSyncAt"),
+        coreadThoughtCount = o.optInt("coreadThoughtCount", 0)
+    )
+
+    private fun parseRound(o: JSONObject): ServerCoReadRoundDto {
+        val pArr = o.optJSONArray("participants") ?: JSONArray()
+        val parts = buildList {
+            for (i in 0 until pArr.length()) {
+                val p = pArr.getJSONObject(i)
+                add(
+                    ServerCoReadRoundParticipantDto(
+                        userId = p.getString("userId"),
+                        name = p.optString("name", ""),
+                        initial = p.optString("initial", "D"),
+                        accentLamp = p.optString("accentLamp", "maple"),
+                        avatarUrl = p.optNullableString("avatarUrl"),
+                        progress = p.optDouble("progress", 0.0).toFloat(),
+                        isMe = p.optBoolean("isMe", false)
+                    )
+                )
+            }
+        }
+        return ServerCoReadRoundDto(
+            id = o.getString("id"),
+            bookId = o.getString("bookId"),
+            roundNumber = o.optInt("roundNumber", 1),
+            title = o.optString("title", "共读"),
+            initiatorName = o.optString("initiatorName", ""),
+            initiatorInitial = o.optString("initiatorInitial", "D"),
+            status = o.optString("status", "ACTIVE"),
+            startedAt = o.optLong("startedAt", System.currentTimeMillis()),
+            finishedAt = if (o.isNull("finishedAt")) null else o.optLong("finishedAt"),
+            noteCount = o.optInt("noteCount", 0),
+            participants = parts
+        )
+    }
+
+    private fun encodeSegment(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).takeIf { it.isNotBlank() && it != "null" }
+    }
+}

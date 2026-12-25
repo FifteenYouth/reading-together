@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -104,21 +105,26 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.readingtogether.reader.data.BookAnnotation
 import com.readingtogether.reader.data.BookBookmark
 import com.readingtogether.reader.data.BookItem
+import com.readingtogether.reader.data.BookReadingStatSummary
 import com.readingtogether.reader.data.CoReadAnnotation
 import com.readingtogether.reader.data.HighlightColor
 import com.readingtogether.reader.data.HighlightStyle
 import com.readingtogether.reader.data.rangesOverlap
 import com.readingtogether.reader.reader.engine.AnnotationCanvasDrawer
 import com.readingtogether.reader.reader.engine.CurlDirection
+import com.readingtogether.reader.reader.engine.FooterSlot
+import com.readingtogether.reader.reader.engine.HeaderSlot
 import com.readingtogether.reader.reader.engine.InlineBadgeRun
 import com.readingtogether.reader.reader.engine.LaidOutPage
 import com.readingtogether.reader.reader.engine.LineKind
 import com.readingtogether.reader.reader.engine.PageCurlRenderer
 import com.readingtogether.reader.reader.engine.PageLayoutEngine
+import com.readingtogether.reader.reader.engine.PageNumberMode
 import com.readingtogether.reader.reader.engine.PageSheetRenderer
 import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.QuoteFont
+import com.readingtogether.reader.reader.engine.ReaderBackgroundDrawer
 import com.readingtogether.reader.reader.engine.ReaderFont
 import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
@@ -126,14 +132,17 @@ import com.readingtogether.reader.reader.parser.LocalBookRepository
 import com.readingtogether.reader.reader.parser.ReaderDocument
 import com.readingtogether.reader.reader.parser.extractTextRange
 import com.readingtogether.reader.reader.sync.WeReadAnchoringEngine
+import com.readingtogether.reader.ui.components.AppearanceIcon
 import com.readingtogether.reader.ui.components.BackIcon
 import com.readingtogether.reader.ui.components.BookmarkIcon
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.CoReadIcon
+import com.readingtogether.reader.ui.components.LayoutTuneIcon
 import com.readingtogether.reader.ui.components.MacSegmentedControl
 import com.readingtogether.reader.ui.components.MoonIcon
 import com.readingtogether.reader.ui.components.PageTurnIcon
 import com.readingtogether.reader.ui.components.SearchIcon
+import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.SunIcon
 import com.readingtogether.reader.ui.components.TocIcon
 import com.readingtogether.reader.ui.components.TypographyIcon
@@ -208,6 +217,10 @@ fun ReaderScreen(
     bookBookmarks: List<BookBookmark>,
     coReadAnnotations: List<CoReadAnnotation> = emptyList(),
     initialCoReadEnabled: Boolean = true,
+    bookStatSummary: BookReadingStatSummary = BookReadingStatSummary(),
+    onRefreshBookStats: () -> Unit = {},
+    onPickCustomBackground: () -> Unit = {},
+    onPickCustomFont: () -> Unit = {},
     onTypographyChange: (ReaderTypographyConfig) -> Unit,
     onProgressSave: (chapterIndex: Int, charOffset: Int, percent: Float) -> Unit,
     onUpsertAnnotation: (BookAnnotation) -> Unit,
@@ -226,7 +239,16 @@ fun ReaderScreen(
     val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val paper = typography.paper
+    val paper = typography.effectivePaper
+    var customBgBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(typography.customBgImagePath) {
+        val path = typography.customBgImagePath
+        customBgBitmap = if (!path.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching { android.graphics.BitmapFactory.decodeFile(path) }.getOrNull()
+            }
+        } else null
+    }
 
     // ===== 前台活跃阅读时长心跳（切后台暂停，每 15 秒与退出时自动落库）=====
     var isResumed by remember { mutableStateOf(true) }
@@ -287,7 +309,9 @@ fun ReaderScreen(
     var didInitialAnchor by remember(book.id) { mutableStateOf(false) }
 
     var showChrome by remember { mutableStateOf(false) }
-    var showTypoPanel by remember { mutableStateOf(false) }
+    var showAppearancePanel by remember { mutableStateOf(false) }
+    var showLayoutPanel by remember { mutableStateOf(false) }
+    var showStatsPanel by remember { mutableStateOf(false) }
     var showLibraryDrawer by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var searchInitialQuery by remember { mutableStateOf("") }
@@ -318,7 +342,9 @@ fun ReaderScreen(
             activeSelection != null -> activeSelection = null
             activeFootnote != null -> activeFootnote = null
             showSearchSheet -> showSearchSheet = false
-            showTypoPanel -> showTypoPanel = false
+            showAppearancePanel -> showAppearancePanel = false
+            showLayoutPanel -> showLayoutPanel = false
+            showStatsPanel -> showStatsPanel = false
             showLibraryDrawer -> showLibraryDrawer = false
             showChrome -> showChrome = false
             else -> onBack()
@@ -369,23 +395,26 @@ fun ReaderScreen(
         ) {
             val fullWidthPx = with(density) { maxWidth.toPx() }
             val fullHeightPx = with(density) { maxHeight.toPx() }
-            val topMetaDp = 34.dp
-            val bottomMetaDp = 28.dp
+            val topMetaDp = if (typography.showHeader) 34.dp else 6.dp
+            val bottomMetaDp = if (typography.showFooter) 28.dp else 6.dp
             val topMetaPx = with(density) { topMetaDp.toPx() }
             val bottomMetaPx = with(density) { bottomMetaDp.toPx() }
-            val pageOffsetY = topMetaPx + with(density) { 10.dp.toPx() }
-            val hPadPx = with(density) { 24.dp.toPx() }
-            val topStagePadPx = with(density) { 10.dp.toPx() }
-            val bottomStagePadPx = with(density) { 8.dp.toPx() }
+            val hPadPx = with(density) { typography.horizontalMarginDp.dp.toPx() }
+            val topStagePadPx = with(density) { typography.verticalMarginDp.dp.toPx() }
+            val bottomStagePadPx = with(density) { typography.verticalMarginDp.dp.toPx() }
+            val pageOffsetY = topMetaPx + topStagePadPx
             val contentWidthPx = (fullWidthPx - hPadPx * 2f).coerceAtLeast(120f)
-            val contentHeightPx = (fullHeightPx - topMetaPx - bottomMetaPx - topStagePadPx - bottomStagePadPx).coerceAtLeast(200f)
+            val contentHeightPx = (fullHeightPx - topMetaPx - bottomMetaPx - topStagePadPx - bottomStagePadPx).coerceAtLeast(180f)
 
             val layoutSig = remember(
                 doc.bookId, safeChapterIdx, typography.fontSizeSp,
-                typography.lineHeightMultiplier, typography.font, typography.quoteFont,
+                typography.lineHeightMultiplier, typography.paragraphSpacingDp,
+                typography.horizontalMarginDp, typography.verticalMarginDp,
+                typography.showHeader, typography.showFooter,
+                typography.font, typography.quoteFont, typography.customFontPath,
                 contentWidthPx.roundToInt(), contentHeightPx.roundToInt()
             ) {
-                "${doc.bookId}_${safeChapterIdx}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${contentWidthPx.roundToInt()}_${contentHeightPx.roundToInt()}"
+                "${doc.bookId}_${safeChapterIdx}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.paragraphSpacingDp}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.showHeader}_${typography.showFooter}_${typography.font.key}_${typography.quoteFont.key}_${typography.customFontPath.hashCode()}_${contentWidthPx.roundToInt()}_${contentHeightPx.roundToInt()}"
             }
 
             var curPages by remember(layoutSig) {
@@ -612,6 +641,22 @@ fun ReaderScreen(
                 return ((chCharsBefore + chTotal * ratio) / totalBookChars * 100f).coerceIn(0f, 100f)
             }
 
+            fun formatPageLabel(p: LaidOutPage): String = when (typography.pageNumberMode) {
+                PageNumberMode.CHAPTER_TOTAL -> "${p.pageIndexInChapter + 1} / ${p.totalPagesInChapter}"
+                PageNumberMode.CHAPTER_REMAINING -> {
+                    val rem = (p.totalPagesInChapter - p.pageIndexInChapter - 1).coerceAtLeast(0)
+                    if (rem == 0) "本章末页" else "本章余 $rem 页"
+                }
+                PageNumberMode.BOOK_TOTAL -> {
+                    val chChars = doc.chapters.getOrNull(p.chapterIndex)?.totalChars?.coerceAtLeast(1) ?: 1
+                    val avgCharsPerPage = (chChars.toFloat() / p.totalPagesInChapter.coerceAtLeast(1)).coerceAtLeast(180f)
+                    val estTotal = (totalBookChars / avgCharsPerPage).roundToInt().coerceAtLeast(p.totalPagesInChapter)
+                    val pctRatio = pagePercent(p) / 100f
+                    val estCur = (estTotal * pctRatio).roundToInt().coerceIn(1, estTotal)
+                    "$estCur / $estTotal 页"
+                }
+            }
+
             // ===== 所有动态状态通过 rememberUpdatedState 供单一手势协程永久读取（彻底根治「划一次后失效」！）=====
             val latestCurPage by rememberUpdatedState(currentPage)
             val latestPrevPage by rememberUpdatedState(prevPage)
@@ -624,7 +669,7 @@ fun ReaderScreen(
             val latestActiveSelection by rememberUpdatedState(activeSelection)
             val latestActiveFootnote by rememberUpdatedState(activeFootnote)
             val latestShowChrome by rememberUpdatedState(showChrome)
-            val latestShowTypoPanel by rememberUpdatedState(showTypoPanel)
+            val latestShowAnySubPanel by rememberUpdatedState(showAppearancePanel || showLayoutPanel || showStatsPanel)
             val latestShowLibraryDrawer by rememberUpdatedState(showLibraryDrawer)
             val latestLastColor by rememberUpdatedState(lastHighlightColor)
             val latestLastStyle by rememberUpdatedState(lastHighlightStyle)
@@ -657,7 +702,9 @@ fun ReaderScreen(
                         if (pg == null) return null
                         val annHash = annotationsByChapter[pg.chapterIndex]?.hashCode() ?: 0
                         val crHash = if (coReadEnabled) coReadByChapter[pg.chapterIndex]?.hashCode() ?: 0 else -1
-                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${typography.paper.key}_${clockText}_${wInt}_${hInt}_${imageRefreshTick}_${annHash}_${coReadEnabled}_$crHash"
+                        val bgHash = "${typography.customBgImagePath}_${typography.customBgDarkMode}_${typography.customBgScrimAlpha}".hashCode()
+                        val hfHash = "${typography.showHeader}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
+                        return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${typography.paper.key}_${clockText}_${wInt}_${hInt}_${imageRefreshTick}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
                     }
 
                     val curKey = bmpKey(currentPage)
@@ -679,13 +726,14 @@ fun ReaderScreen(
                                     topStagePadPx = topStagePadPx, horizontalPaddingPx = hPadPx,
                                     page = pg, bookTitle = doc.title,
                                     progressPercent = pagePercent(pg),
-                                    pageLabel = "${pg.pageIndexInChapter + 1} / ${pg.totalPagesInChapter}",
+                                    pageLabel = formatPageLabel(pg),
                                     clockText = clockText, typography = typography,
                                     imageCache = imageCache, context = context,
                                     density = density.density, scaledDensity = scaledD,
                                     chapterAnnotations = annotationsByChapter[pg.chapterIndex].orEmpty(),
                                     chapterCoReadAnnotations = coReadByChapter[pg.chapterIndex].orEmpty(),
-                                    coReadEnabled = coReadEnabled
+                                    coReadEnabled = coReadEnabled,
+                                    customBgBitmap = customBgBitmap
                                 )
                                 CachedPageBitmap(key, bmp)
                             }
@@ -800,7 +848,9 @@ fun ReaderScreen(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             activeFootnote = null
                                             showChrome = false
-                                            showTypoPanel = false
+                                            showAppearancePanel = false
+                                            showLayoutPanel = false
+                                            showStatsPanel = false
                                             showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(
                                                 chapterIndex = latestSafeChapterIdx,
@@ -848,8 +898,8 @@ fun ReaderScreen(
                                         1 -> {
                                             // ===== 单击 =====
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
-                                            if (latestShowTypoPanel || latestShowLibraryDrawer) {
-                                                showTypoPanel = false; showLibraryDrawer = false; return@awaitEachGesture
+                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) {
+                                                showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture
                                             }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
@@ -914,8 +964,8 @@ fun ReaderScreen(
                                         2 -> {
                                             // ===== 120Hz 真 3D 仿真拖拽翻页 =====
                                             if (latestActiveFootnote != null) activeFootnote = null
-                                            if (latestShowChrome || latestShowTypoPanel || latestShowLibraryDrawer) {
-                                                showChrome = false; showTypoPanel = false; showLibraryDrawer = false
+                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) {
+                                                showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
                                             }
                                             var dragAccumX = lastPos.x - downPos.x
                                             var lastDragDx = dragAccumX
@@ -1038,7 +1088,7 @@ fun ReaderScreen(
                                 }
                             }
                         } else if (currentPage != null) {
-                            FullVectorPageSheet(currentPage, doc.title, currentPct, clockText, typography, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
+                            FullVectorPageSheet(currentPage, doc.title, currentPct, formatPageLabel(currentPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                         }
                     }
                 } else if (typography.turnMode == PageTurnMode.SCROLL) {
@@ -1049,9 +1099,15 @@ fun ReaderScreen(
                             pageIndexInChapter = listState.firstVisibleItemIndex
                         }
                     }
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        ReaderMetaTopRow(curChapter.title, doc.title, paper, topMetaDp)
-                        LazyColumn(
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            ReaderBackgroundDrawer.drawBackground(drawContext.canvas.nativeCanvas, size.width, size.height, typography, customBgBitmap, density.density)
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (typography.showHeader) {
+                                ReaderMetaTopRow(curChapter.title, doc.title, clockText, typography, topMetaDp)
+                            }
+                            LazyColumn(
                             state = listState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             userScrollEnabled = activeSelection == null,
@@ -1103,7 +1159,7 @@ fun ReaderScreen(
                                                     null -> Unit
                                                 }
                                                 if (latestActiveFootnote != null) activeFootnote = null
-                                                else if (latestShowTypoPanel || latestShowLibraryDrawer) { showTypoPanel = false; showLibraryDrawer = false }
+                                                else if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
                                                 else showChrome = !latestShowChrome
                                             }
                                         }
@@ -1159,7 +1215,10 @@ fun ReaderScreen(
                                 }
                             }
                         }
-                        ReaderMetaBottomRow(currentPct, "$displayPage / $livePageCount", clockText, paper, bottomMetaDp)
+                        if (typography.showFooter && currentPage != null) {
+                            ReaderMetaBottomRow(currentPct, formatPageLabel(currentPage), clockText, curChapter.title, typography, bottomMetaDp)
+                        }
+                    }
                     }
                 } else {
                     // ===== 覆盖 / 平移 模式：统一 awaitEachGesture 状态机 + 自由滑动选字 =====
@@ -1211,7 +1270,7 @@ fun ReaderScreen(
                                             val anchorOff = anchorHit.charOffset
                                             var lastOff = anchorOff
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            activeFootnote = null; showChrome = false; showTypoPanel = false; showLibraryDrawer = false
+                                            activeFootnote = null; showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(latestSafeChapterIdx, anchorOff, anchorOff + 1, latestLastColor, latestLastStyle, isSweeping = true, activeDragSide = 2, fingerTipX = downPos.x, fingerTipY = downPos.y)
                                             while (true) {
                                                 val event = awaitPointerEvent()
@@ -1236,7 +1295,7 @@ fun ReaderScreen(
                                         }
                                         1 -> {
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
-                                            if (latestShowTypoPanel || latestShowLibraryDrawer) { showTypoPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
+                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
                                             val localY = downPos.y - pageOffsetY
@@ -1277,7 +1336,7 @@ fun ReaderScreen(
                                         }
                                         2 -> {
                                             if (latestActiveFootnote != null) activeFootnote = null
-                                            if (latestShowChrome || latestShowTypoPanel || latestShowLibraryDrawer) { showChrome = false; showTypoPanel = false; showLibraryDrawer = false }
+                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
                                             var accum = lastPos.x - downPos.x
                                             scope.launch {
                                                 val bounded = when {
@@ -1333,7 +1392,7 @@ fun ReaderScreen(
                                     translationX = if (isCover) 0f else fullWidthPx + dx
                                 }.background(paper.bgColor)
                             ) {
-                                FullVectorPageSheet(nextPage, doc.title, pagePercent(nextPage), clockText, typography, imageCache, imageRefreshTick, annotationsByChapter[nextPage.chapterIndex].orEmpty(), coReadByChapter[nextPage.chapterIndex].orEmpty(), coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
+                                FullVectorPageSheet(nextPage, doc.title, pagePercent(nextPage), formatPageLabel(nextPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, annotationsByChapter[nextPage.chapterIndex].orEmpty(), coReadByChapter[nextPage.chapterIndex].orEmpty(), coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                             }
                         }
                         if (currentPage != null) {
@@ -1343,7 +1402,7 @@ fun ReaderScreen(
                                     translationX = when { dx < 0f -> dx; dx > 0f && !isCover -> dx; else -> 0f }
                                 }.background(paper.bgColor)
                             ) {
-                                FullVectorPageSheet(currentPage, doc.title, pagePercent(currentPage), clockText, typography, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
+                                FullVectorPageSheet(currentPage, doc.title, pagePercent(currentPage), formatPageLabel(currentPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, curChapterAnnotations, curChapterCoRead, coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
@@ -1361,7 +1420,7 @@ fun ReaderScreen(
                                     translationX = dx - fullWidthPx
                                 }.background(paper.bgColor)
                             ) {
-                                FullVectorPageSheet(prevPage, doc.title, pagePercent(prevPage), clockText, typography, imageCache, imageRefreshTick, annotationsByChapter[prevPage.chapterIndex].orEmpty(), coReadByChapter[prevPage.chapterIndex].orEmpty(), coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
+                                FullVectorPageSheet(prevPage, doc.title, pagePercent(prevPage), formatPageLabel(prevPage), clockText, typography, customBgBitmap, imageCache, imageRefreshTick, annotationsByChapter[prevPage.chapterIndex].orEmpty(), coReadByChapter[prevPage.chapterIndex].orEmpty(), coReadEnabled, topMetaDp, bottomMetaDp, topStagePadPx)
                                 if (isCover) {
                                     Box(
                                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).offset(x = 18.dp)
@@ -1739,7 +1798,9 @@ fun ReaderScreen(
                 !showChrome &&
                 activeSelection == null &&
                 noteComposer == null &&
-                !showTypoPanel &&
+                !showAppearancePanel &&
+                !showLayoutPanel &&
+                !showStatsPanel &&
                 !showLibraryDrawer &&
                 !showSearchSheet &&
                 activeCoReadDiscussionId == null
@@ -1841,20 +1902,20 @@ fun ReaderScreen(
                 )
             }
 
-            // ===== 底部浮岛 =====
+            // ===== 底部浮岛（百分比进度条 + 目录 / 统计 / 外观 / 排版 / 夜读）=====
             AnimatedVisibility(
-                visible = showChrome && !showTypoPanel && !showLibraryDrawer,
+                visible = showChrome && !showAppearancePanel && !showLayoutPanel && !showStatsPanel && !showLibraryDrawer,
                 enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.86f)) { it } + fadeIn(tween(160)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 val chapterSliderValue = if (doc.chapters.size <= 1) 1f else safeChapterIdx.toFloat()
                 ReaderGlassBottomIsland(
-                    chapterLabel = "第 ${safeChapterIdx + 1} 章",
+                    percentText = String.format(Locale.US, "%.1f%%", currentPct),
+                    chapterLabel = "第 ${safeChapterIdx + 1}/${doc.chapters.size} 章",
                     chapterCount = doc.chapters.size,
                     sliderValue = chapterSliderValue,
                     paper = paper,
-                    turnMode = typography.turnMode,
                     hazeState = readerHazeState,
                     onChapterScrub = { newIdx ->
                         if (newIdx != safeChapterIdx && newIdx in doc.chapters.indices) {
@@ -1862,29 +1923,82 @@ fun ReaderScreen(
                         }
                     },
                     onOpenToc = { showLibraryDrawer = true },
-                    onOpenTypo = { showTypoPanel = true },
-                    onCycleTurnMode = {
-                        val entries = PageTurnMode.entries
-                        val next = entries[(entries.indexOf(typography.turnMode) + 1) % entries.size]
-                        onTypographyChange(typography.copy(turnMode = next))
-                        onShowToast("已切换翻页模式：${next.label}")
-                    },
+                    onOpenStats = { onRefreshBookStats(); showStatsPanel = true },
+                    onOpenAppearance = { showAppearancePanel = true },
+                    onOpenLayout = { showLayoutPanel = true },
                     onToggleNight = {
-                        val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
-                        onTypographyChange(typography.copy(paper = nextPaper))
+                        if (typography.customBgImagePath != null) {
+                            onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
+                        } else {
+                            val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
+                            onTypographyChange(typography.copy(paper = nextPaper))
+                        }
                     }
                 )
             }
 
-            // ===== 排版面板 =====
+            // ===== 独立分栏 1：外观面板 =====
             AnimatedVisibility(
-                visible = showTypoPanel,
+                visible = showAppearancePanel,
                 enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
                 exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderTypographyPanel(typography, readerHazeState, onTypographyChange) { showTypoPanel = false }
+                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
+                    ReaderAppearancePanel(
+                        config = typography,
+                        customBgBitmap = customBgBitmap,
+                        hazeState = readerHazeState,
+                        onChange = onTypographyChange,
+                        onToggleNight = {
+                            if (typography.customBgImagePath != null) {
+                                onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
+                            } else {
+                                val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
+                                onTypographyChange(typography.copy(paper = nextPaper))
+                            }
+                        },
+                        onPickCustomBackground = onPickCustomBackground,
+                        onClearCustomBackground = { onTypographyChange(typography.copy(customBgImagePath = null)) },
+                        onPickCustomFont = onPickCustomFont,
+                        onDone = { showAppearancePanel = false }
+                    )
+                }
+            }
+
+            // ===== 独立分栏 2：排版面板 =====
+            AnimatedVisibility(
+                visible = showLayoutPanel,
+                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
+                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
+                    ReaderLayoutPanel(
+                        config = typography,
+                        hazeState = readerHazeState,
+                        onChange = onTypographyChange,
+                        onDone = { showLayoutPanel = false }
+                    )
+                }
+            }
+
+            // ===== 独立分栏 3：阅读统计面板 =====
+            AnimatedVisibility(
+                visible = showStatsPanel,
+                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
+                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
+                    ReaderStatsPanel(
+                        bookTitle = doc.title,
+                        summary = bookStatSummary,
+                        sessionSeconds = sessionAccumSec,
+                        config = typography,
+                        hazeState = readerHazeState,
+                        onDone = { showStatsPanel = false }
+                    )
                 }
             }
 
@@ -2035,8 +2149,10 @@ private fun FullVectorPageSheet(
     page: LaidOutPage,
     bookTitle: String,
     pct: Float,
+    pageLabel: String,
     clockText: String,
     typography: ReaderTypographyConfig,
+    customBgBitmap: Bitmap?,
     imageCache: Map<String, Bitmap>,
     imageRefreshTick: Int,
     chapterAnnotations: List<BookAnnotation>,
@@ -2046,35 +2162,83 @@ private fun FullVectorPageSheet(
     bottomMetaDp: androidx.compose.ui.unit.Dp,
     topStagePadPx: Float
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        ReaderMetaTopRow(page.chapterTitle, bookTitle, typography.paper, topMetaDp)
-        ReaderPageCanvas(page, typography, imageCache, imageRefreshTick, chapterAnnotations, chapterCoReadAnnotations, coReadEnabled, topStagePadPx, Modifier.weight(1f).fillMaxWidth())
-        ReaderMetaBottomRow(pct, "${page.pageIndexInChapter + 1} / ${page.totalPagesInChapter}", clockText, typography.paper, bottomMetaDp)
+    val density = LocalDensity.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            ReaderBackgroundDrawer.drawBackground(drawContext.canvas.nativeCanvas, size.width, size.height, typography, customBgBitmap, density.density)
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (typography.showHeader) {
+                ReaderMetaTopRow(page.chapterTitle, bookTitle, clockText, typography, topMetaDp)
+            } else {
+                Spacer(modifier = Modifier.height(topMetaDp))
+            }
+            ReaderPageCanvas(page, typography, imageCache, imageRefreshTick, chapterAnnotations, chapterCoReadAnnotations, coReadEnabled, topStagePadPx, Modifier.weight(1f).fillMaxWidth())
+            if (typography.showFooter) {
+                ReaderMetaBottomRow(pct, pageLabel, clockText, page.chapterTitle, typography, bottomMetaDp)
+            } else {
+                Spacer(modifier = Modifier.height(bottomMetaDp))
+            }
+        }
     }
 }
 
 @Composable
-private fun ReaderMetaTopRow(chapterTitle: String, bookTitle: String, paper: PaperTheme, height: androidx.compose.ui.unit.Dp) {
+private fun ReaderMetaTopRow(
+    chapterTitle: String,
+    bookTitle: String,
+    clockText: String,
+    typography: ReaderTypographyConfig,
+    height: androidx.compose.ui.unit.Dp
+) {
+    val muted = typography.effectiveMutedColor
+    val leftStr = when (typography.headerLeft) {
+        HeaderSlot.CHAPTER -> chapterTitle
+        HeaderSlot.BOOK -> bookTitle
+        HeaderSlot.TIME -> clockText
+        HeaderSlot.NONE -> ""
+    }
+    val rightStr = when (typography.headerRight) {
+        HeaderSlot.CHAPTER -> chapterTitle
+        HeaderSlot.BOOK -> bookTitle
+        HeaderSlot.TIME -> clockText
+        HeaderSlot.NONE -> ""
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().height(height).padding(horizontal = 24.dp),
+        modifier = Modifier.fillMaxWidth().height(height).padding(horizontal = typography.horizontalMarginDp.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom
     ) {
-        Text(chapterTitle, color = paper.mutedColor, fontSize = 11.5.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Text(bookTitle, color = paper.mutedColor.copy(alpha = paper.mutedColor.alpha * 0.85f), fontSize = 11.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(leftStr, color = muted, fontSize = 11.5.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Text(rightStr, color = muted.copy(alpha = muted.alpha * 0.85f), fontSize = 11.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun ReaderMetaBottomRow(pct: Float, pageLabel: String, clockText: String, paper: PaperTheme, height: androidx.compose.ui.unit.Dp) {
+private fun ReaderMetaBottomRow(
+    pct: Float,
+    pageLabel: String,
+    clockText: String,
+    chapterTitle: String,
+    typography: ReaderTypographyConfig,
+    height: androidx.compose.ui.unit.Dp
+) {
+    val muted = typography.effectiveMutedColor
+    fun slotStr(slot: FooterSlot): String = when (slot) {
+        FooterSlot.PERCENT -> String.format(Locale.US, "%.1f%%", pct)
+        FooterSlot.PAGE -> pageLabel
+        FooterSlot.TIME -> clockText
+        FooterSlot.CHAPTER -> chapterTitle
+        FooterSlot.NONE -> ""
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().height(height).padding(horizontal = 24.dp),
+        modifier = Modifier.fillMaxWidth().height(height).padding(horizontal = typography.horizontalMarginDp.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(String.format(Locale.US, "%.1f%%", pct), color = paper.mutedColor, fontSize = 11.sp)
-        Text(pageLabel, color = paper.mutedColor, fontSize = 11.sp)
-        Text(clockText, color = paper.mutedColor, fontSize = 11.sp)
+        Text(slotStr(typography.footerLeft), color = muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(slotStr(typography.footerCenter), color = muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(slotStr(typography.footerRight), color = muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2092,13 +2256,15 @@ private fun ReaderPageCanvas(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val paper = typography.paper
+    val paper = typography.effectivePaper
+    val textArgb = typography.effectiveTextColor.toArgb()
+    val quoteArgb = typography.effectiveQuoteColor.toArgb()
 
-    val bodyPaint = remember(typography.font, typography.fontSizeSp, paper.textColor, density.fontScale, density.density) {
+    val bodyPaint = remember(typography.font, typography.customFontPath, typography.fontSizeSp, textArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * density.fontScale * density.density
-            typeface = ReaderTypefaceProvider.bodyTypeface(context, typography.font)
-            color = paper.textColor.toArgb()
+            typeface = ReaderTypefaceProvider.bodyTypeface(context, typography)
+            color = textArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
@@ -2110,19 +2276,19 @@ private fun ReaderPageCanvas(
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val quotePaint = remember(typography.quoteFont, typography.fontSizeSp, paper.quoteColor, density.fontScale, density.density) {
+    val quotePaint = remember(typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.96f * density.fontScale * density.density
-            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography.quoteFont)
-            color = paper.quoteColor.toArgb()
+            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography)
+            color = quoteArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val attrPaint = remember(typography.quoteFont, typography.fontSizeSp, paper.quoteColor, density.fontScale, density.density) {
+    val attrPaint = remember(typography.quoteFont, typography.font, typography.customFontPath, typography.fontSizeSp, quoteArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 0.93f * density.fontScale * density.density
-            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography.quoteFont)
-            color = paper.quoteColor.toArgb()
+            typeface = ReaderTypefaceProvider.quoteTypeface(context, typography)
+            color = quoteArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
@@ -2358,16 +2524,17 @@ private fun ReaderGlassTopBar(
 
 @Composable
 private fun ReaderGlassBottomIsland(
+    percentText: String,
     chapterLabel: String,
     chapterCount: Int,
     sliderValue: Float,
     paper: PaperTheme,
-    turnMode: PageTurnMode,
     hazeState: HazeState,
     onChapterScrub: (Int) -> Unit,
     onOpenToc: () -> Unit,
-    onOpenTypo: () -> Unit,
-    onCycleTurnMode: () -> Unit,
+    onOpenStats: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenLayout: () -> Unit,
     onToggleNight: () -> Unit
 ) {
     val shape = RoundedCornerShape(28.dp)
@@ -2381,11 +2548,12 @@ private fun ReaderGlassBottomIsland(
             .clip(shape)
             .hazeEffect(state = hazeState, style = readerGlassStyle(paper, strong = true))
             .border(0.9.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 问题 5：阅读进度处清晰显示百分比，外部页脚显示可自定义页数
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(chapterLabel, color = paper.mutedColor, fontSize = 11.5.sp, modifier = Modifier.widthIn(min = 48.dp))
+            Text(percentText, color = paper.titleAccentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 42.dp))
             Slider(
                 value = localSlider,
                 onValueChange = { localSlider = it },
@@ -2395,14 +2563,16 @@ private fun ReaderGlassBottomIsland(
                 colors = SliderDefaults.colors(thumbColor = paper.titleAccentColor, activeTrackColor = paper.titleAccentColor, inactiveTrackColor = paper.dividerColor),
                 modifier = Modifier.weight(1f).height(26.dp)
             )
-            Text("$chapterCount 章", color = paper.mutedColor, fontSize = 11.5.sp)
+            Text(chapterLabel, color = paper.mutedColor, fontSize = 11.sp)
         }
+        // 5 枚独立入口：目录 | 统计 | 外观 | 排版 | 夜读
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            ReaderToolButton("目录", paper.textColor, onOpenToc) { TocIcon(tint = paper.textColor, size = 19.dp) }
-            ReaderToolButton("排版", paper.textColor, onOpenTypo) { TypographyIcon(tint = paper.textColor, size = 19.dp) }
-            ReaderToolButton(turnMode.label, paper.textColor, onCycleTurnMode) { PageTurnIcon(tint = paper.textColor, size = 19.dp) }
+            ReaderToolButton("目录", paper.textColor, onOpenToc) { TocIcon(tint = paper.textColor, size = 18.5.dp) }
+            ReaderToolButton("统计", paper.textColor, onOpenStats) { StatsIcon(tint = paper.textColor, size = 18.5.dp) }
+            ReaderToolButton("外观", paper.textColor, onOpenAppearance) { AppearanceIcon(tint = paper.textColor, size = 18.5.dp) }
+            ReaderToolButton("排版", paper.textColor, onOpenLayout) { LayoutTuneIcon(tint = paper.textColor, size = 18.5.dp) }
             ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 19.dp) else MoonIcon(tint = paper.textColor, size = 19.dp)
+                if (paper.isDark) SunIcon(tint = paper.textColor, size = 18.5.dp) else MoonIcon(tint = paper.textColor, size = 18.5.dp)
             }
         }
     }
@@ -2411,88 +2581,12 @@ private fun ReaderGlassBottomIsland(
 @Composable
 private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, icon: @Composable () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).tapScale(onClick).padding(horizontal = 14.dp, vertical = 6.dp),
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).tapScale(onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         icon()
         Text(text = label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
-private fun ReaderTypographyPanel(
-    config: ReaderTypographyConfig,
-    hazeState: HazeState,
-    onChange: (ReaderTypographyConfig) -> Unit,
-    onDone: () -> Unit
-) {
-    val paper = config.paper
-    val shape = RoundedCornerShape(28.dp)
-    val lhOptions = listOf(1.65f, 1.9f, 2.2f)
-    val lhLabels = listOf("紧凑", "舒适", "疏朗")
-    val lhSelected = lhOptions.indices.minByOrNull { abs(lhOptions[it] - config.lineHeightMultiplier) } ?: 1
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .shadow(if (paper.isDark) 24.dp else 14.dp, shape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) 0.56f else 0.16f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = readerGlassStyle(paper, strong = true))
-            .border(0.9.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                Text("排版与纸张", color = paper.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                Text("独立控制正文与引言字体 · 实时生效", color = paper.mutedColor, fontSize = 11.sp)
-            }
-            Text("完成", color = paper.titleAccentColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.tapScale(onDone).padding(horizontal = 6.dp, vertical = 4.dp))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("字号", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            Row(modifier = Modifier.weight(1f).height(35.dp).clip(CircleShape).background(paper.dividerColor).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp - 1f).coerceIn(14.5f, 25.5f))) }, contentAlignment = Alignment.Center) {
-                    Text("A−", color = paper.textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                }
-                Text(String.format(Locale.US, "%.1f", config.fontSizeSp), color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp))
-                Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).tapScale { onChange(config.copy(fontSizeSp = (config.fontSizeSp + 1f).coerceIn(14.5f, 25.5f))) }, contentAlignment = Alignment.Center) {
-                    Text("A+", color = paper.textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("行距", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            MacSegmentedControl(lhLabels, lhSelected, { onChange(config.copy(lineHeightMultiplier = lhOptions[it])) }, Modifier.weight(1f))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("正文", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            MacSegmentedControl(ReaderFont.entries.map { it.label }, ReaderFont.entries.indexOf(config.font), { onChange(config.copy(font = ReaderFont.entries[it])) }, Modifier.weight(1f))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("引言", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            MacSegmentedControl(QuoteFont.entries.map { it.label }, QuoteFont.entries.indexOf(config.quoteFont), { onChange(config.copy(quoteFont = QuoteFont.entries[it])) }, Modifier.weight(1f))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("纸色", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PaperTheme.entries.forEach { pt ->
-                    val active = pt == paper
-                    Box(
-                        modifier = Modifier.weight(1f).height(33.dp).clip(RoundedCornerShape(10.dp)).background(pt.bgColor)
-                            .border(if (active) 1.6.dp else 0.7.dp, if (active) paper.titleAccentColor else paper.popoverBorderColor, RoundedCornerShape(10.dp))
-                            .tapScale { onChange(config.copy(paper = pt)) },
-                        contentAlignment = Alignment.Center
-                    ) { Text(pt.label, color = pt.textColor, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) }
-                }
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("翻页", color = paper.mutedColor, fontSize = 12.5.sp, modifier = Modifier.width(42.dp))
-            MacSegmentedControl(PageTurnMode.entries.map { it.label }, PageTurnMode.entries.indexOf(config.turnMode), { onChange(config.copy(turnMode = PageTurnMode.entries[it])) }, Modifier.weight(1f))
-        }
     }
 }
 

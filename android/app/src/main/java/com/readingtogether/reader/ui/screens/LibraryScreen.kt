@@ -55,9 +55,11 @@ fun LibraryScreen(
     onQueryChange: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
     onOpenDetail: (String) -> Unit,
-    onToggleShelf: (String) -> Unit
+    onToggleShelf: (String) -> Unit,
+    onJoinCoReadRound: (String) -> Unit = {}
 ) {
     val colors = LocalDengyeColors.current
+    val roundsByBook = state.allCoReadRounds.groupBy { it.bookId }
     val isAdmin = state.isCurrentUserAdmin
     val cats = listOf("全部", "文学", "哲学", "社科", "随笔", "共读精选")
     val q = state.libQuery.trim().lowercase()
@@ -253,7 +255,29 @@ fun LibraryScreen(
                                     ) {
                                         Text(book.category, color = colors.text2, fontSize = 11.sp)
                                     }
-                                    if (book.coread) {
+                                    val activeRound = roundsByBook[book.id]?.firstOrNull { it.isActive }
+                                    if (activeRound != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.friendSoft)
+                                                .tapScale {
+                                                    if (!activeRound.hasMeJoined) onJoinCoReadRound(activeRound.id)
+                                                    else onOpenDetail(book.id)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(Modifier.size(5.dp).clip(CircleShape).background(colors.friend))
+                                            Text(
+                                                text = if (!activeRound.hasMeJoined) "加入共读·${activeRound.participants.size}人" else "共读中·${activeRound.participants.size}人",
+                                                color = colors.friendText,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    } else if (book.coread) {
                                         Row(
                                             modifier = Modifier
                                                 .clip(CircleShape)

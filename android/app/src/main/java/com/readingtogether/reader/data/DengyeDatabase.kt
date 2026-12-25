@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 
 class DengyeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "dengye_reader.db", null, 3) {
+    SQLiteOpenHelper(context, "dengye_reader.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -82,6 +82,7 @@ class DengyeDatabaseHelper(context: Context) :
 
         createWeReadDailyTable(db)
         createCoReadTables(db)
+        createCoReadRoundsTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -91,6 +92,46 @@ class DengyeDatabaseHelper(context: Context) :
         if (oldVersion < 3) {
             createCoReadTables(db)
         }
+        if (oldVersion < 4) {
+            createCoReadRoundsTables(db)
+            runCatching { db.execSQL("ALTER TABLE coread_annotations ADD COLUMN round_id TEXT") }
+        }
+    }
+
+    private fun createCoReadRoundsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coread_rounds (
+                id TEXT PRIMARY KEY,
+                book_id TEXT NOT NULL,
+                round_number INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                initiator_name TEXT NOT NULL,
+                initiator_initial TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                started_at INTEGER NOT NULL,
+                finished_at INTEGER,
+                note_count INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_rounds_book ON coread_rounds(book_id, round_number)"
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS coread_round_participants (
+                round_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                initial TEXT NOT NULL,
+                color_argb INTEGER NOT NULL,
+                progress REAL NOT NULL DEFAULT 0,
+                is_me INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (round_id, user_id)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createCoReadTables(db: SQLiteDatabase) {
@@ -110,7 +151,8 @@ class DengyeDatabaseHelper(context: Context) :
                 quote_text TEXT NOT NULL,
                 thought_text TEXT NOT NULL,
                 is_spoiler INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                round_id TEXT
             )
             """.trimIndent()
         )
@@ -750,6 +792,314 @@ class AnnotationRepository(context: Context) {
     suspend fun deleteCoReadReply(replyId: String) = withContext(Dispatchers.IO) {
         dbHelper.writableDatabase.delete("coread_replies", "id = ?", arrayOf(replyId))
     }
+
+    // ==================== 问题 7 / 8：多轮共读记录、发起与加入 ====================
+
+    suspend fun seedInitialCoReadRoundsIfNeeded() = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val count = db.rawQuery("SELECT COUNT(*) FROM coread_rounds", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        if (count > 0) return@withContext
+
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+
+        db.beginTransaction()
+        try {
+            fun insertRound(
+                id: String, bookId: String, number: Int, title: String,
+                initiator: String, initInitial: String, status: String,
+                startedAt: Long, finishedAt: Long?, noteCount: Int
+            ) {
+                val cv = ContentValues().apply {
+                    put("id", id)
+                    put("book_id", bookId)
+                    put("round_number", number)
+                    put("title", title)
+                    put("initiator_name", initiator)
+                    put("initiator_initial", initInitial)
+                    put("status", status)
+                    put("started_at", startedAt)
+                    if (finishedAt != null) put("finished_at", finishedAt) else putNull("finished_at")
+                    put("note_count", noteCount)
+                }
+                db.insertWithOnConflict("coread_rounds", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+
+            fun insertPart(
+                roundId: String, userId: String, name: String, initial: String,
+                colorArgb: Long, progress: Float, isMe: Boolean
+            ) {
+                val cv = ContentValues().apply {
+                    put("round_id", roundId)
+                    put("user_id", userId)
+                    put("name", name)
+                    put("initial", initial)
+                    put("color_argb", colorArgb)
+                    put("progress", progress.toDouble())
+                    put("is_me", if (isMe) 1 else 0)
+                }
+                db.insertWithOnConflict("coread_round_participants", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+
+            // 《悉达多》第 1 次共读（已结营）+ 第 2 次共读（进行中，我已加入）
+            insertRound("rd_sid_1", "siddhartha", 1, "初读悉达多 · 夏夜卷", "周远", "周", "FINISHED", now - 68 * day, now - 49 * day, 12)
+            insertPart("rd_sid_1", "u1", "周远", "周", 0xFFC95239, 100f, true)
+            insertPart("rd_sid_1", "u2", "林屿", "林", 0xFF2F7D63, 100f, false)
+
+            insertRound("rd_sid_2", "siddhartha", 2, "秋日重读 · 第二轮", "林屿", "林", "ACTIVE", now - 9 * day, null, 5)
+            insertPart("rd_sid_2", "u2", "林屿", "林", 0xFF2F7D63, 64.0f, false)
+            insertPart("rd_sid_2", "u3", "沈清", "沈", 0xFF6DA7C9, 48.5f, false)
+            insertPart("rd_sid_2", "u1", "周远", "周", 0xFFC95239, 32.4f, true)
+
+            // 《看不见的城市》第 1 次共读（进行中，我尚未加入 → 方便体验「加入共读」）
+            insertRound("rd_ic_1", "invisible-cities", 1, "五十五座城 · 慢读营", "沈清", "沈", "ACTIVE", now - 6 * day, null, 1)
+            insertPart("rd_ic_1", "u3", "沈清", "沈", 0xFF6DA7C9, 52.8f, false)
+
+            // 把既有示范共读划线归入对应轮次
+            db.execSQL("UPDATE coread_annotations SET round_id = 'rd_sid_2' WHERE book_id = 'siddhartha' AND round_id IS NULL")
+            db.execSQL("UPDATE coread_annotations SET round_id = 'rd_ic_1' WHERE book_id = 'invisible-cities' AND round_id IS NULL")
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun getAllCoReadRounds(): List<CoReadRound> = withContext(Dispatchers.IO) {
+        val db = dbHelper.readableDatabase
+        val partMap = mutableMapOf<String, MutableList<CoReadRoundParticipant>>()
+        db.rawQuery(
+            "SELECT round_id, user_id, name, initial, color_argb, progress, is_me FROM coread_round_participants ORDER BY is_me DESC, progress DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rid = c.getString(0)
+                partMap.getOrPut(rid) { mutableListOf() }.add(
+                    CoReadRoundParticipant(
+                        userId = c.getString(1),
+                        name = c.getString(2),
+                        initial = c.getString(3),
+                        colorArgb = c.getLong(4),
+                        progress = c.getDouble(5).toFloat(),
+                        isMe = c.getInt(6) != 0
+                    )
+                )
+            }
+        }
+
+        val rounds = mutableListOf<CoReadRound>()
+        db.rawQuery(
+            """
+            SELECT id, book_id, round_number, title, initiator_name, initiator_initial,
+                   status, started_at, finished_at, note_count
+            FROM coread_rounds
+            ORDER BY book_id ASC, round_number DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                rounds.add(
+                    CoReadRound(
+                        id = id,
+                        bookId = c.getString(1),
+                        roundNumber = c.getInt(2),
+                        title = c.getString(3),
+                        initiatorName = c.getString(4),
+                        initiatorInitial = c.getString(5),
+                        status = c.getString(6),
+                        startedAt = c.getLong(7),
+                        finishedAt = if (c.isNull(8)) null else c.getLong(8),
+                        noteCount = c.getInt(9),
+                        participants = partMap[id].orEmpty()
+                    )
+                )
+            }
+        }
+        rounds
+    }
+
+    suspend fun createCoReadRound(
+        bookId: String,
+        title: String,
+        initiatorName: String,
+        initiatorInitial: String,
+        initiatorColorArgb: Long,
+        initiatorProgress: Float
+    ): CoReadRound = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val maxNum = db.rawQuery(
+            "SELECT COALESCE(MAX(round_number), 0) FROM coread_rounds WHERE book_id = ?",
+            arrayOf(bookId)
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        val nextNum = maxNum + 1
+        val id = "rd_${System.currentTimeMillis()}"
+        val now = System.currentTimeMillis()
+        val finalTitle = title.trim().ifBlank { "第 $nextNum 次共读" }
+
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("book_id", bookId)
+                put("round_number", nextNum)
+                put("title", finalTitle)
+                put("initiator_name", initiatorName)
+                put("initiator_initial", initiatorInitial)
+                put("status", "ACTIVE")
+                put("started_at", now)
+                putNull("finished_at")
+                put("note_count", 0)
+            }
+            db.insertOrThrow("coread_rounds", null, cv)
+
+            val pcv = ContentValues().apply {
+                put("round_id", id)
+                put("user_id", "u1")
+                put("name", initiatorName)
+                put("initial", initiatorInitial)
+                put("color_argb", initiatorColorArgb)
+                put("progress", initiatorProgress.toDouble())
+                put("is_me", 1)
+            }
+            db.insertWithOnConflict("coread_round_participants", null, pcv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        CoReadRound(
+            id = id,
+            bookId = bookId,
+            roundNumber = nextNum,
+            title = finalTitle,
+            initiatorName = initiatorName,
+            initiatorInitial = initiatorInitial,
+            status = "ACTIVE",
+            startedAt = now,
+            finishedAt = null,
+            noteCount = 0,
+            participants = listOf(
+                CoReadRoundParticipant("u1", initiatorName, initiatorInitial, initiatorColorArgb, initiatorProgress, true)
+            )
+        )
+    }
+
+    suspend fun joinCoReadRound(
+        roundId: String,
+        name: String,
+        initial: String,
+        colorArgb: Long,
+        progress: Float
+    ) = withContext(Dispatchers.IO) {
+        val cv = ContentValues().apply {
+            put("round_id", roundId)
+            put("user_id", "u1")
+            put("name", name)
+            put("initial", initial)
+            put("color_argb", colorArgb)
+            put("progress", progress.toDouble())
+            put("is_me", 1)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict(
+            "coread_round_participants", null, cv, SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    suspend fun leaveCoReadRound(roundId: String) = withContext(Dispatchers.IO) {
+        dbHelper.writableDatabase.delete(
+            "coread_round_participants",
+            "round_id = ? AND is_me = 1",
+            arrayOf(roundId)
+        )
+    }
+
+    suspend fun finishCoReadRound(roundId: String) = withContext(Dispatchers.IO) {
+        val cv = ContentValues().apply {
+            put("status", "FINISHED")
+            put("finished_at", System.currentTimeMillis())
+        }
+        dbHelper.writableDatabase.update("coread_rounds", cv, "id = ?", arrayOf(roundId))
+    }
+
+    // ==================== 问题 4：阅读器底栏阅读统计 ====================
+
+    suspend fun loadBookReadingStatSummary(bookId: String): BookReadingStatSummary =
+        withContext(Dispatchers.IO) {
+            val db = dbHelper.readableDatabase
+            val todayKey = dateKeyOf(Date())
+
+            var bookLocal = 0L
+            var bookWeRead = 0L
+            db.rawQuery(
+                "SELECT reader_seconds, weread_seconds FROM book_reading_stats WHERE book_id = ?",
+                arrayOf(bookId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    bookLocal = c.getLong(0).coerceAtLeast(0L)
+                    bookWeRead = c.getLong(1).coerceAtLeast(0L)
+                }
+            }
+
+            var allLocal = 0L
+            var allDailyWeRead = 0L
+            var todaySec = 0L
+            val dailyLocalMap = mutableMapOf<String, Long>()
+            val dailyWeReadMap = mutableMapOf<String, Long>()
+
+            db.rawQuery(
+                "SELECT date_key, reader_seconds, weread_seconds FROM daily_reading_stats",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val k = c.getString(0)
+                    val lSec = c.getLong(1).coerceAtLeast(0L)
+                    val wSec = c.getLong(2).coerceAtLeast(0L)
+                    dailyLocalMap[k] = lSec
+                    dailyWeReadMap[k] = wSec
+                    allLocal += lSec
+                    allDailyWeRead += wSec
+                    if (k == todayKey) todaySec = lSec + wSec
+                }
+            }
+
+            var allBookWeRead = 0L
+            db.rawQuery(
+                "SELECT COALESCE(SUM(weread_seconds), 0) FROM book_reading_stats",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) allBookWeRead = c.getLong(0).coerceAtLeast(0L)
+            }
+
+            val cal = Calendar.getInstance()
+            val labelFmt = SimpleDateFormat("M/d", Locale.US)
+            val points = mutableListOf<DailyStatPoint>()
+            cal.add(Calendar.DAY_OF_YEAR, -6)
+            for (i in 0 until 7) {
+                val dk = dateKeyOf(cal.time)
+                val label = if (i == 6) "今日" else labelFmt.format(cal.time)
+                points.add(
+                    DailyStatPoint(
+                        dateKey = dk,
+                        label = label,
+                        localSeconds = dailyLocalMap[dk] ?: 0L,
+                        wereadSeconds = dailyWeReadMap[dk] ?: 0L
+                    )
+                )
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+
+            BookReadingStatSummary(
+                bookLocalSeconds = bookLocal,
+                bookWeReadSeconds = bookWeRead,
+                allLocalSeconds = allLocal,
+                allWeReadSeconds = maxOf(allBookWeRead, allDailyWeRead),
+                todaySeconds = todaySec,
+                last7Days = points
+            )
+        }
 
     private fun dateKeyOf(date: Date): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)

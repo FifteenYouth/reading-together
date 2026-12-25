@@ -115,10 +115,59 @@ data class CoReadAnnotation(
     val thoughtText: String,
     val isSpoiler: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val replies: List<CoReadReply> = emptyList()
+    val replies: List<CoReadReply> = emptyList(),
+    val roundId: String? = null
 ) {
     val isAnchored: Boolean
         get() = chapterIndex >= 0 && startOffset >= 0 && endOffset > startOffset
 }
+
+@Immutable
+data class CoReadRoundParticipant(
+    val userId: String,
+    val name: String,
+    val initial: String,
+    val colorArgb: Long,
+    val progress: Float,
+    val isMe: Boolean
+)
+
+@Immutable
+data class CoReadRound(
+    val id: String,
+    val bookId: String,
+    val roundNumber: Int,
+    val title: String,
+    val initiatorName: String,
+    val initiatorInitial: String,
+    val status: String, // ACTIVE / FINISHED
+    val startedAt: Long,
+    val finishedAt: Long? = null,
+    val noteCount: Int = 0,
+    val participants: List<CoReadRoundParticipant> = emptyList()
+) {
+    val isActive: Boolean get() = status.equals("ACTIVE", ignoreCase = true)
+    val hasMeJoined: Boolean get() = participants.any { it.isMe }
+}
+
+@Immutable
+data class DailyStatPoint(
+    val dateKey: String,
+    val label: String,
+    val localSeconds: Long,
+    val wereadSeconds: Long
+) {
+    val totalSeconds: Long get() = localSeconds + wereadSeconds
+}
+
+@Immutable
+data class BookReadingStatSummary(
+    val bookLocalSeconds: Long = 0L,
+    val bookWeReadSeconds: Long = 0L,
+    val allLocalSeconds: Long = 0L,
+    val allWeReadSeconds: Long = 0L,
+    val todaySeconds: Long = 0L,
+    val last7Days: List<DailyStatPoint> = emptyList()
+)
 
 fun rangesOverlap(s1: Int, e1: Int, s2: Int, e2: Int): Boolean = s1 < e2 && s2 < e1

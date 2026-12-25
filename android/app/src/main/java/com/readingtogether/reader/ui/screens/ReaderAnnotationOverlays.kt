@@ -1247,7 +1247,8 @@ fun CoReadDiscussionSheet(
 }
 
 /**
- * 左侧四合一毛玻璃抽屉：目录 | 划线 | 共读 | 书签
+ * 左侧四合一毛玻璃抽屉：目录 | 我的 | 共读 | 书签
+ * 彻底分离「我的划线」与「共读划线」（问题 6）
  */
 @Composable
 fun ReaderLibraryDrawer(
@@ -1310,7 +1311,7 @@ fun ReaderLibraryDrawer(
             }
 
             MacSegmentedControl(
-                options = listOf("目录", "划线", "共读", "书签"),
+                options = listOf("目录", "我的", "共读", "书签"),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1368,6 +1369,15 @@ fun ReaderLibraryDrawer(
                     val unmatchedWeRead = remember(annotations) { annotations.filter { !it.isAnchored } }
                     val weReadTint = Color(0xFF2F7D63)
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+                        item(key = "my_header") {
+                            Text(
+                                text = "我的划线（本机 · 微信读书，共 ${annotations.size} 条）",
+                                color = paper.mutedColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                            )
+                        }
                         items(anchoredList, key = { it.id }) { ann ->
                             val c = ann.color.color(paper.isDark)
                             Column(

@@ -386,6 +386,61 @@ class LocalBookRepository(private val context: Context) {
             }.getOrNull()
         }
 
+    suspend fun importCustomBackgroundImage(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bgDir = File(context.filesDir, "dengye_bg").apply { mkdirs() }
+            val tmpFile = File(context.cacheDir, "bg_pick_${System.currentTimeMillis()}.tmp")
+            try {
+                copyUriToFile(uri, tmpFile)
+                val rawBytes = tmpFile.readBytes()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw IllegalStateException("所选文件不是有效图片")
+                }
+                var sample = 1
+                while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 2600) {
+                    sample *= 2
+                }
+                val bmp = BitmapFactory.decodeByteArray(
+                    rawBytes, 0, rawBytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                ) ?: throw IllegalStateException("图片解码失败")
+                bgDir.listFiles()?.forEach { it.delete() }
+                val dest = File(bgDir, "bg_${System.currentTimeMillis()}.jpg")
+                dest.outputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                }
+                bmp.recycle()
+                dest.absolutePath
+            } finally {
+                tmpFile.delete()
+            }
+        }
+    }
+
+    suspend fun importCustomFontFile(uri: Uri): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val displayName = queryDisplayName(uri) ?: "custom_font.ttf"
+            val lower = displayName.lowercase(Locale.ROOT)
+            if (!lower.endsWith(".ttf") && !lower.endsWith(".otf") && !lower.endsWith(".ttc")) {
+                throw IllegalStateException("请选择 .ttf / .otf / .ttc 格式的字体文件")
+            }
+            val fontsDir = File(context.filesDir, "dengye_fonts").apply { mkdirs() }
+            val ext = lower.substringAfterLast('.', "ttf")
+            val dest = File(fontsDir, "custom_${System.currentTimeMillis()}.$ext")
+            copyUriToFile(uri, dest)
+            val verified = runCatching { android.graphics.Typeface.createFromFile(dest) }.getOrNull()
+            if (verified == null) {
+                dest.delete()
+                throw IllegalStateException("无法加载该字体文件")
+            }
+            fontsDir.listFiles()?.forEach { if (it.absolutePath != dest.absolutePath) it.delete() }
+            val cleanName = displayName.substringBeforeLast('.').take(12).ifBlank { "自定义" }
+            dest.absolutePath to cleanName
+        }
+    }
+
     fun formatNowLabel(): String {
         val sdf = SimpleDateFormat("今天 HH:mm", Locale.CHINA)
         return sdf.format(Date())

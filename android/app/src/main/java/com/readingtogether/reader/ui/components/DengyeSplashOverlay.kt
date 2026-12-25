@@ -2,7 +2,6 @@ package com.readingtogether.reader.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,21 +14,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,49 +38,57 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 与新 Icon 100% 同源的 4 拍丝滑开屏动画：
- * 1. 点灯（0–340ms）：水滴灯焰点亮，暖琥珀光晕轻盈舒展
- * 2. 展页（200–760ms）：灯火下方一道纸光平滑向两侧舒展为立体双页宣纸书，灯焰轻盈上浮
- * 3. 落款（520–920ms）：衬线字「灯 页」与斜体副标温柔浮现
- * 4. 溶散（1080–1420ms）：整幕微放大淡出，底层书架从 0.972 -> 1.0 同步呼吸显现
+ * 现代主义「断层折页 / Deconstructed Folio」双模式开屏动画（与 App 图标 1:1 同源）：
+ * 1. 0–260ms：垂直中轴细线由中心切开，上下角十字对位准星干脆显现
+ * 2. 120–620ms：左右分解页块自中轴向外展开并反向错位剪切；国际橙色标落入中缝
+ * 3. 420–840ms：遮罩上浮揭示「灯 页」与 Monospace 宽字距副标
+ * 4. 1040–1380ms：整幕利落抬升溶散，平滑承接主界面
  */
 @Composable
 fun DengyeSplashOverlay(
+    isDark: Boolean,
     onProgressChanged: (exitProgress: Float) -> Unit,
     onFinished: () -> Unit
 ) {
-    val easeApple = remember { CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f) }
+    val easeSharp = remember { CubicBezierEasing(0.16f, 1.0f, 0.3f, 1.0f) }
 
-    val flameAppear = remember { Animatable(0f) }
-    val glowSpread = remember { Animatable(0f) }
-    val bookOpen = remember { Animatable(0f) }
+    val axisCut = remember { Animatable(0f) }
+    val folioSplit = remember { Animatable(0f) }
+    val markDrop = remember { Animatable(0f) }
     val wordmark = remember { Animatable(0f) }
-    val exitFade = remember { Animatable(0f) }
+    val exitLift = remember { Animatable(0f) }
+
+    // 双套现代主义配色：浅色（美术馆素白）/ 深色（黑曜暗房）
+    val bgColor = if (isDark) Color(0xFF0B0C0E) else Color(0xFFF4F4F1)
+    val gridColor = if (isDark) Color(0x1EFFFFFF) else Color(0x1A111214)
+    val tickColor = if (isDark) Color(0x45FFFFFF) else Color(0x3D111214)
+    val leftPageTop = if (isDark) Color(0xFFF4F3EE) else Color(0xFF1A1C21)
+    val leftPageBot = if (isDark) Color(0xFFE2E0D8) else Color(0xFF0E0F12)
+    val rightPageTop = if (isDark) Color(0xFF9EA3AE) else Color(0xFF8C9099)
+    val rightPageBot = if (isDark) Color(0xFF727782) else Color(0xFF686C75)
+    val foldEdgeColor = if (isDark) Color(0xFF565B66) else Color(0xFF4D5159)
+    val accentBar = if (isDark) Color(0xFFF05A40) else Color(0xFFD63E26)
+    val titleColor = if (isDark) Color(0xFFF2F1EC) else Color(0xFF111214)
+    val subColor = if (isDark) Color(0x88F2F1EC) else Color(0x7A111214)
 
     LaunchedEffect(Unit) {
         coroutineScope {
-            // 第 1 拍：点灯与光晕舒展
+            launch { axisCut.animateTo(1f, tween(260, easing = easeSharp)) }
             launch {
-                flameAppear.animateTo(1f, tween(340, easing = easeApple))
+                delay(120)
+                folioSplit.animateTo(1f, tween(500, easing = easeSharp))
             }
             launch {
-                glowSpread.animateTo(1f, tween(680, easing = FastOutSlowInEasing))
+                delay(280)
+                markDrop.animateTo(1f, tween(340, easing = easeSharp))
             }
-            // 第 2 拍：纸光舒展成双页宣纸书
             launch {
-                delay(180)
-                bookOpen.animateTo(1f, tween(580, easing = easeApple))
-            }
-            // 第 3 拍：落款温柔浮现
-            launch {
-                delay(500)
-                wordmark.animateTo(1f, tween(420, easing = easeApple))
+                delay(420)
+                wordmark.animateTo(1f, tween(420, easing = easeSharp))
             }
         }
-        // 停留一拍欣赏定格图标
-        delay(240)
-        // 第 4 拍：丝滑溶散入场
-        exitFade.animateTo(1f, tween(360, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))) {
+        delay(200)
+        exitLift.animateTo(1f, tween(340, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f))) {
             onProgressChanged(value)
         }
         onFinished()
@@ -90,17 +98,10 @@ fun DengyeSplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = 1f - exitFade.value
-                val s = 1f + 0.055f * exitFade.value
-                scaleX = s
-                scaleY = s
+                alpha = 1f - exitLift.value
+                translationY = -exitLift.value * 24.dp.toPx()
             }
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF252A36), Color(0xFF151820), Color(0xFF0E1015)),
-                    radius = 1200f
-                )
-            )
+            .background(bgColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -110,23 +111,34 @@ fun DengyeSplashOverlay(
             },
         contentAlignment = Alignment.Center
     ) {
-        // 大幅环境暖琥珀光晕（随点灯舒展）
+        // 建筑对位中轴细线与四角十字准星
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val g = glowSpread.value
-            if (g > 0.001f) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0x52EBBE74).copy(alpha = 0.28f * g),
-                            Color(0x28E0745A).copy(alpha = 0.14f * g),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.44f),
-                        radius = size.width * (0.28f + 0.50f * g)
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.44f),
-                    radius = size.width * (0.28f + 0.50f * g)
+            val cut = axisCut.value
+            if (cut > 0.001f) {
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                val halfH = cy * cut
+                drawLine(
+                    color = gridColor,
+                    start = Offset(cx, cy - halfH),
+                    end = Offset(cx, cy + halfH),
+                    strokeWidth = 0.75.dp.toPx()
                 )
+
+                val tickLen = 9.dp.toPx() * cut
+                val padX = 28.dp.toPx()
+                val padTop = 58.dp.toPx()
+                val padBot = size.height - 58.dp.toPx()
+                val tw = 0.8.dp.toPx()
+                listOf(
+                    Offset(padX, padTop),
+                    Offset(size.width - padX, padTop),
+                    Offset(padX, padBot),
+                    Offset(size.width - padX, padBot)
+                ).forEach { pt ->
+                    drawLine(tickColor, Offset(pt.x - tickLen, pt.y), Offset(pt.x + tickLen, pt.y), tw)
+                    drawLine(tickColor, Offset(pt.x, pt.y - tickLen), Offset(pt.x, pt.y + tickLen), tw)
+                }
             }
         }
 
@@ -134,273 +146,124 @@ fun DengyeSplashOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // 与桌面 Icon 100% 同源的动态徽标画布
-            Canvas(modifier = Modifier.size(168.dp)) {
+            // 与图标 1:1 对应的断层折页几何标记
+            Canvas(modifier = Modifier.size(148.dp)) {
                 val u = size.width / 108f
-                val open = bookOpen.value
-                val fa = flameAppear.value
+                val split = folioSplit.value
+                val mark = markDrop.value
 
-                // ---- 1. 宣纸双页（从书脊中心向两侧丝滑展开）----
-                if (open > 0.01f) {
-                    val wing = 23.5f * open
-                    val lift = 5.5f * open
-                    val topY = 49.5f - (1f - open) * 2.5f
-                    val spineTopY = 51.2f + (1f - open) * 1.5f
-                    val botY = 73.2f
-                    val outerTopY = spineTopY - 3.7f * open
-                    val outerBotY = botY - 2.8f * open
+                if (split > 0.005f) {
+                    val leftW = 23f * split
+                    val rightW = 23f * split
+                    val shearY = 5f * split
 
-                    // 底部柔和暗影
-                    val shadowPath = Path().apply {
-                        moveTo((54f - wing - 1.2f) * u, (outerBotY + 3.2f) * u)
-                        cubicTo(
-                            (54f - wing * 0.58f) * u, (outerBotY - 1.2f) * u,
-                            (54f - wing * 0.28f) * u, (botY - 0.5f) * u,
-                            54f * u, (botY + 4.8f) * u
-                        )
-                        cubicTo(
-                            (54f + wing * 0.28f) * u, (botY - 0.5f) * u,
-                            (54f + wing * 0.58f) * u, (outerBotY - 1.2f) * u,
-                            (54f + wing + 1.2f) * u, (outerBotY + 3.2f) * u
-                        )
-                        lineTo((54f + wing - 0.4f) * u, (outerBotY + 5.8f) * u)
-                        cubicTo(
-                            (54f + wing * 0.52f) * u, (outerBotY + 2.0f) * u,
-                            (54f + wing * 0.24f) * u, (botY + 2.8f) * u,
-                            54f * u, (botY + 7.2f) * u
-                        )
-                        cubicTo(
-                            (54f - wing * 0.24f) * u, (botY + 2.8f) * u,
-                            (54f - wing * 0.52f) * u, (outerBotY + 2.0f) * u,
-                            (54f - wing + 0.4f) * u, (outerBotY + 5.8f) * u
-                        )
-                        close()
-                    }
-                    drawPath(shadowPath, Color(0x4D06070A).copy(alpha = 0.35f * open))
-
-                    // 底层叠页厚度
-                    val stackWing = wing + 1.5f * open
-                    val stackPath = Path().apply {
-                        moveTo((54f - stackWing) * u, (outerTopY + 2.4f) * u)
-                        cubicTo(
-                            (54f - stackWing * 0.62f) * u, (outerTopY - 2.4f) * u,
-                            (54f - stackWing * 0.28f) * u, (topY - 0.6f) * u,
-                            54f * u, (spineTopY + 2.0f) * u
-                        )
-                        cubicTo(
-                            (54f + stackWing * 0.28f) * u, (topY - 0.6f) * u,
-                            (54f + stackWing * 0.62f) * u, (outerTopY - 2.4f) * u,
-                            (54f + stackWing) * u, (outerTopY + 2.4f) * u
-                        )
-                        lineTo((54f + stackWing) * u, (outerBotY + 2.8f) * u)
-                        cubicTo(
-                            (54f + stackWing * 0.62f) * u, (outerBotY - 1.8f) * u,
-                            (54f + stackWing * 0.28f) * u, (botY - 0.6f) * u,
-                            54f * u, (botY + 2.2f) * u
-                        )
-                        cubicTo(
-                            (54f - stackWing * 0.28f) * u, (botY - 0.6f) * u,
-                            (54f - stackWing * 0.62f) * u, (outerBotY - 1.8f) * u,
-                            (54f - stackWing) * u, (outerBotY + 2.8f) * u
-                        )
-                        close()
-                    }
-                    drawPath(stackPath, Color(0xFF9A8F7D).copy(alpha = 0.52f * open))
-
-                    // 左页宣纸（受灯火照耀内侧暖亮）
-                    val leftPage = Path().apply {
-                        moveTo((54f - wing) * u, outerTopY * u)
-                        cubicTo(
-                            (54f - wing * 0.62f) * u, (outerTopY - lift * 0.78f) * u,
-                            (54f - wing * 0.28f) * u, (spineTopY - lift * 0.92f) * u,
-                            54f * u, spineTopY * u
-                        )
-                        lineTo(54f * u, botY * u)
-                        cubicTo(
-                            (54f - wing * 0.28f) * u, (botY - lift * 0.96f) * u,
-                            (54f - wing * 0.62f) * u, (outerBotY - lift * 0.75f) * u,
-                            (54f - wing) * u, outerBotY * u
-                        )
-                        close()
-                    }
-                    drawPath(
-                        path = leftPage,
+                    // 左块（从 x=51 向左展开并上移）
+                    val leftRight = 51f
+                    val leftLeft = leftRight - leftW
+                    val leftTop = 29f - shearY
+                    val leftBot = leftTop + 50f
+                    drawRoundRect(
                         brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFFDCD0BB), Color(0xFFEDE3D1), Color(0xFFFFF8EA)),
-                            start = Offset((54f - wing) * u, 64f * u),
-                            end = Offset(54f * u, 52f * u)
+                            colors = listOf(leftPageTop, leftPageBot),
+                            start = Offset(leftLeft * u, leftTop * u),
+                            end = Offset(leftRight * u, leftBot * u)
                         ),
-                        alpha = open
+                        topLeft = Offset(leftLeft * u, leftTop * u),
+                        size = Size((leftRight - leftLeft) * u, (leftBot - leftTop) * u),
+                        cornerRadius = CornerRadius(2f * u)
                     )
 
-                    // 右页宣纸（镜像渐变）
-                    val rightPage = Path().apply {
-                        moveTo((54f + wing) * u, outerTopY * u)
-                        cubicTo(
-                            (54f + wing * 0.62f) * u, (outerTopY - lift * 0.78f) * u,
-                            (54f + wing * 0.28f) * u, (spineTopY - lift * 0.92f) * u,
-                            54f * u, spineTopY * u
-                        )
-                        lineTo(54f * u, botY * u)
-                        cubicTo(
-                            (54f + wing * 0.28f) * u, (botY - lift * 0.96f) * u,
-                            (54f + wing * 0.62f) * u, (outerBotY - lift * 0.75f) * u,
-                            (54f + wing) * u, outerBotY * u
-                        )
+                    // 右块（从 x=57 向右展开并下移，带斜切折角）
+                    val rLeft = 57f
+                    val rRight = rLeft + rightW
+                    val rTop = 29f + shearY
+                    val rBot = rTop + 50f
+                    val bevel = 7.5f * split
+                    val rightPath = Path().apply {
+                        moveTo((rLeft + 2f) * u, rTop * u)
+                        lineTo((rRight - bevel) * u, rTop * u)
+                        lineTo(rRight * u, (rTop + bevel) * u)
+                        lineTo(rRight * u, (rBot - 2f) * u)
+                        quadraticTo(rRight * u, rBot * u, (rRight - 2f) * u, rBot * u)
+                        lineTo((rLeft + 2f) * u, rBot * u)
+                        quadraticTo(rLeft * u, rBot * u, rLeft * u, (rBot - 2f) * u)
+                        lineTo(rLeft * u, (rTop + 2f) * u)
+                        quadraticTo(rLeft * u, rTop * u, (rLeft + 2f) * u, rTop * u)
                         close()
                     }
                     drawPath(
-                        path = rightPage,
+                        path = rightPath,
                         brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFFD2C5AE), Color(0xFFE8DCCA), Color(0xFFFFF6E6)),
-                            start = Offset((54f + wing) * u, 64f * u),
-                            end = Offset(54f * u, 52f * u)
-                        ),
-                        alpha = open
-                    )
-
-                    // 顶部受光高光线 + 中缝折影
-                    val rimPath = Path().apply {
-                        moveTo((54f - wing) * u, outerTopY * u)
-                        cubicTo(
-                            (54f - wing * 0.62f) * u, (outerTopY - lift * 0.78f) * u,
-                            (54f - wing * 0.28f) * u, (spineTopY - lift * 0.92f) * u,
-                            54f * u, spineTopY * u
+                            colors = listOf(rightPageTop, rightPageBot),
+                            start = Offset(rLeft * u, rTop * u),
+                            end = Offset(rRight * u, rBot * u)
                         )
-                        cubicTo(
-                            (54f + wing * 0.28f) * u, (spineTopY - lift * 0.92f) * u,
-                            (54f + wing * 0.62f) * u, (outerTopY - lift * 0.78f) * u,
-                            (54f + wing) * u, outerTopY * u
-                        )
-                    }
-                    drawPath(
-                        rimPath,
-                        Color(0xBFFFFFF6).copy(alpha = 0.75f * open),
-                        style = Stroke(width = 0.9f * u, cap = StrokeCap.Round)
-                    )
-                    drawLine(
-                        color = Color(0x4D5F4E3A).copy(alpha = 0.35f * open),
-                        start = Offset(54f * u, spineTopY * u),
-                        end = Offset(54f * u, botY * u),
-                        strokeWidth = 1.0f * u,
-                        cap = StrokeCap.Round
                     )
 
-                    // 纸面极细文字刻痕（展页过半时温柔浮现）
-                    val inkAlpha = ((open - 0.45f) / 0.55f).coerceIn(0f, 1f) * 0.26f
-                    if (inkAlpha > 0.01f) {
-                        val inkColor = Color(0xFF6B5A45).copy(alpha = inkAlpha)
-                        val inkStroke = Stroke(width = 0.85f * u, cap = StrokeCap.Round)
-                        val lines = Path().apply {
-                            moveTo(36f * u, 53.5f * u)
-                            quadraticTo(42.5f * u, 51.6f * u, 49.5f * u, 54.4f * u)
-                            moveTo(36f * u, 58.8f * u)
-                            quadraticTo(42.5f * u, 56.9f * u, 49.5f * u, 59.7f * u)
-                            moveTo(36f * u, 64.1f * u)
-                            quadraticTo(41.2f * u, 62.6f * u, 46.2f * u, 64.2f * u)
-
-                            moveTo(58.5f * u, 54.4f * u)
-                            quadraticTo(65.5f * u, 51.6f * u, 72f * u, 53.5f * u)
-                            moveTo(58.5f * u, 59.7f * u)
-                            quadraticTo(65.5f * u, 56.9f * u, 72f * u, 58.8f * u)
-                            moveTo(58.5f * u, 64.8f * u)
-                            quadraticTo(63.8f * u, 62.8f * u, 69.2f * u, 63.6f * u)
+                    if (bevel > 1.2f) {
+                        val foldTri = Path().apply {
+                            moveTo((rRight - bevel) * u, rTop * u)
+                            lineTo((rRight - bevel) * u, (rTop + bevel) * u)
+                            lineTo(rRight * u, (rTop + bevel) * u)
+                            close()
                         }
-                        drawPath(lines, inkColor, style = inkStroke)
+                        drawPath(foldTri, color = foldEdgeColor, alpha = split)
                     }
                 }
 
-                // ---- 2. 水滴灯焰（随展页轻盈上浮至黄金比例位置）----
-                if (fa > 0.01f) {
-                    val flameCenterOffsetY = (1f - open) * 9.5f
-                    val flameScale = 0.55f + 0.45f * fa
-                    val cx = 54f
-                    val cy = 38.5f + flameCenterOffsetY
-
-                    // 灯焰贴身暖光晕
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color(0x73F8D892).copy(alpha = 0.52f * fa),
-                                Color(0x2BE0745A).copy(alpha = 0.22f * fa),
-                                Color.Transparent
-                            ),
-                            center = Offset(cx * u, cy * u),
-                            radius = (14.5f + 4.5f * glowSpread.value) * u
-                        ),
-                        center = Offset(cx * u, cy * u),
-                        radius = (14.5f + 4.5f * glowSpread.value) * u
+                // 中缝国际橙矩形色标（干脆落位）
+                if (mark > 0.005f) {
+                    val mTop = 42f - (1f - mark) * 14f
+                    val mH = 14f * (0.4f + 0.6f * mark)
+                    drawRect(
+                        color = accentBar.copy(alpha = mark),
+                        topLeft = Offset(51f * u, mTop * u),
+                        size = Size(6f * u, mH * u)
                     )
-
-                    val fTop = cy - 11.3f * flameScale
-                    val fBot = cy + 7.1f * flameScale
-                    val fHalfW = 6.4f * flameScale
-                    val fMidY = cy + 0.7f * flameScale
-
-                    val flamePath = Path().apply {
-                        moveTo(cx * u, fTop * u)
-                        cubicTo(cx * u, fTop * u, (cx + fHalfW) * u, (fMidY - 4.4f * flameScale) * u, (cx + fHalfW) * u, fMidY * u)
-                        cubicTo((cx + fHalfW) * u, (fMidY + 3.6f * flameScale) * u, (cx + fHalfW * 0.44f) * u, fBot * u, cx * u, fBot * u)
-                        cubicTo((cx - fHalfW * 0.44f) * u, fBot * u, (cx - fHalfW) * u, (fMidY + 3.6f * flameScale) * u, (cx - fHalfW) * u, fMidY * u)
-                        cubicTo((cx - fHalfW) * u, (fMidY - 4.4f * flameScale) * u, cx * u, fTop * u, cx * u, fTop * u)
-                        close()
-                    }
-                    drawPath(
-                        path = flamePath,
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFFFBE4A6), Color(0xFFEBBE74), Color(0xFFE06D52)),
-                            start = Offset(cx * u, fTop * u),
-                            end = Offset(cx * u, fBot * u)
-                        ),
-                        alpha = fa
-                    )
-
-                    // 焰心微光
-                    val cTop = cy - 4.3f * flameScale
-                    val cBot = cy + 4.0f * flameScale
-                    val cHalfW = 2.6f * flameScale
-                    val cMidY = cy + 1.3f * flameScale
-                    val corePath = Path().apply {
-                        moveTo(cx * u, cTop * u)
-                        cubicTo(cx * u, cTop * u, (cx + cHalfW) * u, (cMidY - 2f * flameScale) * u, (cx + cHalfW) * u, cMidY * u)
-                        cubicTo((cx + cHalfW) * u, (cMidY + 1.5f * flameScale) * u, (cx + cHalfW * 0.45f) * u, cBot * u, cx * u, cBot * u)
-                        cubicTo((cx - cHalfW * 0.45f) * u, cBot * u, (cx - cHalfW) * u, (cMidY + 1.5f * flameScale) * u, (cx - cHalfW) * u, cMidY * u)
-                        cubicTo((cx - cHalfW) * u, (cMidY - 2f * flameScale) * u, cx * u, cTop * u, cx * u, cTop * u)
-                        close()
-                    }
-                    drawPath(corePath, Color(0xE6FFFDF6).copy(alpha = 0.90f * fa))
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // 第 3 拍：落款「灯 页」+ 副标
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.graphicsLayer {
-                    val w = wordmark.value
-                    alpha = w
-                    translationY = (1f - w) * 14.dp.toPx()
-                }
-            ) {
+            // 遮罩上浮排印揭示
+            Box(modifier = Modifier.clipToBounds()) {
                 Text(
                     text = "灯 页",
-                    color = Color(0xFFF3EBDC),
-                    fontSize = 27.sp,
+                    color = titleColor,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.Serif,
-                    letterSpacing = 7.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Dengye · 同一页纸，两处灯火",
-                    color = Color(0x9EF3EBDC),
-                    fontSize = 12.5.sp,
-                    fontStyle = FontStyle.Italic,
-                    fontFamily = FontFamily.Serif,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 9.sp,
+                    modifier = Modifier.graphicsLayer {
+                        val w = wordmark.value
+                        translationY = (1f - w) * 32.dp.toPx()
+                        alpha = w
+                    }
                 )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .width(28.dp * wordmark.value)
+                    .height(1.2.dp)
+                    .background(accentBar)
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "DENGYE  /  MODERN READING",
+                color = subColor,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 2.2.sp,
+                modifier = Modifier.graphicsLayer {
+                    alpha = wordmark.value
+                    translationY = (1f - wordmark.value) * 8.dp.toPx()
+                }
+            )
         }
     }
 }

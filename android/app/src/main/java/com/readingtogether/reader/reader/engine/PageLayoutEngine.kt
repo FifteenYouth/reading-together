@@ -98,8 +98,10 @@ private data class PageCacheKey(
     val heightPx: Int,
     val fontSizeTenths: Int,
     val lineHeightHundredths: Int,
+    val paraSpacingTenths: Int,
     val fontKey: String,
-    val quoteFontKey: String
+    val quoteFontKey: String,
+    val customFontHash: Int
 )
 
 private data class GlyphMetric(
@@ -139,12 +141,14 @@ object PageLayoutEngine {
         val key = PageCacheKey(
             bookId = bookId,
             chapterIndex = chapterIndex,
-            widthPx = contentWidthPx.coerceAtLeast(180f).roundToInt(),
-            heightPx = contentHeightPx.coerceAtLeast(240f).roundToInt(),
+            widthPx = contentWidthPx.coerceAtLeast(140f).roundToInt(),
+            heightPx = contentHeightPx.coerceAtLeast(200f).roundToInt(),
             fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
             lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
+            paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
             fontKey = config.font.key,
-            quoteFontKey = config.quoteFont.key
+            quoteFontKey = config.quoteFont.key,
+            customFontHash = config.customFontPath?.hashCode() ?: 0
         )
         return pageCache.get(key)
     }
@@ -160,8 +164,8 @@ object PageLayoutEngine {
         context: Context,
         horizontalPaddingPx: Float
     ): List<LaidOutPage> {
-        val safeW = contentWidthPx.coerceAtLeast(180f)
-        val safeH = contentHeightPx.coerceAtLeast(240f)
+        val safeW = contentWidthPx.coerceAtLeast(140f)
+        val safeH = contentHeightPx.coerceAtLeast(200f)
         val key = PageCacheKey(
             bookId = bookId,
             chapterIndex = chapter.index,
@@ -169,8 +173,10 @@ object PageLayoutEngine {
             heightPx = safeH.roundToInt(),
             fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
             lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
+            paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
             fontKey = config.font.key,
-            quoteFontKey = config.quoteFont.key
+            quoteFontKey = config.quoteFont.key,
+            customFontHash = config.customFontPath?.hashCode() ?: 0
         )
         pageCache.get(key)?.let { return it }
 
@@ -335,8 +341,8 @@ object PageLayoutEngine {
         val quoteSizePx = bodySizePx * 0.96f
         val attrSizePx = bodySizePx * 0.93f
 
-        val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config.font)
-        val quoteTypeface = ReaderTypefaceProvider.quoteTypeface(context, config.quoteFont)
+        val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config)
+        val quoteTypeface = ReaderTypefaceProvider.quoteTypeface(context, config)
         val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -370,8 +376,8 @@ object PageLayoutEngine {
         val quoteLineHeight = quoteSizePx * (config.lineHeightMultiplier * 0.96f).coerceAtLeast(1.62f)
         val attrLineHeight = attrSizePx * 1.62f
 
-        val paraGap = bodySizePx * 0.62f
-        val quoteGap = quoteSizePx * 0.45f
+        val paraGap = (config.paragraphSpacingDp * density).coerceAtLeast(0f)
+        val quoteGap = (config.paragraphSpacingDp * density * 0.72f).coerceAtLeast(2f * density)
         val quoteInsetLeft = 6f * density
         val quoteInsetRight = 4f * density
         val titleBarW = 3.5f * density

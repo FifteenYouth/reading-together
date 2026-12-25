@@ -1,5 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -32,32 +34,84 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.MemberItem
 import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.ui.components.CameraIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.GlassCard
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.MacSwitch
+import com.readingtogether.reader.ui.components.RefreshIcon
+import com.readingtogether.reader.ui.components.ServerIcon
+import com.readingtogether.reader.ui.components.SettingsIcon
 import com.readingtogether.reader.ui.components.tapScale
-import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import dev.chrisbanes.haze.HazeState
+import java.io.File
 import java.util.Locale
+
+@Composable
+fun UserAvatarView(
+    localPath: String?,
+    initial: String,
+    accent: Color,
+    sizeDp: Dp = 60.dp,
+    fontSizeSp: TextUnit = 22.sp,
+    modifier: Modifier = Modifier
+) {
+    val bmp = remember(localPath) {
+        localPath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching {
+                val f = File(path)
+                if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(accent),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "avatar",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = initial.ifBlank { "D" },
+                color = Color(0xFFFFFFFF),
+                fontSize = fontSizeSp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Serif
+            )
+        }
+    }
+}
 
 @Composable
 fun ProfileScreen(
     state: ReaderUiState,
-    onSelectAccent: (AccentLamp) -> Unit,
-    onToggleDefaultCoread: () -> Unit,
+    onOpenAuth: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPickAvatar: () -> Unit,
+    onSyncCloud: () -> Unit,
     onSyncWeRead: () -> Unit,
     onOpenWeReadConfig: () -> Unit,
-    onOpenRoles: () -> Unit,
     onReplaySplash: () -> Unit = {}
 ) {
     val colors = LocalDengyeColors.current
@@ -66,110 +120,197 @@ fun ProfileScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 114.dp, bottom = 122.dp, start = 20.dp, end = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 个人资料卡
+        // 个人档案卡（真实裁剪头像 / 昵称 / @username / 签名）
         item(key = "card") {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp)
-            ) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(colors.accentSoft)
-                            .tapScale(onReplaySplash)
-                            .padding(5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(modifier = Modifier.size(64.dp).tapScale(onPickAvatar)) {
+                        UserAvatarView(
+                            localPath = state.localAvatarPath,
+                            initial = state.currentUserInitial,
+                            accent = colors.accent,
+                            sizeDp = 64.dp,
+                            fontSizeSp = 24.sp
+                        )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .align(Alignment.BottomEnd)
+                                .size(22.dp)
                                 .clip(CircleShape)
-                                .background(colors.accent),
+                                .background(colors.text)
+                                .border(1.5.dp, colors.bgSolid, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "周",
-                                color = Color(0xFFFFFDF9),
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Serif
-                            )
+                            CameraIcon(tint = colors.bgSolid, size = 11.dp)
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "周远",
+                                text = state.currentDisplayName,
                                 color = colors.text,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Serif
+                                fontFamily = FontFamily.Serif,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(4.dp))
                                     .background(if (isAdmin) colors.accentSoft else colors.chipBg)
-                                    .padding(horizontal = 9.dp, vertical = 2.5.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = if (isAdmin) "管理员" else "书友",
-                                    color = if (isAdmin) colors.accent else colors.text2,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
+                                    text = if (isAdmin) "ADMIN" else "READER",
+                                    color = if (isAdmin) colors.accent else colors.text3,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
+                        if (state.isCloudSignedIn) {
+                            Text(
+                                text = "@${state.currentUsername}",
+                                color = colors.text3,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                         Text(
-                            text = "在慢下来的黄昏里，与旧书重逢。",
+                            text = state.currentMotto.ifBlank { "阅读是对时间的重新切割。" },
                             color = colors.text2,
                             fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Serif
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
 
-        // 双源阅读时长与连续天数（真实 SQLite 本机读时 + 微信读书分桶汇总）
+        // 云端账号状态条（未登录一键登录/注册，已登录一键全量同步）
+        item(key = "cloud-bar") {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (state.isCloudSignedIn) colors.friendSoft else colors.chipBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ServerIcon(
+                                tint = if (state.isCloudSignedIn) colors.friendText else colors.text2,
+                                size = 16.dp
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = if (state.isCloudSignedIn) "已连接云端书房" else "未登录云端账号",
+                                color = colors.text,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (state.isCloudSignedIn) state.serverBaseUrl
+                                else "登录后同步共享书库、进度、划线与共读",
+                                color = colors.text3,
+                                fontSize = 11.sp,
+                                fontFamily = if (state.isCloudSignedIn) FontFamily.Monospace else FontFamily.SansSerif,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (state.isCloudSignedIn) colors.text else colors.accent)
+                            .tapScale {
+                                if (state.isCloudSignedIn) onSyncCloud() else onOpenAuth()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (state.isCloudSignedIn) {
+                                RefreshIcon(tint = colors.bgSolid, size = 12.5.dp)
+                            }
+                            Text(
+                                text = when {
+                                    state.isSyncingCloud -> "同步中"
+                                    state.isCloudSignedIn -> "同步"
+                                    else -> "登录 / 注册"
+                                },
+                                color = if (state.isCloudSignedIn) colors.bgSolid else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 双源阅读统计（Monospace 数值层次）
         item(key = "stats") {
             val stats = state.profileStats
             val totalHours = (stats.localSeconds + stats.wereadSeconds) / 3600f
             val localText = formatShortDuration(stats.localSeconds)
             val wereadText = formatShortDuration(stats.wereadSeconds)
             val annSummary = if (stats.totalNotes > 0) {
-                "${stats.totalAnnotations} 条划线 · ${stats.totalNotes} 想法"
+                "${stats.totalAnnotations} 划线 · ${stats.totalNotes} 想法"
             } else {
-                "已记录 ${stats.totalAnnotations} 条划线"
+                "记录 ${stats.totalAnnotations} 条划线"
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(22.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "TOTAL HOURS",
+                            color = colors.text3,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp
+                        )
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = String.format(Locale.US, "%.1f", totalHours),
                                 color = colors.text,
-                                fontSize = 24.sp,
+                                fontSize = 26.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Serif
+                                fontFamily = FontFamily.Monospace
                             )
-                            Spacer(Modifier.width(2.dp))
-                            Text("h", color = colors.text2, fontSize = 12.5.sp, modifier = Modifier.padding(bottom = 3.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("h", color = colors.text2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 3.dp))
                         }
-                        Text("累计阅读时长", color = colors.text2, fontSize = 12.sp)
                         Text(
                             text = "本机 $localText + 微信 $wereadText",
                             color = colors.text3,
@@ -179,50 +320,59 @@ fun ProfileScreen(
                         )
                     }
                 }
-                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(22.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                GlassCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "STREAK",
+                            color = colors.text3,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp
+                        )
                         Row(verticalAlignment = Alignment.Bottom) {
-                            Text("${stats.streakDays}", color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                            Spacer(Modifier.width(2.dp))
-                            Text("天", color = colors.text2, fontSize = 12.5.sp, modifier = Modifier.padding(bottom = 3.dp))
+                            Text(
+                                text = "${stats.streakDays}",
+                                color = colors.text,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text("d", color = colors.text2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 3.dp))
                         }
-                        Text("连续阅读", color = colors.text2, fontSize = 12.sp)
                         Text(annSummary, color = colors.text3, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
-        // 12 周灯火热力图（真实双源逐日读时）
+        // 12 周阅读矩阵（现代主义方格）
         item(key = "heatmap") {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp)
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("灯火日历", color = colors.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                        Text("近 12 周 · 双源", color = colors.text3, fontSize = 12.sp)
+                        Text("阅读矩阵", color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("12 WEEKS", color = colors.text3, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         for (col in 0 until 12) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 for (row in 0 until 7) {
                                     val lv = state.profileStats.heatmapLevels.getOrElse(col * 7 + row) { 0 }
                                     val cellColor = when (lv) {
                                         1 -> colors.accentSoft
                                         2 -> colors.accent.copy(alpha = 0.42f)
-                                        3 -> colors.accent.copy(alpha = 0.72f)
+                                        3 -> colors.accent.copy(alpha = 0.74f)
                                         4 -> colors.accent
                                         else -> colors.chipBg
                                     }
@@ -230,7 +380,7 @@ fun ProfileScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(4.dp))
+                                            .clip(RoundedCornerShape(2.dp))
                                             .background(cellColor)
                                     )
                                 }
@@ -241,172 +391,96 @@ fun ProfileScreen(
             }
         }
 
-        // 微信读书同步卡（真实配置与连接状态）
+        // 微信读书速览卡
         item(key = "weread") {
             val connected = state.isWeReadConnected
-            val maskedKey = remember(state.wereadApiKey) {
-                val k = state.wereadApiKey.trim()
-                if (k.length <= 8) "••••" else "${k.take(4)}••••${k.takeLast(4)}"
-            }
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp)
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("微信读书同步", color = colors.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                        Row(
+            GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("微信读书桥接", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = state.syncProgressMessage
+                                ?: if (connected) "${state.wereadUserName.ifBlank { "已连接" }} · ${state.wereadLastSyncLabel}"
+                                else "配置 API Key 单向同步读时与划线",
+                            color = colors.text3,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (connected) colors.friendSoft else colors.chipBg)
-                                .padding(horizontal = 9.dp, vertical = 3.5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.chipBg)
+                                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(6.dp))
+                                .tapScale(onOpenWeReadConfig)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
                         ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (connected) colors.friend else colors.text3)
-                            )
+                            Text("配置", color = colors.text2, fontSize = 12.sp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (connected) colors.text else colors.chipBg)
+                                .tapScale(onSyncWeRead)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                        ) {
                             Text(
-                                text = if (connected) "已连接" else "未连接",
-                                color = if (connected) colors.friendText else colors.text3,
-                                fontSize = 11.5.sp,
+                                text = if (state.isSyncingProfile) "同步中" else "同步",
+                                color = if (connected) colors.bgSolid else colors.text,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = if (connected) {
-                                    val who = state.wereadUserName.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-                                    "${who}$maskedKey"
-                                } else "配置微信读书 API Key",
-                                color = colors.text,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = state.syncProgressMessage
-                                    ?: if (connected) "上次同步：${state.wereadLastSyncLabel}"
-                                    else "单向同步读时、进度、划线与书城信息",
-                                color = colors.text3,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.chipBg)
-                                    .border(0.8.dp, colors.glassBorder, CircleShape)
-                                    .tapScale(onOpenWeReadConfig)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text("配置", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (connected) colors.text else colors.chipBg)
-                                    .border(0.8.dp, if (connected) Color.Transparent else colors.glassBorder, CircleShape)
-                                    .tapScale(onSyncWeRead)
-                                    .padding(horizontal = 13.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = if (state.isSyncingProfile) "同步中…" else "同步",
-                                    color = if (connected) colors.bgSolid else colors.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
                         }
                     }
                 }
             }
         }
 
-        // 设置与管理员权限卡
-        item(key = "settings") {
+        // 独立设置入口
+        item(key = "settings-entry") {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp)
+                shape = RoundedCornerShape(16.dp),
+                onClick = onOpenSettings
             ) {
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    if (isAdmin) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tapScale(onOpenRoles)
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("成员与管理员权限", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("决定哪些书友可向书库上传电子书", color = colors.text3, fontSize = 11.5.sp)
-                            }
-                            ChevronRightIcon(tint = colors.text3, size = 16.dp)
-                        }
-                        HorizontalDivider(thickness = 0.7.dp, color = colors.divider)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("默认开启书友共读层", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("阅读正文中显示共读书友的划线与想法", color = colors.text3, fontSize = 11.5.sp)
-                        }
-                        MacSwitch(checked = state.defaultCoreadOn, onCheckedChange = onToggleDefaultCoread)
-                    }
-
-                    HorizontalDivider(thickness = 0.7.dp, color = colors.divider)
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SettingsIcon(tint = colors.text, size = 18.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("个人灯火色", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("应用于进度光环、你的划线与热力图", color = colors.text3, fontSize = 11.5.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            AccentLamp.entries.forEach { lamp ->
-                                val c = lamp.color(colors.isDark)
-                                val active = state.accentLamp == lamp
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .then(if (active) Modifier.border(2.dp, c, CircleShape).padding(3.dp) else Modifier)
-                                        .clip(CircleShape)
-                                        .background(c)
-                                        .tapScale { onSelectAccent(lamp) }
-                                )
-                            }
+                            Text("全部设置与账号管理", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("个人资料 · 密码 · 服务器 · 外观 · 管理员控制台", color = colors.text3, fontSize = 11.5.sp)
                         }
                     }
+                    ChevronRightIcon(tint = colors.text3, size = 16.dp)
                 }
+            }
+        }
+
+        item(key = "splash-hint") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tapScale(onReplaySplash)
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "REPLAY OPENING SEQUENCE",
+                    color = colors.text3.copy(alpha = 0.7f),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.6.sp
+                )
             }
         }
     }
@@ -419,7 +493,7 @@ private fun formatShortDuration(seconds: Long): String = when {
 }
 
 /**
- * 微信读书 API Key 配置与连接验证毛玻璃面板
+ * 微信读书 API Key 配置与连接验证面板
  */
 @Composable
 fun WeReadConfigSheet(
@@ -453,117 +527,60 @@ fun WeReadConfigSheet(
         onDismiss = onDismiss
     ) {
         Text(
-            text = "粘贴你的微信读书 Agent API Key（通常以 wrk- 开头）。连接后仅单向拉取你的阅读时长、进度、划线与想法，同时支持书城封面与元数据刮削。",
+            text = "粘贴微信读书 Agent API Key（通常以 wrk- 开头）。连接后仅单向拉取阅读时长、进度、划线与书城元数据。",
             color = colors.text2,
             fontSize = 12.5.sp,
             lineHeight = 19.sp
         )
-
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("API Key", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.chipBg)
-                    .border(0.8.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                if (apiKey.isEmpty()) {
-                    Text("wrk-xxxxxxxxxxxxxxxx", color = colors.text3, fontSize = 13.5.sp)
-                }
-                BasicTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.text, fontSize = 13.5.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            ModernTextField(value = apiKey, onValueChange = { apiKey = it }, placeholder = "wrk-xxxxxxxxxxxxxxxx", monospace = true)
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (showAdvanced) "隐藏网关地址" else "自定义网关地址（默认官方）",
-                color = colors.text3,
-                fontSize = 11.5.sp,
-                modifier = Modifier.tapScale { showAdvanced = !showAdvanced }.padding(vertical = 2.dp)
-            )
-        }
-
+        Text(
+            text = if (showAdvanced) "隐藏网关地址" else "自定义网关地址（默认官方）",
+            color = colors.text3,
+            fontSize = 11.5.sp,
+            modifier = Modifier.tapScale { showAdvanced = !showAdvanced }
+        )
         if (showAdvanced) {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("Gateway URL", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.chipBg)
-                        .border(0.8.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp)
-                ) {
-                    BasicTextField(
-                        value = gatewayUrl,
-                        onValueChange = { gatewayUrl = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = colors.text, fontSize = 12.5.sp),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
+            ModernTextField(value = gatewayUrl, onValueChange = { gatewayUrl = it }, placeholder = "https://...", monospace = true)
         }
-
         if (!errorMessage.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x1FD15442))
-                    .border(0.6.dp, Color(0x55D15442), RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x16D63E26))
+                    .border(0.75.dp, Color(0x4DD63E26), RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-                Text(errorMessage, color = Color(0xFFD15442), fontSize = 12.sp, lineHeight = 17.sp)
+                Text(errorMessage, color = Color(0xFFD63E26), fontSize = 12.sp)
             }
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (isConnected) {
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(colors.chipBg)
-                        .border(0.8.dp, colors.glassBorder, CircleShape)
+                        .border(0.75.dp, colors.glassBorder, RoundedCornerShape(8.dp))
                         .tapScale(onDisconnect)
-                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("断开", color = Color(0xFFD15442), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    Text("断开", color = Color(0xFFD63E26), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(colors.accent)
                     .tapScale { if (!isTesting) onSaveAndTest(apiKey, gatewayUrl) }
-                    .padding(vertical = 13.dp),
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isTesting) "验证连接中…" else "验证并连接",
-                    color = Color(0xFFFFFDF9),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                Text(if (isTesting) "验证连接中…" else "验证并连接", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -571,7 +588,7 @@ fun WeReadConfigSheet(
 }
 
 /**
- * 成员与管理员权限管理 Bottom Sheet
+ * 成员与管理员权限管理面板
  */
 @Composable
 fun RolesManageSheet(
@@ -589,7 +606,7 @@ fun RolesManageSheet(
         onDismiss = onDismiss
     ) {
         Text(
-            text = "书库中的电子书仅由管理员上传。关闭自己的管理员权限后，书库页将隐藏上传入口。",
+            text = "书库中的电子书仅由管理员上传。关闭管理员权限后，对方书库页将隐藏上传入口。",
             color = colors.text2,
             fontSize = 12.5.sp,
             lineHeight = 19.sp
@@ -598,10 +615,10 @@ fun RolesManageSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(colors.chipBg)
-                    .border(0.6.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
+                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -610,15 +627,13 @@ fun RolesManageSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(if (m.isMe) colors.accent else m.color),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(m.initial, color = Color(0xFFFFFDF8), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-                    }
+                    UserAvatarView(
+                        localPath = m.localAvatarPath,
+                        initial = m.initial,
+                        accent = if (m.isMe) colors.accent else m.color,
+                        sizeDp = 38.dp,
+                        fontSizeSp = 15.sp
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = if (m.isMe) "${m.name}（我）" else m.name,
@@ -626,10 +641,12 @@ fun RolesManageSheet(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
+                        val handle = if (m.username.isNotBlank()) "@${m.username} · " else ""
                         Text(
-                            text = if (m.isAdmin) "管理员 · 可上传书库" else "普通书友",
+                            text = handle + if (m.isAdmin) "管理员" else "成员",
                             color = colors.text3,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }

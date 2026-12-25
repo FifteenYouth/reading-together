@@ -323,3 +323,203 @@ fun CoReadIcon(tint: Color, active: Boolean = false, size: Dp = 18.dp, modifier:
         drawCircle(c, radius = 5.2f * s, center = Offset(14.8f * s, 12f * s), style = stroke)
     }
 }
+
+@Composable
+fun StatsIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawLine(c, Offset(5.5f * s, 19f * s), Offset(5.5f * s, 13f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(12f * s, 19f * s), Offset(12f * s, 6f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(18.5f * s, 19f * s), Offset(18.5f * s, 10f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(3.5f * s, 19f * s), Offset(20.5f * s, 19f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun AppearanceIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawCircle(c, radius = 7.5f * s, center = Offset(12f * s, 12f * s), style = stroke)
+        drawCircle(c, radius = 1.3f * s, center = Offset(9.2f * s, 10f * s))
+        drawCircle(c, radius = 1.3f * s, center = Offset(14.8f * s, 10f * s))
+        drawCircle(c, radius = 1.3f * s, center = Offset(12f * s, 14.8f * s))
+    }
+}
+
+@Composable
+fun LayoutTuneIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawLine(c, Offset(4f * s, 7f * s), Offset(20f * s, 7f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(4f * s, 12f * s), Offset(20f * s, 12f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(4f * s, 17f * s), Offset(20f * s, 17f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawCircle(c, radius = 1.7f * s, center = Offset(9f * s, 7f * s))
+        drawCircle(c, radius = 1.7f * s, center = Offset(15.5f * s, 12f * s))
+        drawCircle(c, radius = 1.7f * s, center = Offset(8f * s, 17f * s))
+    }
+}
+
+@Composable
+fun GridTuneIcon(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawRoundRect(c, Offset(4f * s, 4f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+        drawRoundRect(c, Offset(13.5f * s, 4f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+        drawRoundRect(c, Offset(4f * s, 13.5f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+        drawRoundRect(c, Offset(13.5f * s, 13.5f * s), Size(6.5f * s, 6.5f * s), CornerRadius(1.5f * s), style = stroke)
+    }
+}
+
+@Composable
+fun EyeOffIcon(tint: Color, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        val p = Path().apply {
+            moveTo(3f * s, 12f * s)
+            cubicTo(6f * s, 6.8f * s, 18f * s, 6.8f * s, 21f * s, 12f * s)
+            cubicTo(18f * s, 17.2f * s, 6f * s, 17.2f * s, 3f * s, 12f * s)
+        }
+        drawPath(p, c, style = stroke)
+        drawLine(c, Offset(4.5f * s, 4.5f * s), Offset(19.5f * s, 19.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun FlagSparkIcon(tint: Color, size: Dp = 15.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawLine(c, Offset(6f * s, 20f * s), Offset(6f * s, 4.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        val p = Path().apply {
+            moveTo(6f * s, 5f * s)
+            lineTo(18f * s, 7.5f * s)
+            lineTo(14.5f * s, 11.2f * s)
+            lineTo(18f * s, 14f * s)
+            lineTo(6f * s, 14.5f * s)
+        }
+        drawPath(p, c, style = stroke)
+    }
+}
+
+@Composable
+fun SettingsIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawCircle(c, radius = 3.2f * s, center = Offset(12f * s, 12f * s), style = stroke)
+        drawCircle(c, radius = 7.4f * s, center = Offset(12f * s, 12f * s), style = stroke)
+        drawLine(c, Offset(12f * s, 2.5f * s), Offset(12f * s, 4.6f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(12f * s, 19.4f * s), Offset(12f * s, 21.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(2.5f * s, 12f * s), Offset(4.6f * s, 12f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(19.4f * s, 12f * s), Offset(21.5f * s, 12f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ServerIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawRoundRect(c, Offset(4f * s, 4.5f * s), Size(16f * s, 6f * s), CornerRadius(1.2f * s), style = stroke)
+        drawRoundRect(c, Offset(4f * s, 13.5f * s), Size(16f * s, 6f * s), CornerRadius(1.2f * s), style = stroke)
+        drawCircle(c, radius = 1f * s, center = Offset(8f * s, 7.5f * s))
+        drawCircle(c, radius = 1f * s, center = Offset(8f * s, 16.5f * s))
+        drawLine(c, Offset(12f * s, 7.5f * s), Offset(17f * s, 7.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(12f * s, 16.5f * s), Offset(17f * s, 16.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun LogoutIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        val p = Path().apply {
+            moveTo(9.5f * s, 4.5f * s)
+            lineTo(5f * s, 4.5f * s)
+            lineTo(5f * s, 19.5f * s)
+            lineTo(9.5f * s, 19.5f * s)
+        }
+        drawPath(p, c, style = stroke)
+        drawLine(c, Offset(9.5f * s, 12f * s), Offset(20f * s, 12f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        val arrow = Path().apply {
+            moveTo(15.5f * s, 7.8f * s)
+            lineTo(20f * s, 12f * s)
+            lineTo(15.5f * s, 16.2f * s)
+        }
+        drawPath(arrow, c, style = stroke)
+    }
+}
+
+@Composable
+fun KeyIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawCircle(c, radius = 4f * s, center = Offset(8f * s, 14f * s), style = stroke)
+        drawLine(c, Offset(11f * s, 11f * s), Offset(19.5f * s, 4.5f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(c, Offset(16.5f * s, 6.8f * s), Offset(19.2f * s, 9.6f * s), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun CameraIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawRoundRect(c, Offset(3.5f * s, 7f * s), Size(17f * s, 12.5f * s), CornerRadius(1.8f * s), style = stroke)
+        val top = Path().apply {
+            moveTo(8f * s, 7f * s)
+            lineTo(9.8f * s, 4.5f * s)
+            lineTo(14.2f * s, 4.5f * s)
+            lineTo(16f * s, 7f * s)
+        }
+        drawPath(top, c, style = stroke)
+        drawCircle(c, radius = 3.2f * s, center = Offset(12f * s, 13.2f * s), style = stroke)
+    }
+}
+
+@Composable
+fun RotateRightIcon(tint: Color, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawArc(
+            color = c,
+            startAngle = -65f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(4.5f * s, 4.5f * s),
+            size = Size(15f * s, 15f * s),
+            style = stroke
+        )
+        val arrow = Path().apply {
+            moveTo(15f * s, 3f * s)
+            lineTo(18.5f * s, 6.2f * s)
+            lineTo(14.5f * s, 8.6f * s)
+        }
+        drawPath(arrow, c, style = stroke)
+    }
+}
+
+@Composable
+fun RefreshIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        drawArc(c, startAngle = -35f, sweepAngle = 240f, useCenter = false, topLeft = Offset(4.5f * s, 4.5f * s), size = Size(15f * s, 15f * s), style = stroke)
+        val p1 = Path().apply {
+            moveTo(16.2f * s, 4.2f * s)
+            lineTo(19.4f * s, 7.6f * s)
+            lineTo(15.2f * s, 8.6f * s)
+        }
+        drawPath(p1, c, style = stroke)
+    }
+}
+
+@Composable
+fun CheckIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        val p = Path().apply {
+            moveTo(5f * s, 12.5f * s)
+            lineTo(10f * s, 17.5f * s)
+            lineTo(19.5f * s, 6.8f * s)
+        }
+        drawPath(p, c, style = stroke)
+    }
+}
+
+@Composable
+fun ShieldIcon(tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    DengyeIcon(tint = tint, size = size, modifier = modifier) { s, stroke, c ->
+        val p = Path().apply {
+            moveTo(12f * s, 3.5f * s)
+            lineTo(19.5f * s, 6.2f * s)
+            lineTo(18.5f * s, 13.5f * s)
+            cubicTo(17.8f * s, 17f * s, 15.2f * s, 19.5f * s, 12f * s, 21f * s)
+            cubicTo(8.8f * s, 19.5f * s, 6.2f * s, 17f * s, 5.5f * s, 13.5f * s)
+            lineTo(4.5f * s, 6.2f * s)
+            close()
+        }
+        drawPath(p, c, style = stroke)
+    }
+}

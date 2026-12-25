@@ -1,0 +1,28 @@
+services:
+  dengye-api:
+    build: .
+    container_name: dengye-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${BIND_PORT:-8787}:8787"
+    volumes:
+      # 全部可变数据集中在宿主机单一目录，换服务器只需打包搬走这一份！
+      - ${DENGYE_DATA_DIR:-/opt/dengye-data}:/data
+
+  # 可选：绑定域名后启用 `docker compose --profile https up -d`，自动签发与续签 HTTPS 证书
+  caddy:
+    image: caddy:2-alpine
+    container_name: dengye-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DENGYE_DATA_DIR:-/opt/dengye-data}/caddy_data:/data
+      - ${DENGYE_DATA_DIR:-/opt/dengye-data}/caddy_config:/config
+    depends_on:
+      - dengye-api

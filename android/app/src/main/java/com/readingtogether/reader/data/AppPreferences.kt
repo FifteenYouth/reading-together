@@ -6,8 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.ui.theme.AccentLamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -18,18 +20,49 @@ data class StoredPrefs(
     val isDark: Boolean = false,
     val accent: AccentLamp = AccentLamp.MAPLE,
     val shelfViewMode: String = "grid",
+    val shelfColumns: Int = 3,
+    val shelfVisibleRows: Int = 3,
+    val shelfSortBy: String = "recent",
+    val shelfHideHero: Boolean = false,
+    val shelfHideCoreadBanner: Boolean = false,
+    val shelfHideCoverMeta: Boolean = false,
+    val hiddenBookIds: Set<String> = emptySet(),
     val defaultCoreadOn: Boolean = true,
     val isAdmin: Boolean = true,
     val readerFontSizeSp: Float = 18.5f,
     val readerLineHeight: Float = 1.9f,
+    val readerParagraphSpacingDp: Float = 8f,
+    val readerHorizontalMarginDp: Float = 24f,
+    val readerVerticalMarginDp: Float = 14f,
     val readerFontKey: String = "serif",
     val readerQuoteFontKey: String = "kai",
+    val readerCustomFontPath: String? = null,
+    val readerCustomFontName: String = "",
     val readerPaperKey: String = "paper",
+    val readerCustomBgPath: String? = null,
+    val readerCustomBgDarkMode: Boolean = false,
+    val readerCustomBgScrimAlpha: Float = 0.28f,
     val readerTurnMode: String = "simulation",
+    val readerShowHeader: Boolean = true,
+    val readerHeaderLeft: String = "chapter",
+    val readerHeaderRight: String = "book",
+    val readerShowFooter: Boolean = true,
+    val readerFooterLeft: String = "percent",
+    val readerFooterCenter: String = "page",
+    val readerFooterRight: String = "time",
+    val readerPageNumberMode: String = "chapter_total",
     val wereadApiKey: String = "",
     val wereadGatewayUrl: String = DEFAULT_WEREAD_GATEWAY,
     val wereadUserName: String = "",
-    val wereadLastSyncLabel: String = "尚未同步"
+    val wereadLastSyncLabel: String = "尚未同步",
+    val serverBaseUrl: String = "",
+    val authToken: String = "",
+    val currentUserId: String = "",
+    val currentUsername: String = "",
+    val currentDisplayName: String = "周远",
+    val currentMotto: String = "阅读是对时间的重新切割。",
+    val currentAvatarUrl: String = "",
+    val localAvatarPath: String = ""
 ) {
     companion object {
         const val DEFAULT_WEREAD_GATEWAY = "https://i.weread.qq.com/api/agent/gateway"
@@ -41,38 +74,102 @@ class AppPreferences(private val context: Context) {
         val IS_DARK = booleanPreferencesKey("is_dark")
         val ACCENT = stringPreferencesKey("accent")
         val SHELF_MODE = stringPreferencesKey("shelf_mode")
+        val SHELF_COLUMNS = intPreferencesKey("shelf_columns")
+        val SHELF_VISIBLE_ROWS = intPreferencesKey("shelf_visible_rows")
+        val SHELF_SORT_BY = stringPreferencesKey("shelf_sort_by")
+        val SHELF_HIDE_HERO = booleanPreferencesKey("shelf_hide_hero")
+        val SHELF_HIDE_COREAD_BANNER = booleanPreferencesKey("shelf_hide_coread_banner")
+        val SHELF_HIDE_COVER_META = booleanPreferencesKey("shelf_hide_cover_meta")
+        val HIDDEN_BOOK_IDS = stringPreferencesKey("hidden_book_ids_csv")
         val COREAD_ON = booleanPreferencesKey("default_coread_on")
         val IS_ADMIN = booleanPreferencesKey("is_admin")
         val READER_FONT_SIZE = floatPreferencesKey("reader_font_size_sp")
         val READER_LINE_HEIGHT = floatPreferencesKey("reader_line_height")
+        val READER_PARA_SPACING = floatPreferencesKey("reader_para_spacing_dp")
+        val READER_H_MARGIN = floatPreferencesKey("reader_h_margin_dp")
+        val READER_V_MARGIN = floatPreferencesKey("reader_v_margin_dp")
         val READER_FONT_KEY = stringPreferencesKey("reader_font_key")
         val READER_QUOTE_FONT_KEY = stringPreferencesKey("reader_quote_font_key")
+        val READER_CUSTOM_FONT_PATH = stringPreferencesKey("reader_custom_font_path")
+        val READER_CUSTOM_FONT_NAME = stringPreferencesKey("reader_custom_font_name")
         val READER_PAPER_KEY = stringPreferencesKey("reader_paper_key")
+        val READER_CUSTOM_BG_PATH = stringPreferencesKey("reader_custom_bg_path")
+        val READER_CUSTOM_BG_DARK = booleanPreferencesKey("reader_custom_bg_dark")
+        val READER_CUSTOM_BG_SCRIM = floatPreferencesKey("reader_custom_bg_scrim")
         val READER_TURN_MODE = stringPreferencesKey("reader_turn_mode")
+        val READER_SHOW_HEADER = booleanPreferencesKey("reader_show_header")
+        val READER_HEADER_LEFT = stringPreferencesKey("reader_header_left")
+        val READER_HEADER_RIGHT = stringPreferencesKey("reader_header_right")
+        val READER_SHOW_FOOTER = booleanPreferencesKey("reader_show_footer")
+        val READER_FOOTER_LEFT = stringPreferencesKey("reader_footer_left")
+        val READER_FOOTER_CENTER = stringPreferencesKey("reader_footer_center")
+        val READER_FOOTER_RIGHT = stringPreferencesKey("reader_footer_right")
+        val READER_PAGE_NUM_MODE = stringPreferencesKey("reader_page_num_mode")
         val WEREAD_API_KEY = stringPreferencesKey("weread_api_key")
         val WEREAD_GATEWAY_URL = stringPreferencesKey("weread_gateway_url")
         val WEREAD_USER_NAME = stringPreferencesKey("weread_user_name")
         val WEREAD_LAST_SYNC_LABEL = stringPreferencesKey("weread_last_sync_label")
+        val SERVER_BASE_URL = stringPreferencesKey("server_base_url")
+        val AUTH_TOKEN = stringPreferencesKey("auth_token")
+        val CURRENT_USER_ID = stringPreferencesKey("current_user_id")
+        val CURRENT_USERNAME = stringPreferencesKey("current_username")
+        val CURRENT_DISPLAY_NAME = stringPreferencesKey("current_display_name")
+        val CURRENT_MOTTO = stringPreferencesKey("current_motto")
+        val CURRENT_AVATAR_URL = stringPreferencesKey("current_avatar_url")
+        val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
     }
 
     val prefsFlow: Flow<StoredPrefs> = context.dengyeDataStore.data.map { p ->
+        val hiddenCsv = p[Keys.HIDDEN_BOOK_IDS].orEmpty()
+        val hiddenSet = hiddenCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         StoredPrefs(
             isDark = p[Keys.IS_DARK] ?: false,
             accent = AccentLamp.fromKey(p[Keys.ACCENT]),
             shelfViewMode = p[Keys.SHELF_MODE] ?: "grid",
+            shelfColumns = (p[Keys.SHELF_COLUMNS] ?: 3).coerceIn(2, 5),
+            shelfVisibleRows = (p[Keys.SHELF_VISIBLE_ROWS] ?: 3).coerceIn(2, 4),
+            shelfSortBy = p[Keys.SHELF_SORT_BY] ?: "recent",
+            shelfHideHero = p[Keys.SHELF_HIDE_HERO] ?: false,
+            shelfHideCoreadBanner = p[Keys.SHELF_HIDE_COREAD_BANNER] ?: false,
+            shelfHideCoverMeta = p[Keys.SHELF_HIDE_COVER_META] ?: false,
+            hiddenBookIds = hiddenSet,
             defaultCoreadOn = p[Keys.COREAD_ON] ?: true,
             isAdmin = p[Keys.IS_ADMIN] ?: true,
-            readerFontSizeSp = p[Keys.READER_FONT_SIZE] ?: 18.5f,
-            readerLineHeight = p[Keys.READER_LINE_HEIGHT] ?: 1.9f,
+            readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18.5f).coerceIn(12f, 32f),
+            readerLineHeight = (p[Keys.READER_LINE_HEIGHT] ?: 1.9f).coerceIn(1.2f, 2.8f),
+            readerParagraphSpacingDp = (p[Keys.READER_PARA_SPACING] ?: 8f).coerceIn(0f, 24f),
+            readerHorizontalMarginDp = (p[Keys.READER_H_MARGIN] ?: 24f).coerceIn(8f, 56f),
+            readerVerticalMarginDp = (p[Keys.READER_V_MARGIN] ?: 14f).coerceIn(8f, 64f),
             readerFontKey = p[Keys.READER_FONT_KEY] ?: "serif",
             readerQuoteFontKey = p[Keys.READER_QUOTE_FONT_KEY] ?: "kai",
+            readerCustomFontPath = p[Keys.READER_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() },
+            readerCustomFontName = p[Keys.READER_CUSTOM_FONT_NAME].orEmpty(),
             readerPaperKey = p[Keys.READER_PAPER_KEY] ?: "paper",
+            readerCustomBgPath = p[Keys.READER_CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
+            readerCustomBgDarkMode = p[Keys.READER_CUSTOM_BG_DARK] ?: false,
+            readerCustomBgScrimAlpha = (p[Keys.READER_CUSTOM_BG_SCRIM] ?: 0.28f).coerceIn(0.05f, 0.85f),
             readerTurnMode = p[Keys.READER_TURN_MODE] ?: "simulation",
+            readerShowHeader = p[Keys.READER_SHOW_HEADER] ?: true,
+            readerHeaderLeft = p[Keys.READER_HEADER_LEFT] ?: "chapter",
+            readerHeaderRight = p[Keys.READER_HEADER_RIGHT] ?: "book",
+            readerShowFooter = p[Keys.READER_SHOW_FOOTER] ?: true,
+            readerFooterLeft = p[Keys.READER_FOOTER_LEFT] ?: "percent",
+            readerFooterCenter = p[Keys.READER_FOOTER_CENTER] ?: "page",
+            readerFooterRight = p[Keys.READER_FOOTER_RIGHT] ?: "time",
+            readerPageNumberMode = p[Keys.READER_PAGE_NUM_MODE] ?: "chapter_total",
             wereadApiKey = p[Keys.WEREAD_API_KEY] ?: "",
             wereadGatewayUrl = p[Keys.WEREAD_GATEWAY_URL]?.takeIf { it.isNotBlank() }
                 ?: StoredPrefs.DEFAULT_WEREAD_GATEWAY,
             wereadUserName = p[Keys.WEREAD_USER_NAME] ?: "",
-            wereadLastSyncLabel = p[Keys.WEREAD_LAST_SYNC_LABEL] ?: "尚未同步"
+            wereadLastSyncLabel = p[Keys.WEREAD_LAST_SYNC_LABEL] ?: "尚未同步",
+            serverBaseUrl = p[Keys.SERVER_BASE_URL] ?: "",
+            authToken = p[Keys.AUTH_TOKEN] ?: "",
+            currentUserId = p[Keys.CURRENT_USER_ID] ?: "",
+            currentUsername = p[Keys.CURRENT_USERNAME] ?: "",
+            currentDisplayName = p[Keys.CURRENT_DISPLAY_NAME]?.takeIf { it.isNotBlank() } ?: "周远",
+            currentMotto = p[Keys.CURRENT_MOTTO] ?: "阅读是对时间的重新切割。",
+            currentAvatarUrl = p[Keys.CURRENT_AVATAR_URL] ?: "",
+            localAvatarPath = p[Keys.LOCAL_AVATAR_PATH] ?: ""
         )
     }
 
@@ -88,6 +185,30 @@ class AppPreferences(private val context: Context) {
         context.dengyeDataStore.edit { it[Keys.SHELF_MODE] = mode }
     }
 
+    suspend fun saveShelfLayout(
+        columns: Int,
+        visibleRows: Int,
+        sortBy: String,
+        hideHero: Boolean,
+        hideCoreadBanner: Boolean,
+        hideCoverMeta: Boolean
+    ) {
+        context.dengyeDataStore.edit {
+            it[Keys.SHELF_COLUMNS] = columns.coerceIn(2, 5)
+            it[Keys.SHELF_VISIBLE_ROWS] = visibleRows.coerceIn(2, 4)
+            it[Keys.SHELF_SORT_BY] = sortBy
+            it[Keys.SHELF_HIDE_HERO] = hideHero
+            it[Keys.SHELF_HIDE_COREAD_BANNER] = hideCoreadBanner
+            it[Keys.SHELF_HIDE_COVER_META] = hideCoverMeta
+        }
+    }
+
+    suspend fun setHiddenBookIds(ids: Set<String>) {
+        context.dengyeDataStore.edit {
+            it[Keys.HIDDEN_BOOK_IDS] = ids.joinToString(",")
+        }
+    }
+
     suspend fun setDefaultCoreadOn(value: Boolean) {
         context.dengyeDataStore.edit { it[Keys.COREAD_ON] = value }
     }
@@ -96,28 +217,31 @@ class AppPreferences(private val context: Context) {
         context.dengyeDataStore.edit { it[Keys.IS_ADMIN] = value }
     }
 
-    suspend fun setReaderFontSize(value: Float) {
-        context.dengyeDataStore.edit { it[Keys.READER_FONT_SIZE] = value }
-    }
-
-    suspend fun setReaderLineHeight(value: Float) {
-        context.dengyeDataStore.edit { it[Keys.READER_LINE_HEIGHT] = value }
-    }
-
-    suspend fun setReaderFontKey(value: String) {
-        context.dengyeDataStore.edit { it[Keys.READER_FONT_KEY] = value }
-    }
-
-    suspend fun setReaderQuoteFontKey(value: String) {
-        context.dengyeDataStore.edit { it[Keys.READER_QUOTE_FONT_KEY] = value }
-    }
-
-    suspend fun setReaderPaperKey(value: String) {
-        context.dengyeDataStore.edit { it[Keys.READER_PAPER_KEY] = value }
-    }
-
-    suspend fun setReaderTurnMode(value: String) {
-        context.dengyeDataStore.edit { it[Keys.READER_TURN_MODE] = value }
+    suspend fun saveReaderTypography(config: ReaderTypographyConfig) {
+        context.dengyeDataStore.edit {
+            it[Keys.READER_FONT_SIZE] = config.fontSizeSp.coerceIn(12f, 32f)
+            it[Keys.READER_LINE_HEIGHT] = config.lineHeightMultiplier.coerceIn(1.2f, 2.8f)
+            it[Keys.READER_PARA_SPACING] = config.paragraphSpacingDp.coerceIn(0f, 24f)
+            it[Keys.READER_H_MARGIN] = config.horizontalMarginDp.coerceIn(8f, 56f)
+            it[Keys.READER_V_MARGIN] = config.verticalMarginDp.coerceIn(8f, 64f)
+            it[Keys.READER_FONT_KEY] = config.font.key
+            it[Keys.READER_QUOTE_FONT_KEY] = config.quoteFont.key
+            if (config.customFontPath != null) it[Keys.READER_CUSTOM_FONT_PATH] = config.customFontPath else it.remove(Keys.READER_CUSTOM_FONT_PATH)
+            it[Keys.READER_CUSTOM_FONT_NAME] = config.customFontName
+            it[Keys.READER_PAPER_KEY] = config.paper.key
+            if (config.customBgImagePath != null) it[Keys.READER_CUSTOM_BG_PATH] = config.customBgImagePath else it.remove(Keys.READER_CUSTOM_BG_PATH)
+            it[Keys.READER_CUSTOM_BG_DARK] = config.customBgDarkMode
+            it[Keys.READER_CUSTOM_BG_SCRIM] = config.customBgScrimAlpha
+            it[Keys.READER_TURN_MODE] = config.turnMode.key
+            it[Keys.READER_SHOW_HEADER] = config.showHeader
+            it[Keys.READER_HEADER_LEFT] = config.headerLeft.key
+            it[Keys.READER_HEADER_RIGHT] = config.headerRight.key
+            it[Keys.READER_SHOW_FOOTER] = config.showFooter
+            it[Keys.READER_FOOTER_LEFT] = config.footerLeft.key
+            it[Keys.READER_FOOTER_CENTER] = config.footerCenter.key
+            it[Keys.READER_FOOTER_RIGHT] = config.footerRight.key
+            it[Keys.READER_PAGE_NUM_MODE] = config.pageNumberMode.key
+        }
     }
 
     suspend fun setWeReadConfig(apiKey: String, gatewayUrl: String, userName: String) {
@@ -138,6 +262,55 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.WEREAD_API_KEY)
             it.remove(Keys.WEREAD_USER_NAME)
             it[Keys.WEREAD_LAST_SYNC_LABEL] = "尚未同步"
+        }
+    }
+
+    suspend fun setServerBaseUrl(url: String) {
+        context.dengyeDataStore.edit {
+            it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/')
+        }
+    }
+
+    suspend fun saveAuthSession(
+        token: String,
+        userId: String,
+        username: String,
+        displayName: String,
+        motto: String,
+        avatarUrl: String,
+        isAdmin: Boolean
+    ) {
+        context.dengyeDataStore.edit {
+            it[Keys.AUTH_TOKEN] = token
+            it[Keys.CURRENT_USER_ID] = userId
+            it[Keys.CURRENT_USERNAME] = username
+            it[Keys.CURRENT_DISPLAY_NAME] = displayName.ifBlank { username }
+            it[Keys.CURRENT_MOTTO] = motto
+            it[Keys.CURRENT_AVATAR_URL] = avatarUrl
+            it[Keys.IS_ADMIN] = isAdmin
+        }
+    }
+
+    suspend fun updateCachedProfile(
+        displayName: String? = null,
+        motto: String? = null,
+        avatarUrl: String? = null,
+        localAvatarPath: String? = null
+    ) {
+        context.dengyeDataStore.edit {
+            if (displayName != null) it[Keys.CURRENT_DISPLAY_NAME] = displayName
+            if (motto != null) it[Keys.CURRENT_MOTTO] = motto
+            if (avatarUrl != null) it[Keys.CURRENT_AVATAR_URL] = avatarUrl
+            if (localAvatarPath != null) it[Keys.LOCAL_AVATAR_PATH] = localAvatarPath
+        }
+    }
+
+    suspend fun clearAuthSession() {
+        context.dengyeDataStore.edit {
+            it.remove(Keys.AUTH_TOKEN)
+            it.remove(Keys.CURRENT_USER_ID)
+            it.remove(Keys.CURRENT_USERNAME)
+            it.remove(Keys.CURRENT_AVATAR_URL)
         }
     }
 }
