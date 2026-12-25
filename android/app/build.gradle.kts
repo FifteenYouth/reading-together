@@ -12,6 +12,32 @@ plugins {
 val isolatedPreview = providers.gradleProperty("isolatedPreview").orNull?.toBoolean() == true
 val previewSuffix = providers.gradleProperty("previewSuffix").orElse(".preview").get()
 val previewUpdateChannel = providers.gradleProperty("previewUpdateChannel").orNull?.toBoolean() == true
+// CI can exercise the real preview manifest, app id and feature flag in
+// Robolectric, without receiving the release signing material. It cannot use
+// this option to package or publish an APK; runtime certificate verification
+// remains unchanged.
+val previewChannelTestsOnly = providers.gradleProperty("previewChannelTestsOnly").orNull?.toBoolean() == true
+// Gradle preserves task-specific --tests arguments in taskNames. Permit only
+// this task and the known startup regression filters, never a second task.
+val startupTestTaskArgs = gradle.startParameter.taskNames
+val startupFilters = setOf("*PreviewChannelStartupTest", "*PreviewUpdaterStartupTest")
+val onlyStartupTestTask = startupTestTaskArgs.firstOrNull() == ":app:testPreviewUnitTest" &&
+    startupTestTaskArgs.drop(1).chunked(2).all { args ->
+        args.size == 2 && args[0] == "--tests" && args[1] in startupFilters
+    }
+require(!previewChannelTestsOnly || (previewUpdateChannel && onlyStartupTestTask)) {
+    "previewChannelTestsOnly is restricted to the explicit :app:testPreviewUnitTest task and startup test filters"
+}
+if (previewChannelTestsOnly) {
+    gradle.taskGraph.whenReady {
+        require(allTasks.none { task -> task.path in setOf(
+            ":app:assemblePreview", ":app:packagePreview", ":app:bundlePreview", ":app:installPreview",
+            ":app:signPreviewBundle") }) {
+            "Test-only preview channel cannot generate an installable application package"
+        }
+    }
+}
+val robolectricSdkDir = providers.gradleProperty("robolectricSdkDir").orNull
 require(!previewUpdateChannel || (isolatedPreview && previewSuffix == ".preview3")) {
     "The public tester update channel requires -PisolatedPreview=true -PpreviewSuffix=.preview3"
 }
@@ -25,15 +51,15 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 7
+        versionName = "0.2.5"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        if (previewUpdateChannel) {
+        if (previewUpdateChannel && !previewChannelTestsOnly) {
             create("testerChannel") {
                 // Continuity with the V5 tester install is required. Never create
                 // or silently substitute a new keystore for a published update.
@@ -79,7 +105,7 @@ android {
             }
             isDebuggable = false
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName(if (previewUpdateChannel) "testerChannel" else "debug")
+            signingConfig = signingConfigs.getByName(if (previewUpdateChannel && !previewChannelTestsOnly) "testerChannel" else "debug")
             buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", previewUpdateChannel.toString())
             matchingFallbacks += listOf("release", "debug")
         }
@@ -102,6 +128,12 @@ android {
         unitTests.all {
             it.maxHeapSize = "1250m"
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            // The workflow verifies exact preinstrumented SDK bytes first; no
+            // per-test Maven resolver storm or network lookup during tests.
+            if (robolectricSdkDir != null) {
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", file(robolectricSdkDir).absolutePath)
+            }
         }
     }
 

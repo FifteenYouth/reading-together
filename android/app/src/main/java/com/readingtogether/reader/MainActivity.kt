@@ -10,6 +10,7 @@ import androidx.compose.material3.TextButton
 import android.animation.ValueAnimator
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.MotionEvent
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -103,12 +104,26 @@ import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 class MainActivity : ComponentActivity() {
     private val viewModel: ReaderViewModel by viewModels()
 
-    // Production and all other review APKs never initialize the update controller.
-    private val previewUpdater by lazy(LazyThreadSafetyMode.NONE) {
-        if (BuildConfig.PREVIEW_UPDATE_CHANNEL && packageName == "com.readingtogether.reader.preview3") {
-            PreviewUpdater.get(applicationContext)
-        } else null
+    // Initialize the optional updater at most once, after Activity creation. A
+    // platform/installer error must not retry on every focus or input event.
+    private var previewUpdater by mutableStateOf<PreviewUpdater?>(null)
+
+    private fun abandonPreviewForThisActivity(failure: Throwable) {
+        val failed = previewUpdater
+        previewUpdater = null // The live commit barrier closes before any cleanup.
+        Log.w("VresoPreview", "Update controller unavailable: ${failure.javaClass.simpleName}")
+        if (failed != null) {
+            tryPreviewOperation({}, { failed.setCommitGuard(null) })
+            tryPreviewOperation({}, { failed.setEnvironment(foreground = false, safeIdle = false) })
+        }
     }
+
+    private fun withPreviewUpdater(action: (PreviewUpdater) -> Unit) {
+        previewUpdater?.let { updater ->
+            tryPreviewOperation(::abandonPreviewForThisActivity) { action(updater) }
+        }
+    }
+
     private var previewResumed by mutableStateOf(false)
     private var previewFocused by mutableStateOf(false)
     private var previewTouchDown by mutableStateOf(false)
@@ -116,10 +131,10 @@ class MainActivity : ComponentActivity() {
     private var previewInteractionEpoch by mutableIntStateOf(0)
 
     private fun previewRuntimeReady(): Boolean =
-        previewResumed && previewFocused && !previewTouchDown && !previewKeyDown && hasWindowFocus()
+        previewUpdater != null && previewResumed && previewFocused && !previewTouchDown && !previewKeyDown && hasWindowFocus()
 
     private fun closePreviewIdleGate() {
-        previewUpdater?.setEnvironment(foreground = previewResumed, safeIdle = false)
+        withPreviewUpdater { it.setEnvironment(foreground = previewResumed, safeIdle = false) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -162,8 +177,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ReaderCrashReceipt.install(applicationContext)
+        if (BuildConfig.PREVIEW_UPDATE_CHANNEL && packageName == "com.readingtogether.reader.preview3") {
+            previewUpdater = tryPreviewOperation(::abandonPreviewForThisActivity) {
+                PreviewUpdater.get(applicationContext).takeIf { it.state.value.eligible }
+            }
+        }
         val previousError = ReaderCrashReceipt.read(applicationContext)
-        requestHighRefreshRate()
         enableEdgeToEdge()
         // Keep the branded motion for real cold launches only. Opening a book
         // from a file manager or restoring an Activity does not show it again.
@@ -207,6 +226,7 @@ class MainActivity : ComponentActivity() {
                     previewReady = previewRuntimeReady(),
                     previewInteractionEpoch = previewInteractionEpoch,
                     previewRuntimeGuard = ::previewRuntimeReady,
+                    onPreviewFailure = ::abandonPreviewForThisActivity,
                     outsideDialogOpen = receipt != null
                 )
                 if (receipt != null) {
@@ -271,35 +291,52 @@ class MainActivity : ComponentActivity() {
         previewResumed = false
         previewTouchDown = false
         previewKeyDown = false
-        previewUpdater?.setEnvironment(foreground = false, safeIdle = false)
+        withPreviewUpdater { it.setEnvironment(foreground = false, safeIdle = false) }
         super.onPause()
     }
 
     override fun onDestroy() {
-        previewUpdater?.setEnvironment(foreground = false, safeIdle = false)
-        previewUpdater?.setCommitGuard(null)
+        val updater = previewUpdater
+        previewUpdater = null
+        if (updater != null) {
+            tryPreviewOperation(::abandonPreviewForThisActivity) { updater.setCommitGuard(null) }
+            tryPreviewOperation(::abandonPreviewForThisActivity) { updater.setEnvironment(foreground = false, safeIdle = false) }
+        }
         super.onDestroy()
     }
 
     private fun requestHighRefreshRate() {
-        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display
-        } else {
+        // A preferred refresh rate is a hint, not a startup requirement.
+        // Display association can be absent during Activity/window creation or
+        // on virtual/secondary displays, including the test platform.
+        try {
+            val activityDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try { display } catch (_: UnsupportedOperationException) { null }
+            } else null
             @Suppress("DEPRECATION")
-            windowManager.defaultDisplay
-        } ?: return
+            val currentDisplay = activityDisplay ?: windowManager.defaultDisplay ?: return
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return
 
-        val currentMode = currentDisplay.mode
-        val bestMode = currentDisplay.supportedModes
-            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-            .maxByOrNull { it.refreshRate }
-            ?: return
-
-        val params = window.attributes
-        params.preferredDisplayModeId = bestMode.modeId
-        params.preferredRefreshRate = bestMode.refreshRate
-        window.attributes = params
+            val params = window.attributes
+            params.preferredDisplayModeId = bestMode.modeId
+            params.preferredRefreshRate = bestMode.refreshRate
+            window.attributes = params
+        } catch (failure: RuntimeException) {
+            Log.w("VresoDisplay", "Preferred refresh-rate hint unavailable: ${failure.javaClass.simpleName}")
+        }
     }
+}
+
+/** Only failures of the optional updater are isolated, never the reader or UI. */
+internal fun <T> tryPreviewOperation(onFailure: (Throwable) -> Unit, action: () -> T): T? {
+    return try { action() }
+    catch (cancelled: CancellationException) { throw cancelled }
+    catch (failure: Exception) { onFailure(failure); null }
+    catch (failure: LinkageError) { onFailure(failure); null }
 }
 
 @Composable
@@ -311,6 +348,7 @@ private fun DengyeApp(
     previewReady: Boolean,
     previewInteractionEpoch: Int,
     previewRuntimeGuard: () -> Boolean,
+    onPreviewFailure: (Throwable) -> Unit,
     outsideDialogOpen: Boolean
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -386,12 +424,18 @@ private fun DengyeApp(
         previewUpdateUiIsIdle(state, updatePageVisible)
 
     DisposableEffect(previewUpdater) {
-        previewUpdater?.setCommitGuard {
-            previewUiGuard() && !viewModel.previewLocalWritesPending()
+        tryPreviewOperation(onPreviewFailure) {
+            previewUpdater?.setCommitGuard {
+                previewUiGuard() && !viewModel.previewLocalWritesPending()
+            }
         }
         onDispose {
-            previewUpdater?.setEnvironment(foreground = false, safeIdle = false)
-            previewUpdater?.setCommitGuard(null)
+            tryPreviewOperation(onPreviewFailure) {
+                previewUpdater?.setCommitGuard(null)
+            }
+            tryPreviewOperation(onPreviewFailure) {
+                previewUpdater?.setEnvironment(foreground = false, safeIdle = false)
+            }
         }
     }
     val lastCandidate = remember { booleanArrayOf(false) }
@@ -399,19 +443,24 @@ private fun DengyeApp(
         // Close immediately on an eligibility transition; never pump the
         // update controller on each progress/frame recomposition while reading.
         if (lastCandidate[0] && !eligibleNow) {
-            previewUpdater?.setEnvironment(foreground = previewResumed, safeIdle = false)
+            tryPreviewOperation(onPreviewFailure) {
+                previewUpdater?.setEnvironment(foreground = previewResumed, safeIdle = false)
+            }
         }
         lastCandidate[0] = eligibleNow
     }
     LaunchedEffect(previewUpdater, previewResumed, eligibleNow, previewInteractionEpoch) {
         val updater = previewUpdater ?: return@LaunchedEffect
-        updater.setEnvironment(foreground = previewResumed, safeIdle = false)
-        if (!eligibleNow) return@LaunchedEffect
+        if (tryPreviewOperation(onPreviewFailure) {
+            updater.setEnvironment(foreground = previewResumed, safeIdle = false)
+        } == null || !eligibleNow) return@LaunchedEffect
         var safe = false
         while (previewUiGuard()) {
             if (!safe || viewModel.previewLocalWritesPending()) {
                 if (safe) {
-                    updater.setEnvironment(foreground = true, safeIdle = false)
+                    if (tryPreviewOperation(onPreviewFailure) {
+                        updater.setEnvironment(foreground = true, safeIdle = false)
+                    } == null) return@LaunchedEffect
                     safe = false
                 }
                 // A quiet window first; then wait only on writes already underway.
@@ -419,13 +468,17 @@ private fun DengyeApp(
                 if (!previewUiGuard()) break
                 if (viewModel.awaitPreviewLocalIdle() && previewUiGuard() &&
                     !viewModel.previewLocalWritesPending()) {
-                    updater.setEnvironment(foreground = true, safeIdle = true)
+                    if (tryPreviewOperation(onPreviewFailure) {
+                        updater.setEnvironment(foreground = true, safeIdle = true)
+                    } == null) return@LaunchedEffect
                     safe = true
                 }
             }
             delay(1000L)
         }
-        if (safe) updater.setEnvironment(foreground = previewResumed, safeIdle = false)
+        if (safe) tryPreviewOperation(onPreviewFailure) {
+            updater.setEnvironment(foreground = previewResumed, safeIdle = false)
+        }
     }
 
     LaunchedEffect(pagerState.settledPage) {

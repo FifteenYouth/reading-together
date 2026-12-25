@@ -123,7 +123,9 @@ fun LibraryScreen(
     val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
     val captured = if (captureBackdrop) backdrop else null
     val listState = rememberLazyListState()
-    CompositionLocalProvider(LocalMochiBackdrop provides captured,
+    // See ShelfScreen: captured controls must not sample their own recording.
+    // Menus use the separately recorded, transient page-menu fallback.
+    CompositionLocalProvider(LocalMochiBackdrop provides null,
         LocalCollectionMotion provides (movingInPager || listState.isScrollInProgress)) {
     LazyColumn(Modifier.fillMaxSize().vresoBackdropCapture(captured).vresoPaperGround(), state = listState,
         contentPadding = PaddingValues(top = headerHeight + 11.dp, bottom = 115.dp, start = 18.dp, end = 18.dp),

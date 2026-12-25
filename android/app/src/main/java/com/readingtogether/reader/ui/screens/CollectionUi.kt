@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,7 @@ import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiItem
@@ -236,6 +238,21 @@ internal fun CollectionCompactAction(
     }
 }
 
+/** Test-only observation of the backdrop seen by the actual library controls.
+ * These controls live inside the recorded collection content: a reference to
+ * that page's source here makes the native render graph cyclic. */
+internal val LocalCollectionControlBackdropProbe =
+    staticCompositionLocalOf<((String, MochiBackdrop?) -> Unit)?> { null }
+
+@Composable
+private fun observeCollectionControlBackdrop(label: String) {
+    val probe = LocalCollectionControlBackdropProbe.current
+    if (probe != null) {
+        val source = LocalMochiBackdrop.current
+        SideEffect { probe(label, source) }
+    }
+}
+
 /** Real Mochi search field with native focus/cancel animation, inside a compact touch area. */
 @Composable
 internal fun CollectionCompactSearch(value: String, label: String, onChange: (String) -> Unit, onFocus: (Boolean) -> Unit = {}) {
@@ -248,6 +265,7 @@ internal fun CollectionCompactSearch(value: String, label: String, onChange: (St
         textStyles = MochiTheme.textStyles, shapes = MochiTheme.shapes,
         motionScheme = MochiTheme.motionScheme, materials = MochiTheme.materials, shadows = MochiTheme.shadows) {
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+            observeCollectionControlBackdrop(label)
             MochiSearchBar(query = value, onQueryChange = onChange, placeholder = label,
                 modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.hasFocus) }.focusGroup()
                     .semantics { contentDescription = label },
@@ -309,6 +327,7 @@ internal fun CollectionMenu(
         style = MochiGlassStyle.Thick, tint = menuSurface.copy(alpha = .30f),
         adaptive = false, fallback = menuSurface))
     MochiMaterialsScope(materials) {
+        observeCollectionControlBackdrop(label)
         MochiIconDropdown(
             expanded = expanded, onExpandedChange = onExpandedChange, items = items.toImmutableList(),
             onItemClick = onItemClick, modifier = Modifier.semantics { contentDescription = label },

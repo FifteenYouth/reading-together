@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import kotlin.math.PI
 import kotlin.math.sin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,7 +72,9 @@ private fun VresoBrandFrame(fraction: () -> Float, isDark: Boolean, modifier: Mo
     Box(modifier.fillMaxSize().background(c.bg), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().drawWithCache {
             val center = Offset(size.width / 2, size.height * .43f)
-            val radius = size.minDimension * .66f
+            // Modifier detachment/re-measure may transiently provide a zero size.
+            // Android's native radial shader requires a strictly positive radius.
+            val radius = (size.minDimension * .66f).coerceAtLeast(1f)
             val paperGradient = Brush.verticalGradient(listOf(
                 if (isDark) Color(0xFF202125) else Color(0xFFECE7DC), c.bg,
                 if (isDark) Color(0xFF111214) else Color(0xFFF6F2E8)))
@@ -81,6 +84,7 @@ private fun VresoBrandFrame(fraction: () -> Float, isDark: Boolean, modifier: Mo
         })
         Column(Modifier.offset(y = (-21).dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.size(178.dp)) {
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
                 val t = fraction().coerceIn(0f, 1f)
                 val plaque = stage(t, 0f, .28f)
                 val back = stage(t, .045f, .42f)
@@ -215,30 +219,41 @@ fun DengyeSplashOverlay(
     // Once the wordmark has settled, the small icon and static background no longer
     // redraw during the final whole-folio layer translation.
     val brandFraction = remember { derivedStateOf { timeline.value.coerceAtMost(.76f) } }
+    val exitFraction = remember {
+        derivedStateOf { pageEase.transform(((timeline.value - .78f) / .22f).coerceIn(0f, 1f)) }
+    }
     var finished by remember { mutableStateOf(false) }
+    val publishedExit = remember { floatArrayOf(0f) }
     fun complete() {
         if (finished) return
         finished = true
-        progress(1f)
+        // A user skip can coincide with the last frame of the animation; emit
+        // a single terminal progress notification and never re-open the reveal gate.
+        if (publishedExit[0] < 1f) {
+            publishedExit[0] = 1f
+            progress(1f)
+        }
         finish()
     }
     LaunchedEffect(motion) {
         if (!motion) complete()
         else {
-            var lastExit = 0f
             timeline.animateTo(1f, tween(durationMillis = 1340, easing = LinearEasing)) {
                 val exit = pageEase.transform(((value - .78f) / .22f).coerceIn(0f, 1f))
-                if (exit != lastExit) { lastExit = exit; progress(exit) }
+                if (!finished && exit > publishedExit[0]) {
+                    publishedExit[0] = exit
+                    progress(exit)
+                }
             }
             complete()
         }
     }
     if (!motion || finished) return
-    Box(Modifier.fillMaxSize().clipToBounds()
+    Box(Modifier.fillMaxSize().clipToBounds().testTag("vreso-brand-launch")
         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() },
             role = Role.Button, onClickLabel = "跳过开场动画", onClick = ::complete)) {
         VresoBrandFrame({ brandFraction.value }, isDark, Modifier.fillMaxSize().graphicsLayer {
-            val exit = pageEase.transform(((timeline.value - .78f) / .22f).coerceIn(0f, 1f))
+            val exit = exitFraction.value
             // The folio rolls back toward the edge, exposing the real underlying
             // app as it travels. No second bitmap or full window capture.
             transformOrigin = TransformOrigin(0f, .5f)

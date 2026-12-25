@@ -217,6 +217,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val trackPreviewWrites = BuildConfig.PREVIEW_UPDATE_CHANNEL &&
         application.packageName == "com.readingtogether.reader.preview3"
     private val previewSensitiveWrites = AtomicInteger(0)
+    // Initial preference/account hydration and annotation/database repair are
+    // also startup work; an installer must not race either of them.
+    @Volatile private var initialPreferencesReady = false
+    @Volatile private var initialAnnotationsReady = false
     private val diskWrites = Mutex()
     private val pendingLegacyReviewProtection = mutableSetOf<String>()
     private val themeWrites = Mutex()
@@ -345,12 +349,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     didAutoCloudSync = true
                     syncWithCloudServer(silent = true)
                 }
+                initialPreferencesReady = true
             }
         }
         viewModelScope.launch {
             annotationRepo.purgeLegacyDemoData()
             refreshCoReadRounds()
             refreshProfileStats()
+            initialAnnotationsReady = true
         }
     }
 
@@ -707,7 +713,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Called by the final synchronous installer guard as well as by idle preparation. */
     internal fun previewLocalWritesPending(): Boolean =
-        previewSensitiveWrites.get() != 0 || !localRestore.isCompleted ||
+        previewSensitiveWrites.get() != 0 || !initialPreferencesReady ||
+            !initialAnnotationsReady || !localRestore.isCompleted || localRestore.isCancelled ||
             persistProgressJob?.isActive == true || diskWrites.isLocked ||
             themeWrites.isLocked || cloudThemeWrites.isLocked
 

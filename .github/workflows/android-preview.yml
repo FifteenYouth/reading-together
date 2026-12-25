@@ -76,11 +76,38 @@ jobs:
             printf 'ANDROID_SDK_ROOT=%s\n' "$sdk"
           } >> "$GITHUB_ENV"
           printf '%s\n' "$sdk/cmdline-tools/latest/bin" "$sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Cache exact Robolectric Android SDKs
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/verified-robolectric-sdks
+          key: robolectric-4.14.1-i7-android-28-35-v1
+      - name: Fetch and verify Robolectric SDKs before tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/verified-robolectric-sdks"
+          mkdir -p "$dir"
+          verify_sdk() {
+            local version="$1" sha="$2" file="$dir/android-all-instrumented-$1.jar"
+            if [[ -f "$file" ]] && printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status; then
+              return 0
+            fi
+            rm -f -- "$file" "$file.part"
+            curl --fail --location --silent --show-error --retry 6 --retry-all-errors \
+              --connect-timeout 30 --max-time 300 --retry-max-time 420 \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
+              --output "$file.part"
+            printf '%s  %s\n' "$sha" "$file.part" | sha256sum --check
+            mv "$file.part" "$file"
+          }
+          verify_sdk 9-robolectric-4913185-2-i7 dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7
+          verify_sdk 15-robolectric-12650502-i7 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f
+          printf 'ROBOLECTRIC_SDK_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Build preview and run local regression suites
         run: |
           # CI uses upstream. Both mirrors must yield the identical pinned distribution SHA.
           sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|' gradle/wrapper/gradle-wrapper.properties
-          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true :app:assemblePreview :app:testDebugUnitTest :app:assembleDebugAndroidTest
+          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true "-ProbolectricSdkDir=$ROBOLECTRIC_SDK_DIR" :app:assemblePreview :app:testDebugUnitTest :app:assembleDebugAndroidTest
       - name: Verify that the ordinary CI preview cannot enter the public update feed
         run: |
           set -euo pipefail
@@ -92,7 +119,7 @@ jobs:
             exit 1
           fi
           if python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk \
-            --tag v0.2.4 --out "$RUNNER_TEMP/unexpected-public-release"; then
+            --tag v0.2.5 --out "$RUNNER_TEMP/unexpected-public-release"; then
             echo 'Ordinary CI preview unexpectedly passed public tester release checks' >&2
             exit 1
           fi
@@ -104,7 +131,12 @@ jobs:
           path: android/app/build/outputs/apk/preview/app-preview.apk
           if-no-files-found: error
           retention-days: 7
-      - name: Native Android 14 reader smoke (when KVM is available)
+      - name: Test real update-channel startup flags and package (no private signing key)
+        run: |
+          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true -PpreviewSuffix=.preview3 \
+            -PpreviewUpdateChannel=true -PpreviewChannelTestsOnly=true "-ProbolectricSdkDir=$ROBOLECTRIC_SDK_DIR" \
+            :app:testPreviewUnitTest --tests '*PreviewChannelStartupTest' --tests '*PreviewUpdaterStartupTest'
+      - name: Native Android 14 startup, glass and reader smoke (when KVM is available)
         shell: bash
         run: |
           set -euo pipefail
@@ -197,7 +229,7 @@ jobs:
           echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
           adb logcat -c
           bash gradlew --stacktrace --info -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
-            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest'
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.MainActivityLaunchDeviceTest,com.readingtogether.reader.ui.screens.CollectionInteractionTest#capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls,com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest'
           echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve native smoke diagnostics and result XML
         if: always()
@@ -206,6 +238,7 @@ jobs:
           name: android-native-smoke-diagnostics
           path: |
             android/build/reports/native-smoke/
+            android/app/build/test-results/testPreviewUnitTest/
             android/app/build/outputs/androidTest-results/connected/
             android/app/build/reports/androidTests/connected/
           if-no-files-found: ignore

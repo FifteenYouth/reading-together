@@ -82,7 +82,11 @@ internal fun AccountViewport(
     // Below API 33 GlassPanel uses its supported solid material path.
     // Do not install recording layers where no optical surface can sample them.
     val optical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val page = if (optical && captureBackdrop) sharedBackdrop ?: rememberMochiBackdrop(c.bg) else null
+    // The shared page feeds the legacy tab tray too; only standalone screens
+    // may skip all capture below API 33 (their GlassPanel is already matte).
+    val page = if (captureBackdrop) {
+        sharedBackdrop ?: if (optical) rememberMochiBackdrop(c.bg) else null
+    } else null
     // The grouped cards sit on a static paper ground: use the shared matte
     // material fallback, not a second full-screen capture purely for texture.
     val paper: MochiBackdrop? = null
