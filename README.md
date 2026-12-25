@@ -4,16 +4,24 @@
 
 ## 下载与持续测试
 
-**当前测试发布：0.2.5（build 7）** · Android 8.0（API 26）及以上
+**当前源码测试版本：0.2.6（build 8）** · Android 8.0（API 26）及以上
 
 [前往 GitHub 最新测试发布](https://github.com/FifteenYouth/reading-together/releases/latest)，下载 `Vreso-preview.apk`。
 
-- 首次使用自动更新需要手动安装一次 APK。已安装 V5 或 0.2.4 的 **Vreso 预览3**，直接覆盖安装 0.2.5 即可，保留本机书架和阅读数据，无需卸载。0.2.4 启动后闪退的用户，请通过上方发布页手动安装修复包。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
+- 首次使用自动更新需要手动安装一次 APK。已安装 V5、0.2.4 或更新版本的 **Vreso 预览3**，直接覆盖安装同签名的最新版本即可，保留本机书架和阅读数据，无需卸载。0.2.4 启动后闪退的用户，请通过上方发布页手动安装修复包。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
 - 打开 **我的 → 设置 → 应用更新** 可查看当前版、最新版、下载进度，开关自动更新，或者手动检查、取消和重试。测试频道默认开启自动更新，前台空闲时检查 GitHub 正式发布（六小时周期），下载可在阅读时继续，但仅在退出阅读、编辑及导入等操作且本机写入完成后提交安装。
 - 第一次更新时，Android 可能要求允许灯页作为安装来源。请在「应用更新」内主动打开系统安装权限页面。Android 12 及以上会请求原生无交互自更新；设备安全策略不允许时仍需用户在系统安装界面确认。无交互安装并非所有系统或厂商都保证支持，系统完成更新可能重启应用。
 - 更新只接受指定 GitHub 仓库、严格递增版本、实际 APK 大小与 SHA-256，以及与已有测试版一致的包名和签名证书。不覆盖正式 app，不依赖 root、辅助功能或设备管理权限。
 
 发布资产固定为 `Vreso-preview.apk`、`Vreso-preview.json`（版本、校验和与文件大小）、`Vreso-preview.apk.sha256`（手动核验）。普通开发预览包不是公共更新频道。完整[更新协议、签名约束与发布流程](./docs/android-preview-updates.md)见开发文档。
+
+## 0.2.6：阅读排版、外观与书架统计
+
+- **字距与流畅排版**：新增按字身比例实际参与 native Canvas 排版的字距设置。字号、字距、行距、段距、留白等编辑时控件和预览实时反馈，松手或确认后进行一次可取消的重新分页；旧页持续显示，新布局按逻辑字符位置切换，避免闪白和跳回章节开头。
+- **阅读外观与页眉页脚**：阅读明暗跟随应用（系统、浅色、深色），保留各模式纸张选择和正文独立字体。半屏紧凑设置面板、行内页眉页脚选项；可选实时电池图标及百分比、时间、书名/章名和进度，底部紧凑单行玻璃进度条显示实际全书百分比与对应滑条，可直接定位全书逻辑字符进度，不再显示章节数量。
+- **个人档案统计**：灯页本机读时为历史累计，不因移出书架而减少。微信读书累计只计当前书架（含隐藏但未移出）的确切已导入书目，移出扣除、重新加入恢复记录，避免重复导入或全局读时误入。历史热力图独立于当前书架；旧版无法核实归属的记录原样保留，不将其他账号的数据算入当前个人档案。
+
+公共书库的新版逐书读时接口仍需按 [服务器部署说明](./server/README.md) 独立升级；旧版服务器只使用能够核实的逐书记录和本机数据，不再采用全局微信读书总时长覆盖。
 
 ## 0.2.5：启动稳定性修复
 
@@ -75,7 +83,7 @@ reading together/
 
 ```bash
 ./gradlew -PisolatedPreview=true -PpreviewSuffix=.preview3 -PpreviewUpdateChannel=true :app:assemblePreview
-python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.5 --out /path/outside/repo/v0.2.5
+python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.6 --out /path/outside/repo/v0.2.6
 ```
 
 Windows 使用 `gradlew.bat`、对应的 Python 与仓库外目录。脚本使用实际 APK 的包名、版本、签名、ZIP 完整性和 SHA-256 生成三个发布文件，不自动发版。后续每次测试发布须提升 `versionCode`、设置对应的 `versionName` 与 tag，保持资产名称及原有签名。全部回归和校验通过后才发布为 GitHub 最新正式 Release。[详细发布规范](./docs/android-preview-updates.md)。

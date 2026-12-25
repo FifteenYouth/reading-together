@@ -62,7 +62,8 @@ data class WeReadProgress(
     val readingTime: Long,
     val recordReadingTime: Long,
     val updateTime: Long,
-    val finishTime: Long = 0L
+    val finishTime: Long = 0L,
+    val hasVerifiedReadingTime: Boolean = true
 )
 
 data class WeReadDailyEntry(
@@ -75,7 +76,8 @@ data class WeReadReadInfo(
     val dailyEntries: List<WeReadDailyEntry>,
     val finishedDate: Long = 0L,
     val underlineCount: Int = 0,
-    val reviewCount: Int = 0
+    val reviewCount: Int = 0,
+    val hasVerifiedTotal: Boolean = true
 )
 
 data class WeReadBookmarkItem(
@@ -281,14 +283,17 @@ class WeReadClient(
         val finishTime = optLong(b, "finishTime") ?: 0L
         val rawProg = optDouble(b, "progress") ?: 0.0
         val clamped = if (finishTime > 0L && rawProg <= 0.0) 100f else rawProg.toFloat().coerceIn(0f, 100f)
+        val readingTime = optLong(b, "readingTime")?.takeIf { it >= 0L }
+        val recordReadingTime = optLong(b, "recordReadingTime")?.takeIf { it >= 0L }
         return WeReadProgress(
             progress = clamped,
             chapterUid = optLong(b, "chapterUid"),
             chapterOffset = optLong(b, "chapterOffset")?.toInt(),
-            readingTime = optLong(b, "readingTime") ?: 0L,
-            recordReadingTime = optLong(b, "recordReadingTime") ?: 0L,
+            readingTime = readingTime ?: 0L,
+            recordReadingTime = recordReadingTime ?: 0L,
             updateTime = optLong(b, "updateTime") ?: 0L,
-            finishTime = finishTime
+            finishTime = finishTime,
+            hasVerifiedReadingTime = readingTime != null || recordReadingTime != null
         )
     }
 
@@ -304,23 +309,24 @@ class WeReadClient(
             for (i in 0 until dataArr.length()) {
                 val item = dataArr.optJSONObject(i) ?: continue
                 val rawDate = optLong(item, "readDate") ?: continue
-                val rawTime = optLong(item, "readTime") ?: 0L
+                val rawTime = optLong(item, "readTime")?.takeIf { it >= 0L } ?: continue
                 val millis = if (rawDate > 100_000_000_000L) rawDate else rawDate * 1000L
                 val dateKey = fmt.format(Date(millis))
                 dailySums[dateKey] = (dailySums[dateKey] ?: 0L) + rawTime.coerceAtLeast(0L)
             }
         }
-        val total = maxOf(
-            optLong(detail, "totalReadingTime") ?: 0L,
-            optLong(j, "readingTime") ?: 0L,
-            dailySums.values.sum()
-        )
+        // Explicit lifetime fields are required. A partial daily history
+        // cannot prove cumulative time for this edition.
+        val reported = listOfNotNull(optLong(detail, "totalReadingTime"), optLong(j, "readingTime"))
+            .filter { it >= 0L }
+        val total = reported.maxOrNull() ?: 0L
         return WeReadReadInfo(
             totalReadingTime = total.coerceAtLeast(0L),
             dailyEntries = dailySums.entries.map { WeReadDailyEntry(it.key, it.value) },
             finishedDate = optLong(j, "finishedDate") ?: 0L,
             underlineCount = (optLong(j, "underlineCount") ?: 0L).toInt(),
-            reviewCount = (optLong(j, "reviewCount") ?: 0L).toInt()
+            reviewCount = (optLong(j, "reviewCount") ?: 0L).toInt(),
+            hasVerifiedTotal = reported.isNotEmpty()
         )
     }
 
@@ -337,7 +343,8 @@ class WeReadClient(
             }
         }
 
-        val updatedArr = j.optJSONArray("updated") ?: JSONArray()
+        val updatedArr = j.optJSONArray("updated")
+            ?: throw WeReadApiException(WeReadErrorKind.SCHEMA, "微信读书未返回完整划线列表")
         val out = mutableListOf<WeReadBookmarkItem>()
         for (i in 0 until updatedArr.length()) {
             val u = updatedArr.optJSONObject(i) ?: continue
@@ -369,7 +376,8 @@ class WeReadClient(
                 "/review/list/mine",
                 mapOf("bookid" to bookId, "synckey" to synckey, "count" to 50)
             )
-            val reviewsArr = j.optJSONArray("reviews") ?: JSONArray()
+            val reviewsArr = j.optJSONArray("reviews")
+                ?: throw WeReadApiException(WeReadErrorKind.SCHEMA, "微信读书未返回完整想法列表")
             for (i in 0 until reviewsArr.length()) {
                 val wrapper = reviewsArr.optJSONObject(i) ?: continue
                 val r = wrapper.optJSONObject("review") ?: wrapper
@@ -391,10 +399,12 @@ class WeReadClient(
             }
             val hasMore = (optLong(j, "hasMore") ?: 0L) != 0L
             val nextKey = optLong(j, "synckey")
-            if (!hasMore || nextKey == null || nextKey == synckey) break
+            if (!hasMore) return out
+            if (nextKey == null || nextKey == synckey) throw WeReadApiException(
+                WeReadErrorKind.SCHEMA, "微信读书想法分页不完整，已保留旧记录")
             synckey = nextKey
         }
-        return out
+        throw WeReadApiException(WeReadErrorKind.API, "微信读书想法尚未读取完整，已保留旧记录")
     }
 
     suspend fun searchStore(keyword: String): List<WeReadSearchBook> {

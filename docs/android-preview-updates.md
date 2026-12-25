@@ -37,9 +37,9 @@ Android 31+ 使用系统支持的 `PackageInstaller.SessionParams.setRequireUser
    ```bash
    python3 tools/package-preview-release.py \
      --apk app/build/outputs/apk/preview/app-preview.apk \
-     --tag v0.2.5 --out /path/outside/repo/v0.2.5
+     --tag v0.2.6 --out /path/outside/repo/v0.2.6
    ```
 
    不接受原有正式/普通预览包、签名不同的 APK、旧版本、调试包、损坏包或已存在的目标目录。CI 使用独立生成的普通预览证书，只做回归和构建，不能生成正式更新资产。脚本仅校验及生成文件，绝不上传、发版、部署服务器。
-4. 从已验收合并树创建 `v0.2.5` 对应的 GitHub Release，先上传三件文件并核对远端资源名称、字节数与 SHA-256，再公开（GitHub 的 `latest` 需指向此正式 Release）。版本号更新时相同流程。服务端新书评等接口若需部署，应单独实施；APK Release 不会更新服务器。
+4. 从已验收合并树创建 `v0.2.6` 对应的 GitHub Release，先上传三件文件并核对远端资源名称、字节数与 SHA-256，再公开（GitHub 的 `latest` 需指向此正式 Release）。版本号更新时相同流程。服务端新书评等接口若需部署，应单独实施；APK Release 不会更新服务器。
 5. 手机上确认一次应用版本、同一签名覆盖安装及数据保留、开启设置中的自动更新。 下一版本实际发布后，测试无交互自更新及系统要求交互时的确认路径（两种结果都应明确记录）。无真实手机时，不能从模拟器测试声称完全静默或通过厂商所有策略。

@@ -54,6 +54,13 @@ data class LoadedRepoState(
     val metaOverrides: Map<String, BookMetaOverride>
 )
 
+/** Last verified catalogue for exactly one authenticated server/account.
+ * Pending explicit shelf changes remain visible and retry after reconnect. */
+internal data class CloudShelfSnapshot(
+    val books: List<BookItem> = emptyList(),
+    val pending: Map<String, Boolean> = emptyMap()
+)
+
 private data class CoverPalette(
     val bgTop: Color,
     val bgBottom: Color,
@@ -97,49 +104,7 @@ class LocalBookRepository(private val context: Context) {
             val books = mutableListOf<BookItem>()
             for (i in 0 until booksArr.length()) {
                 val obj = booksArr.getJSONObject(i)
-                val filePath = obj.optString("localFilePath").takeIf { it.isNotBlank() }
-                // Preserve the shelf entry and progress if an old cache has been removed.
-                // Private imports keep their original identity and can report a missing file.
-
-                val palette = palettes[obj.optInt("paletteIdx", i).mod(palettes.size)]
-                books.add(
-                    BookItem(
-                        id = obj.getString("id"),
-                        title = obj.getString("title"),
-                        author = obj.optString("author", "佚名"),
-                        translator = obj.optString("translator", ""),
-                        publisher = obj.optString("publisher", "本地导入"),
-                        words = obj.optString("words", "—"),
-                        category = obj.optString("category", "文学"),
-                        kicker = obj.optString("kicker", "LOCAL EDITION"),
-                        bgTop = palette.bgTop,
-                        bgBottom = palette.bgBottom,
-                        spineBg = palette.spine,
-                        aura = palette.aura,
-                        motif = palette.motif,
-                        inShelf = obj.optBoolean("inShelf", true),
-                        progress = obj.optDouble("progress", 0.0).toFloat(),
-                        lastRead = obj.optString("lastRead", "尚未翻开"),
-                        currentChapter = obj.optInt("currentChapter", 0),
-                        coread = obj.optBoolean("coread", false),
-                        wereadProgress = obj.optDouble("wereadProgress", 0.0).toFloat(),
-                        wereadSyncAt = obj.optString("wereadSyncAt", "未同步"),
-                        intro = obj.optString("intro", "本地导入电子书。"),
-                        localFilePath = filePath,
-                        coverImagePath = obj.optString("coverImagePath").takeIf { it.isNotBlank() && File(it).exists() },
-                        format = obj.optString("format", "EPUB"),
-                        chapterCount = obj.optInt("chapterCount", 1),
-                        currentCharOffset = obj.optInt("currentCharOffset", 0),
-                        wereadBookId = obj.optString("wereadBookId").takeIf { it.isNotBlank() },
-                        wereadChapterTitle = obj.optString("wereadChapterTitle").takeIf { it.isNotBlank() },
-                        isRemoteBook = obj.optBoolean("isRemoteBook", false),
-                        // Old local records have no trustworthy proof of publication. Keep them private.
-                        isPrivateImport = obj.optBoolean("isPrivateImport", !obj.optBoolean("isRemoteBook") && filePath != null),
-                        contentSha256 = obj.optString("contentSha256").takeIf { it.isNotBlank() },
-                        remoteCoverUrl = obj.optString("remoteCoverUrl").takeIf { it.isNotBlank() },
-                        remoteFileUrl = obj.optString("remoteFileUrl").takeIf { it.isNotBlank() }
-                    )
-                )
+                books.add(decodeStoredBook(obj, i))
             }
 
             val progObj = json.optJSONObject("progress") ?: JSONObject()
@@ -184,6 +149,122 @@ class LocalBookRepository(private val context: Context) {
         }
     }
 
+    private fun decodeStoredBook(obj: JSONObject, index: Int): BookItem {
+        val filePath = obj.optString("localFilePath").takeIf { it.isNotBlank() }
+        // Preserve the shelf entry when the actual cached file is absent.
+        val palette = palettes[obj.optInt("paletteIdx", index).mod(palettes.size)]
+        return BookItem(
+            id = obj.getString("id"),
+            title = obj.getString("title"),
+            author = obj.optString("author", "佚名"),
+            translator = obj.optString("translator", ""),
+            publisher = obj.optString("publisher", "本地导入"),
+            words = obj.optString("words", "—"),
+            category = obj.optString("category", "文学"),
+            kicker = obj.optString("kicker", "LOCAL EDITION"),
+            bgTop = palette.bgTop,
+            bgBottom = palette.bgBottom,
+            spineBg = palette.spine,
+            aura = palette.aura,
+            motif = palette.motif,
+            inShelf = obj.optBoolean("inShelf", true),
+            progress = obj.optDouble("progress", 0.0).toFloat(),
+            lastRead = obj.optString("lastRead", "尚未翻开"),
+            currentChapter = obj.optInt("currentChapter", 0),
+            coread = obj.optBoolean("coread", false),
+            wereadProgress = obj.optDouble("wereadProgress", 0.0).toFloat(),
+            wereadSyncAt = obj.optString("wereadSyncAt", "未同步"),
+            intro = obj.optString("intro", "本地导入电子书。"),
+            localFilePath = filePath,
+            coverImagePath = obj.optString("coverImagePath").takeIf { it.isNotBlank() && File(it).exists() },
+            format = obj.optString("format", "EPUB"),
+            chapterCount = obj.optInt("chapterCount", 1),
+            currentCharOffset = obj.optInt("currentCharOffset", 0),
+            wereadBookId = obj.optString("wereadBookId").takeIf { it.isNotBlank() },
+            wereadChapterTitle = obj.optString("wereadChapterTitle").takeIf { it.isNotBlank() },
+            isRemoteBook = obj.optBoolean("isRemoteBook", false),
+            // Old local records have no trustworthy proof of publication. Keep them private.
+            isPrivateImport = obj.optBoolean("isPrivateImport", !obj.optBoolean("isRemoteBook") && filePath != null),
+            contentSha256 = obj.optString("contentSha256").takeIf { it.isNotBlank() },
+            remoteCoverUrl = obj.optString("remoteCoverUrl").takeIf { it.isNotBlank() },
+            remoteFileUrl = obj.optString("remoteFileUrl").takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun encodeStoredBook(b: BookItem, idx: Int): JSONObject =
+        JSONObject().apply {
+            put("id", b.id)
+            put("title", b.title)
+            put("author", b.author)
+            put("translator", b.translator)
+            put("publisher", b.publisher)
+            put("words", b.words)
+            put("category", b.category)
+            put("kicker", b.kicker)
+            put("paletteIdx", (b.id.hashCode() + idx).mod(palettes.size))
+            put("inShelf", b.inShelf)
+            put("progress", b.progress.toDouble())
+            put("lastRead", b.lastRead)
+            put("currentChapter", b.currentChapter)
+            put("coread", b.coread)
+            put("wereadProgress", b.wereadProgress.toDouble())
+            put("wereadSyncAt", b.wereadSyncAt)
+            put("wereadBookId", b.wereadBookId ?: "")
+            put("wereadChapterTitle", b.wereadChapterTitle ?: "")
+            put("intro", b.intro)
+            put("localFilePath", b.localFilePath ?: "")
+            put("coverImagePath", b.coverImagePath ?: "")
+            put("format", b.format)
+            put("chapterCount", b.chapterCount)
+            put("currentCharOffset", b.currentCharOffset)
+            put("isRemoteBook", b.isRemoteBook)
+            put("isPrivateImport", b.isPrivateImport)
+            b.contentSha256?.let { put("contentSha256", it) }
+            put("remoteCoverUrl", b.remoteCoverUrl ?: "")
+            put("remoteFileUrl", b.remoteFileUrl ?: "")
+        }
+
+    private fun cloudShelfFile(ownerKey: String): AtomicFile {
+        require(Regex("cloud-[a-f0-9]{64}").matches(ownerKey))
+        return AtomicFile(File(rootDir, "shelf-$ownerKey.json"))
+    }
+
+    internal suspend fun loadCloudShelfSnapshot(ownerKey: String): CloudShelfSnapshot = withContext(Dispatchers.IO) {
+        val file = cloudShelfFile(ownerKey)
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return@withContext CloudShelfSnapshot()
+        runCatching {
+            val json = JSONObject(file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+            require(json.getString("owner") == ownerKey)
+            val array = json.getJSONArray("books")
+            val books = (0 until array.length()).map { decodeStoredBook(array.getJSONObject(it), it) }
+                .filter { it.isRemoteBook && !it.isPrivateImport }.distinctBy { it.id }
+            val pendingObject = json.optJSONObject("pending") ?: JSONObject()
+            val ids = books.mapTo(hashSetOf()) { it.id }
+            val pending = pendingObject.keys().asSequence().filter { it in ids }
+                .associateWith { pendingObject.getBoolean(it) }
+            CloudShelfSnapshot(books, pending)
+        }.getOrDefault(CloudShelfSnapshot())
+    }
+
+    internal suspend fun saveCloudShelfSnapshot(ownerKey: String, snapshot: CloudShelfSnapshot) = withContext(Dispatchers.IO) {
+        val file = cloudShelfFile(ownerKey)
+        val books = snapshot.books.filter { it.isRemoteBook && !it.isPrivateImport }.distinctBy { it.id }
+        val array = JSONArray()
+        books.forEachIndexed { idx, b -> array.put(encodeStoredBook(b, idx)) }
+        val pending = JSONObject()
+        val ids = books.mapTo(hashSetOf()) { it.id }
+        snapshot.pending.filterKeys { it in ids }.forEach { (id, value) -> pending.put(id, value) }
+        val json = JSONObject().put("owner", ownerKey).put("books", array).put("pending", pending)
+        val stream = file.startWrite()
+        try {
+            stream.write(json.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (err: Throwable) {
+            file.failWrite(stream)
+            throw err
+        }
+    }
+
     suspend fun saveState(
         books: List<BookItem>,
         progressMap: Map<String, SavedBookProgress>,
@@ -193,39 +274,7 @@ class LocalBookRepository(private val context: Context) {
         val json = JSONObject()
         val booksArr = JSONArray()
         localBooks.forEachIndexed { idx, b ->
-            booksArr.put(
-                JSONObject().apply {
-                    put("id", b.id)
-                    put("title", b.title)
-                    put("author", b.author)
-                    put("translator", b.translator)
-                    put("publisher", b.publisher)
-                    put("words", b.words)
-                    put("category", b.category)
-                    put("kicker", b.kicker)
-                    put("paletteIdx", kotlin.math.abs(b.id.hashCode() + idx) % palettes.size)
-                    put("inShelf", b.inShelf)
-                    put("progress", b.progress.toDouble())
-                    put("lastRead", b.lastRead)
-                    put("currentChapter", b.currentChapter)
-                    put("coread", b.coread)
-                    put("wereadProgress", b.wereadProgress.toDouble())
-                    put("wereadSyncAt", b.wereadSyncAt)
-                    put("wereadBookId", b.wereadBookId ?: "")
-                    put("wereadChapterTitle", b.wereadChapterTitle ?: "")
-                    put("intro", b.intro)
-                    put("localFilePath", b.localFilePath ?: "")
-                    put("coverImagePath", b.coverImagePath ?: "")
-                    put("format", b.format)
-                    put("chapterCount", b.chapterCount)
-                    put("currentCharOffset", b.currentCharOffset)
-                    put("isRemoteBook", b.isRemoteBook)
-                    put("isPrivateImport", b.isPrivateImport)
-                    b.contentSha256?.let { put("contentSha256", it) }
-                    put("remoteCoverUrl", b.remoteCoverUrl ?: "")
-                    put("remoteFileUrl", b.remoteFileUrl ?: "")
-                }
-            )
+            booksArr.put(encodeStoredBook(b, idx))
         }
         val progObj = JSONObject()
         progressMap.forEach { (id, p) ->

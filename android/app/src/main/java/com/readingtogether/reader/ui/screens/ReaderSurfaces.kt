@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -162,8 +164,8 @@ internal fun ReaderTextAction(label: String, paper: PaperTheme, onClick: () -> U
             .heightIn(min = 44.dp).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = if (enabled) paper.titleAccentColor else paper.mutedColor, fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold)
+        Text(label, color = if (enabled) paper.titleAccentColor else paper.mutedColor, fontSize = 13.sp,
+            fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -171,7 +173,7 @@ internal fun ReaderTextAction(label: String, paper: PaperTheme, onClick: () -> U
 internal fun ReaderHeading(title: String, paper: PaperTheme, onDone: () -> Unit, doneLabel: String = "完成") {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, modifier = Modifier.weight(1f).semantics { heading() }, color = paper.textColor,
-            fontSize = 20.sp, lineHeight = 26.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
+            fontSize = 19.sp, lineHeight = 25.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
         Box(Modifier.clip(CircleShape).background(paper.titleAccentColor.copy(alpha = .10f))
             .border(.6.dp, paper.titleAccentColor.copy(alpha = .15f), CircleShape)) {
             ReaderTextAction(doneLabel, paper, onDone)
@@ -181,7 +183,7 @@ internal fun ReaderHeading(title: String, paper: PaperTheme, onDone: () -> Unit,
 
 @Composable
 internal fun ReaderSectionLabel(title: String, paper: PaperTheme) {
-    Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+    Text(title, color = paper.textColor, fontFamily = VresoSans, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.semantics { heading() })
 }
 
@@ -194,22 +196,56 @@ internal fun ReaderInspector(
     navigation: @Composable (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-            .heightIn(max = 560.dp)
-            .readerGlass(paper, haze, RoundedCornerShape(20.dp)).readerSurfaceInput()
-            .semantics { paneTitle = title }
-            .padding(horizontal = 15.dp, vertical = 7.dp)
-    ) {
-        ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
-        ReaderHeading(title, paper, onDone)
-        navigation?.invoke()
-        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
+    val configuration = LocalConfiguration.current
+    val fontScale = LocalDensity.current.fontScale
+    // Settings are an actual half-height reader sheet, not a nearly full
+    // screen dialog. Respect the available window (landscape, split screen,
+    // keyboard) and keep the controls scrollable at larger text sizes.
+    BoxWithConstraints(Modifier.widthIn(max = 560.dp).fillMaxWidth().imePadding()) {
+        val available = if (maxHeight == Dp.Infinity) configuration.screenHeightDp.dp else maxHeight
+        val compact = navigation != null
+        val maximumHeight = if (compact) {
+            (available * .51f).coerceIn(minOf(available, 218.dp), minOf(available, 430.dp))
+        } else minOf(available, 560.dp)
+        val oneLineHeader = compact && maxWidth >= 300.dp && fontScale <= 1.30f
         Column(
-            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            content = content
-        )
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 4.dp)
+                .heightIn(max = (maximumHeight - 8.dp).coerceAtLeast(1.dp))
+                .readerGlass(paper, haze, RoundedCornerShape(18.dp)).readerSurfaceInput()
+                .semantics { paneTitle = title }
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
+            if (oneLineHeader && navigation != null) {
+                // One compact editing toolbar: title, actual segmented tabs,
+                // and a full-size accessible Done target.
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(title, color = paper.textColor, fontFamily = VresoSans, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { navigation() }
+                    Box(Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .clickable(role = Role.Button, onClick = onDone), contentAlignment = Alignment.Center) {
+                        Box(Modifier.clip(RoundedCornerShape(9.dp))
+                            .background(paper.titleAccentColor.copy(alpha = .13f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp)) {
+                            Text("完成", color = paper.titleAccentColor, fontFamily = VresoSans,
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                ReaderHeading(title, paper, onDone)
+                navigation?.invoke()
+            }
+            HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    .padding(vertical = if (compact) 5.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 9.dp),
+                content = content
+            )
+        }
     }
 }
 
@@ -244,7 +280,7 @@ internal fun ReaderCitation(quote: String, source: String, paper: PaperTheme) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(quote, color = paper.textColor, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontFamily = VresoSans, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

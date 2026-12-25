@@ -131,26 +131,29 @@ fun ProfileScreen(
                     }
                     if (stacked) {
                         ProfileFigure("累计阅读", formatDuration(total), Modifier.fillMaxWidth(), accented = true)
-                        ProfileFigure("连续阅读", "${stats.streakDays} 天", Modifier.fillMaxWidth())
+                        ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.fillMaxWidth())
                     } else {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ProfileFigure("累计阅读", formatDuration(total), Modifier.weight(1.2f), accented = true)
-                            ProfileFigure("连续阅读", "${stats.streakDays} 天", Modifier.weight(.8f))
+                            ProfileFigure("历史连续阅读", "${stats.streakDays} 天", Modifier.weight(.8f))
                         }
                     }
                     AccountSurface(radius = 17.dp) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("本机", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text("灯页本机读时（历史累计）", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                 Text(formatDuration(local), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Text("微信读书", color = c.text2, fontSize = 12.sp, modifier = Modifier.padding(start = 5.dp))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("微信读书 · 当前书架（含隐藏）", color = c.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                 Text(formatDuration(remote), color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
-                            // A proportion of the two genuine reading-time sources, not a fabricated goal.
+                            AccountCaption("已计入 ${state.profileVerifiedImportedBookCount}/${state.profileShelfBooks.size} 本书的已知导入读时；移出书架不清除历史。")
+                            // Two separate genuine sources: device lifetime and current shelf imports.
                             MochiProgressBar(progress = if (total > 0) local.toDouble().div(total.toDouble()).toFloat() else 0f,
                                 color = c.accent, trackColor = if (total > 0) c.track else c.chipBg, height = 4.dp,
-                                modifier = Modifier.semantics { contentDescription = "本机与微信读书累计阅读时间比例" })
+                                modifier = Modifier.semantics { contentDescription = "灯页本机历史读时与当前书架微信读书已导入读时比例" })
                             AccountRule()
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 HighlightIcon(tint = c.text2, size = 13.dp)
@@ -172,8 +175,10 @@ fun ProfileScreen(
                             Text("最近十二周", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             AccountCaption("${active} 天")
                         }
+                        AccountCaption("历史活动：本机读时与已知逐日导入记录，不随移出书架消失。")
+                        if (stats.hasUnassignedWeReadHistory) AccountCaption("旧版未归属的微信读书逐日记录已保留，未计入当前账户。")
                         Row(
-                            Modifier.fillMaxWidth().semantics { contentDescription = "过去十二周有 ${active} 天阅读记录，颜色越深读时越长" },
+                            Modifier.fillMaxWidth().semantics { contentDescription = "历史阅读活动，过去十二周有 ${active} 天阅读记录，颜色越深读时越长" },
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             for (week in 0 until 12) {

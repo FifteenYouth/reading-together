@@ -84,7 +84,9 @@ data class ProfileReadingStats(
     val streakDays: Int = 0,
     val totalAnnotations: Int = 0,
     val totalNotes: Int = 0,
-    val heatmapLevels: List<Int> = List(84) { 0 }
+    val heatmapLevels: List<Int> = List(84) { 0 },
+    // Old aggregate imported history remains on disk but cannot be attributed to a signed-in account.
+    val hasUnassignedWeReadHistory: Boolean = false
 )
 
 @Immutable

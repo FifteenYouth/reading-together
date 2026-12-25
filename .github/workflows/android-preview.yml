@@ -119,7 +119,7 @@ jobs:
             exit 1
           fi
           if python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk \
-            --tag v0.2.5 --out "$RUNNER_TEMP/unexpected-public-release"; then
+            --tag v0.2.6 --out "$RUNNER_TEMP/unexpected-public-release"; then
             echo 'Ordinary CI preview unexpectedly passed public tester release checks' >&2
             exit 1
           fi
@@ -178,6 +178,15 @@ jobs:
             timeout 10 adb logcat -b crash -d -v threadtime > "$diagnostics/crashes.txt" 2>&1 || true
             timeout 15 adb shell dumpsys activity activities > "$diagnostics/activity-state.txt" 2>&1 || true
             timeout 15 adb shell dumpsys window > "$diagnostics/window-state.txt" 2>&1 || true
+            # Export only the named synthetic review fixtures, including actual
+            # High-graphics liquid menus. No user documents or arbitrary app data.
+            mkdir -p "$diagnostics/menu-renders"
+            for frame in 01-shelf 32-shelf-liquid-menu 02-library 03-library-menu 04-detail 33-detail-liquid-menu; do
+              if ! timeout 15 adb exec-out run-as com.readingtogether.reader cat "files/review-renders/$frame.png" \
+                  > "$diagnostics/menu-renders/$frame.png" 2>/dev/null; then
+                rm -f "$diagnostics/menu-renders/$frame.png"
+              fi
+            done
             if (( result != 0 )); then
               echo 'Android 14 native smoke failed; emulator and device diagnostics:' >&2
               tail -n 240 "$log" 2>/dev/null || true
@@ -229,7 +238,7 @@ jobs:
           echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
           adb logcat -c
           bash gradlew --stacktrace --info -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
-            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.MainActivityLaunchDeviceTest,com.readingtogether.reader.ui.screens.CollectionInteractionTest#capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls,com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest'
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.MainActivityLaunchDeviceTest,com.readingtogether.reader.ui.screens.CollectionInteractionTest#capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls,com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest,com.readingtogether.reader.ui.screens.EditorialRenderDeviceTest'
           echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve native smoke diagnostics and result XML
         if: always()

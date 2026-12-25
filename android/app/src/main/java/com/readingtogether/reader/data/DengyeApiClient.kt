@@ -147,7 +147,9 @@ data class ServerProfileStatsDto(
     val streakDays: Int,
     val totalAnnotations: Int,
     val totalNotes: Int,
-    val heatmapLevels: List<Int>
+    val heatmapLevels: List<Int>,
+    // Null on older deployments; a global imported total is not a substitute for exact book rows.
+    val bookTimes: Map<String, BookReadingTime>? = null
 )
 
 /**
@@ -698,6 +700,16 @@ class DengyeApiClient(
         val levels = buildList {
             for (i in 0 until lvArr.length()) add(lvArr.optInt(i, 0))
         }
+        val bookTimes = s.optJSONArray("bookTimes")?.let { rows ->
+            buildMap<String, BookReadingTime> {
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    val id = row.getString("bookId")
+                    require(id.isNotBlank() && id !in this) { "云端单书读时标识无效" }
+                    put(id, BookReadingTime(row.getLong("readerSeconds").coerceAtLeast(0L), row.getLong("wereadSeconds").coerceAtLeast(0L)))
+                }
+            }
+        }
         return ServerProfileStatsDto(
             localSeconds = s.optLong("localSeconds", 0L),
             wereadSeconds = s.optLong("wereadSeconds", 0L),
@@ -705,7 +717,8 @@ class DengyeApiClient(
             streakDays = s.optInt("streakDays", 0),
             totalAnnotations = s.optInt("totalAnnotations", 0),
             totalNotes = s.optInt("totalNotes", 0),
-            heatmapLevels = if (levels.size == 84) levels else List(84) { 0 }
+            heatmapLevels = if (levels.size == 84) levels else List(84) { 0 },
+            bookTimes = bookTimes
         )
     }
 
