@@ -1,0 +1,38 @@
+name: Android preview
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-preview.yml'
+permissions:
+  contents: read
+concurrency:
+  group: android-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare Android SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build preview and run local regression suites
+        run: |
+          # CI uses upstream. Both mirrors must yield the identical pinned distribution SHA.
+          sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|' gradle/wrapper/gradle-wrapper.properties
+          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true :app:assemblePreview :app:testDebugUnitTest :app:assembleDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dengye-preview
+          path: android/app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+          retention-days: 7

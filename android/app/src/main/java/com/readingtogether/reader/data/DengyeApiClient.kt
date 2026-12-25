@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -160,13 +158,8 @@ class DengyeApiClient(
     val baseUrl: String = normalizeBaseUrl(baseUrl)
 
     companion object {
-        fun normalizeBaseUrl(raw: String): String {
-            var s = raw.trim().trimEnd('/')
-            if (s.isNotEmpty() && !s.startsWith("http://", true) && !s.startsWith("https://", true)) {
-                s = "http://$s"
-            }
-            return s
-        }
+        fun normalizeBaseUrl(raw: String): String = ServerAddressPolicy.normalizeBaseUrl(raw)
+        fun isSameOrigin(base: String, target: String): Boolean = ServerAddressPolicy.isSameOrigin(base, target)
 
         suspend fun checkHealth(rawBaseUrl: String): ServerHealthDto {
             val client = DengyeApiClient(rawBaseUrl, "")
@@ -358,8 +351,8 @@ class DengyeApiClient(
         chapterCount: Int,
         coreadFeatured: Boolean,
         wereadBookId: String?,
-        bookBytes: ByteArray?,
-        bookFileName: String?,
+        bookFile: File,
+        bookFileName: String,
         coverBytes: ByteArray?
     ): ServerBookDto {
         val fields = linkedMapOf(
@@ -376,10 +369,8 @@ class DengyeApiClient(
         )
         if (!wereadBookId.isNullOrBlank()) fields["wereadBookId"] = wereadBookId
         val files = mutableListOf<MultipartFile>()
-        if (bookBytes != null && !bookFileName.isNullOrBlank()) {
-            val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
-            files.add(MultipartFile("file", bookFileName, mime, bookBytes))
-        }
+        val mime = if (bookFileName.endsWith(".txt", true)) "text/plain" else "application/epub+zip"
+        files.add(MultipartFile("file", bookFileName, mime, file = bookFile))
         if (coverBytes != null && coverBytes.isNotEmpty()) {
             files.add(MultipartFile("cover", "cover.jpg", "image/jpeg", coverBytes))
         }
@@ -412,6 +403,7 @@ class DengyeApiClient(
         if (baseUrl.isBlank()) throw DengyeApiException(0, "no_server", "未配置服务器地址")
         val conn = (URL("$baseUrl/api/books/${encodeSegment(bookId)}/file").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = 45_000
             if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
@@ -439,7 +431,10 @@ class DengyeApiClient(
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                if (token.isNotBlank() && isSameOrigin(baseUrl, target)) {
+                    instanceFollowRedirects = false
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
             try {
                 if (conn.responseCode !in 200..299) null else conn.inputStream.use { it.readBytes() }
@@ -740,7 +735,8 @@ class DengyeApiClient(
         val fieldName: String,
         val fileName: String,
         val contentType: String,
-        val bytes: ByteArray
+        val bytes: ByteArray? = null,
+        val file: File? = null
     )
 
     private suspend fun requestJson(
@@ -757,7 +753,8 @@ class DengyeApiClient(
             connectTimeout = 12_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/json")
-            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            instanceFollowRedirects = false
+            if (authRequired && token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -794,40 +791,44 @@ class DengyeApiClient(
         if (token.isBlank()) throw DengyeApiException(401, "unauthorized", "请先登录云端账号")
 
         val boundary = "----DengyeBoundary${UUID.randomUUID().toString().replace("-", "")}"
-        val payload = ByteArrayOutputStream()
-        val dos = DataOutputStream(payload)
-        val crlf = "\r\n"
-
-        for ((k, v) in fields) {
-            dos.writeBytes("--$boundary$crlf")
-            dos.writeBytes("Content-Disposition: form-data; name=\"$k\"$crlf")
-            dos.writeBytes("Content-Type: text/plain; charset=UTF-8$crlf$crlf")
-            dos.write(v.toByteArray(Charsets.UTF_8))
-            dos.writeBytes(crlf)
+        val fieldsPart = buildString {
+            for ((k, v) in fields) {
+                append("--$boundary\r\nContent-Disposition: form-data; name=\"$k\"\r\n")
+                append("Content-Type: text/plain; charset=UTF-8\r\n\r\n$v\r\n")
+            }
+        }.toByteArray(Charsets.UTF_8)
+        val parts = files.map { f ->
+            val safeName = f.fileName.replace(Regex("[\r\n\"]"), "_")
+            val header = ("--$boundary\r\nContent-Disposition: form-data; name=\"${f.fieldName}\"; " +
+                "filename=\"$safeName\"\r\nContent-Type: ${f.contentType}\r\n\r\n").toByteArray(Charsets.UTF_8)
+            header to f
         }
-        for (f in files) {
-            val safeName = f.fileName.replace("\"", "_")
-            dos.writeBytes("--$boundary$crlf")
-            dos.writeBytes("Content-Disposition: form-data; name=\"${f.fieldName}\"; filename=\"$safeName\"$crlf")
-            dos.writeBytes("Content-Type: ${f.contentType}$crlf$crlf")
-            dos.write(f.bytes)
-            dos.writeBytes(crlf)
+        val crlf = "\r\n".toByteArray()
+        val end = "--$boundary--\r\n".toByteArray()
+        val length = fieldsPart.size.toLong() + end.size + parts.sumOf { (header, f) ->
+            header.size + (f.file?.length() ?: requireNotNull(f.bytes).size.toLong()) + crlf.size
         }
-        dos.writeBytes("--$boundary--$crlf")
-        dos.flush()
-        val bytes = payload.toByteArray()
-
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             doOutput = true
             connectTimeout = 15_000
             readTimeout = 60_000
-            setFixedLengthStreamingMode(bytes.size)
+            setFixedLengthStreamingMode(length)
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         try {
-            conn.outputStream.use { it.write(bytes) }
+            conn.outputStream.buffered().use { out ->
+                out.write(fieldsPart)
+                parts.forEach { (header, f) ->
+                    out.write(header)
+                    if (f.file != null) f.file.inputStream().use { it.copyTo(out, 32 * 1024) }
+                    else out.write(requireNotNull(f.bytes))
+                    out.write(crlf)
+                }
+                out.write(end)
+            }
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)

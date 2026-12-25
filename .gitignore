@@ -22,3 +22,6 @@ test-results/
 local.properties
 android/.idea/
 android/**/build/
+
+# Kotlin compiler session and diagnostic caches (Kotlin 2.3).
+android/.kotlin/

@@ -90,6 +90,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -125,9 +128,7 @@ import com.readingtogether.reader.reader.engine.PageNumberMode
 import com.readingtogether.reader.reader.engine.PageSheetRenderer
 import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.engine.PaperTheme
-import com.readingtogether.reader.reader.engine.QuoteFont
 import com.readingtogether.reader.reader.engine.ReaderBackgroundDrawer
-import com.readingtogether.reader.reader.engine.ReaderFont
 import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.LocalBookRepository
@@ -140,14 +141,11 @@ import com.readingtogether.reader.ui.components.BookmarkIcon
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.CoReadIcon
 import com.readingtogether.reader.ui.components.LayoutTuneIcon
-import com.readingtogether.reader.ui.components.MacSegmentedControl
 import com.readingtogether.reader.ui.components.MoonIcon
-import com.readingtogether.reader.ui.components.PageTurnIcon
 import com.readingtogether.reader.ui.components.SearchIcon
 import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.SunIcon
 import com.readingtogether.reader.ui.components.TocIcon
-import com.readingtogether.reader.ui.components.TypographyIcon
 import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
@@ -167,6 +165,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private enum class ReaderPanel { Appearance, Layout, Stats }
 
 private data class ActiveFootnoteState(
     val badge: InlineBadgeRun,
@@ -294,10 +294,16 @@ fun ReaderScreen(
     var document by remember(book.id) { mutableStateOf<ReaderDocument?>(null) }
     var isLoadingDoc by remember(book.id) { mutableStateOf(true) }
 
-    LaunchedEffect(book.id) {
+    var openAttempt by remember(book.id) { mutableIntStateOf(0) }
+    LaunchedEffect(book.id, openAttempt) {
         isLoadingDoc = true
-        val doc = repository.loadDocument(book)
-        document = doc
+        document = try {
+            repository.loadDocument(book).takeIf { it.chapters.isNotEmpty() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         isLoadingDoc = false
     }
 
@@ -311,19 +317,22 @@ fun ReaderScreen(
     var didInitialAnchor by remember(book.id) { mutableStateOf(false) }
 
     var showChrome by remember { mutableStateOf(false) }
-    var showAppearancePanel by remember { mutableStateOf(false) }
-    var showLayoutPanel by remember { mutableStateOf(false) }
-    var showStatsPanel by remember { mutableStateOf(false) }
+    var panel by remember(book.id) { mutableStateOf(ReaderPanel.Appearance) }
+    var showPanel by remember(book.id) { mutableStateOf(false) }
+    fun openPanel(next: ReaderPanel) {
+        panel = next
+        showPanel = true
+    }
     var showLibraryDrawer by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
-    var searchInitialQuery by remember { mutableStateOf("") }
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable(book.id) { mutableStateOf("") }
     var activeFootnote by remember { mutableStateOf<ActiveFootnoteState?>(null) }
     var activeSelection by remember { mutableStateOf<ActiveSelectionState?>(null) }
     var noteComposer by remember { mutableStateOf<NoteComposerState?>(null) }
     var lastHighlightColor by remember { mutableStateOf(HighlightColor.LAMP) }
     var lastHighlightStyle by remember { mutableStateOf(HighlightStyle.WAVE) }
     var dismissedWeReadHint by remember(book.id) { mutableStateOf(false) }
-    var coReadEnabled by remember(book.id) { mutableStateOf(initialCoReadEnabled) }
+    var coReadEnabled by remember(book.id) { mutableStateOf(!book.isPrivateImport && initialCoReadEnabled) }
     var activeCoReadDiscussionId by remember { mutableStateOf<String?>(null) }
 
     var lastLightPaper by remember { mutableStateOf(if (paper.isDark) PaperTheme.PAPER else paper) }
@@ -344,9 +353,7 @@ fun ReaderScreen(
             activeSelection != null -> activeSelection = null
             activeFootnote != null -> activeFootnote = null
             showSearchSheet -> showSearchSheet = false
-            showAppearancePanel -> showAppearancePanel = false
-            showLayoutPanel -> showLayoutPanel = false
-            showStatsPanel -> showStatsPanel = false
+            showPanel -> showPanel = false
             showLibraryDrawer -> showLibraryDrawer = false
             showChrome -> showChrome = false
             else -> onBack()
@@ -360,12 +367,22 @@ fun ReaderScreen(
     Box(modifier = Modifier.fillMaxSize().background(paper.bgColor)) {
         if (isLoadingDoc || document == null) {
             Column(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).widthIn(max = 420.dp).padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                Text("正在排版《${book.title}》…", color = paper.mutedColor, fontSize = 14.sp, fontFamily = VresoSans)
+                Text(book.title, color = paper.textColor, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+                    fontSize = 23.sp, lineHeight = 32.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (isLoadingDoc) {
+                    CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    Text("正在打开正文…", color = paper.mutedColor, fontSize = 14.sp)
+                } else {
+                    Text("无法读取正文。请确认文件完整后再试。", color = paper.mutedColor, fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ReaderTextAction("返回", paper, onBack)
+                        ReaderTextAction("重试", paper, { openAttempt++ })
+                    }
+                }
             }
             return@Box
         }
@@ -671,7 +688,7 @@ fun ReaderScreen(
             val latestActiveSelection by rememberUpdatedState(activeSelection)
             val latestActiveFootnote by rememberUpdatedState(activeFootnote)
             val latestShowChrome by rememberUpdatedState(showChrome)
-            val latestShowAnySubPanel by rememberUpdatedState(showAppearancePanel || showLayoutPanel || showStatsPanel)
+            val latestShowAnySubPanel by rememberUpdatedState(showPanel)
             val latestShowLibraryDrawer by rememberUpdatedState(showLibraryDrawer)
             val latestLastColor by rememberUpdatedState(lastHighlightColor)
             val latestLastStyle by rememberUpdatedState(lastHighlightStyle)
@@ -850,9 +867,7 @@ fun ReaderScreen(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             activeFootnote = null
                                             showChrome = false
-                                            showAppearancePanel = false
-                                            showLayoutPanel = false
-                                            showStatsPanel = false
+                                            showPanel = false
                                             showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(
                                                 chapterIndex = latestSafeChapterIdx,
@@ -901,7 +916,7 @@ fun ReaderScreen(
                                             // ===== 单击 =====
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
                                             if (latestShowAnySubPanel || latestShowLibraryDrawer) {
-                                                showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture
+                                                showPanel = false; showLibraryDrawer = false; return@awaitEachGesture
                                             }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
@@ -967,7 +982,7 @@ fun ReaderScreen(
                                             // ===== 120Hz 真 3D 仿真拖拽翻页 =====
                                             if (latestActiveFootnote != null) activeFootnote = null
                                             if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) {
-                                                showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
+                                                showChrome = false; showPanel = false; showLibraryDrawer = false
                                             }
                                             var dragAccumX = lastPos.x - downPos.x
                                             var lastDragDx = dragAccumX
@@ -1161,7 +1176,7 @@ fun ReaderScreen(
                                                     null -> Unit
                                                 }
                                                 if (latestActiveFootnote != null) activeFootnote = null
-                                                else if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
+                                                else if (latestShowAnySubPanel || latestShowLibraryDrawer) { showPanel = false; showLibraryDrawer = false }
                                                 else showChrome = !latestShowChrome
                                             }
                                         }
@@ -1272,7 +1287,7 @@ fun ReaderScreen(
                                             val anchorOff = anchorHit.charOffset
                                             var lastOff = anchorOff
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            activeFootnote = null; showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false
+                                            activeFootnote = null; showChrome = false; showPanel = false; showLibraryDrawer = false
                                             activeSelection = ActiveSelectionState(latestSafeChapterIdx, anchorOff, anchorOff + 1, latestLastColor, latestLastStyle, isSweeping = true, activeDragSide = 2, fingerTipX = downPos.x, fingerTipY = downPos.y)
                                             while (true) {
                                                 val event = awaitPointerEvent()
@@ -1297,7 +1312,7 @@ fun ReaderScreen(
                                         }
                                         1 -> {
                                             if (latestActiveFootnote != null) { activeFootnote = null; return@awaitEachGesture }
-                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) { showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
+                                            if (latestShowAnySubPanel || latestShowLibraryDrawer) { showPanel = false; showLibraryDrawer = false; return@awaitEachGesture }
                                             if (latestShowChrome) { showChrome = false; return@awaitEachGesture }
                                             val pg = latestCurPage ?: return@awaitEachGesture
                                             val localY = downPos.y - pageOffsetY
@@ -1338,7 +1353,7 @@ fun ReaderScreen(
                                         }
                                         2 -> {
                                             if (latestActiveFootnote != null) activeFootnote = null
-                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showAppearancePanel = false; showLayoutPanel = false; showStatsPanel = false; showLibraryDrawer = false }
+                                            if (latestShowChrome || latestShowAnySubPanel || latestShowLibraryDrawer) { showChrome = false; showPanel = false; showLibraryDrawer = false }
                                             var accum = lastPos.x - downPos.x
                                             scope.launch {
                                                 val bounded = when {
@@ -1784,7 +1799,7 @@ fun ReaderScreen(
                         },
                         onSearch = {
                             val quote = curChapter.extractTextRange(sel.startOffset, sel.endOffset).take(12)
-                            searchInitialQuery = quote
+                            searchQuery = quote
                             showSearchSheet = true
                             activeSelection = null
                         }
@@ -1794,15 +1809,13 @@ fun ReaderScreen(
 
             // ===== 微信读书进度领先跳转悬浮胶囊 =====
             val currentDisplayPct = currentPage?.let { pagePercent(it) } ?: book.progress
-            val showWeReadAheadBanner = !dismissedWeReadHint &&
+            val showWeReadAheadBanner = !book.isPrivateImport && !dismissedWeReadHint &&
                 book.wereadProgress > 0f &&
                 book.wereadProgress >= currentDisplayPct + 5f &&
                 !showChrome &&
                 activeSelection == null &&
                 noteComposer == null &&
-                !showAppearancePanel &&
-                !showLayoutPanel &&
-                !showStatsPanel &&
+                !showPanel &&
                 !showLibraryDrawer &&
                 !showSearchSheet &&
                 activeCoReadDiscussionId == null
@@ -1881,7 +1894,9 @@ fun ReaderScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 ReaderGlassTopBar(
-                    title = "${doc.title} · ${curChapter.title}",
+                    title = doc.title,
+                    chapterTitle = curChapter.title,
+                    allowCoRead = !book.isPrivateImport,
                     paper = paper,
                     isBookmarked = isCurrentPageBookmarked,
                     coReadEnabled = coReadEnabled,
@@ -1891,22 +1906,18 @@ fun ReaderScreen(
                         coReadEnabled = !coReadEnabled
                         onShowToast(if (coReadEnabled) "已开启书内共读层" else "已切至纯净独读")
                     },
-                    onOpenSearch = { searchInitialQuery = ""; showChrome = false; showSearchSheet = true },
+                    onOpenSearch = { showChrome = false; showSearchSheet = true },
                     onToggleBookmark = {
                         val pg = currentPage ?: return@ReaderGlassTopBar
                         val excerpt = curChapter.extractTextRange(pg.startCharOffset, pg.endCharOffset).take(48)
                         onToggleBookmark(safeChapterIdx, curChapter.title, pg.startCharOffset, excerpt)
                     },
-                    onToggleNight = {
-                        val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
-                        onTypographyChange(typography.copy(paper = nextPaper))
-                    }
                 )
             }
 
             // ===== 底部浮岛（百分比进度条 + 目录 / 统计 / 外观 / 排版 / 夜读）=====
             AnimatedVisibility(
-                visible = showChrome && !showAppearancePanel && !showLayoutPanel && !showStatsPanel && !showLibraryDrawer,
+                visible = showChrome && !showPanel && !showLibraryDrawer,
                 enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.86f)) { it } + fadeIn(tween(160)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1925,9 +1936,9 @@ fun ReaderScreen(
                         }
                     },
                     onOpenToc = { showLibraryDrawer = true },
-                    onOpenStats = { onRefreshBookStats(); showStatsPanel = true },
-                    onOpenAppearance = { showAppearancePanel = true },
-                    onOpenLayout = { showLayoutPanel = true },
+                    onOpenStats = { onRefreshBookStats(); openPanel(ReaderPanel.Stats) },
+                    onOpenAppearance = { openPanel(ReaderPanel.Appearance) },
+                    onOpenLayout = { openPanel(ReaderPanel.Layout) },
                     onToggleNight = {
                         if (typography.customBgImagePath != null) {
                             onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
@@ -1939,68 +1950,51 @@ fun ReaderScreen(
                 )
             }
 
-            // ===== 独立分栏 1：外观面板 =====
+            // One inspector host: switching paper and layout preserves the overlay instead of
+            // stacking two separately animated, touchable sheets during transitions.
             AnimatedVisibility(
-                visible = showAppearancePanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
+                visible = showPanel,
+                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = .85f)) { it / 2 } + fadeIn(tween(160)),
+                exit = slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderAppearancePanel(
-                        config = typography,
-                        customBgBitmap = customBgBitmap,
-                        hazeState = readerHazeState,
-                        onChange = onTypographyChange,
-                        onToggleNight = {
-                            if (typography.customBgImagePath != null) {
-                                onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
-                            } else {
-                                val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
-                                onTypographyChange(typography.copy(paper = nextPaper))
-                            }
-                        },
-                        onPickCustomBackground = onPickCustomBackground,
-                        onClearCustomBackground = { onTypographyChange(typography.copy(customBgImagePath = null)) },
-                        onPickCustomFont = onPickCustomFont,
-                        onDone = { showAppearancePanel = false }
-                    )
-                }
-            }
-
-            // ===== 独立分栏 2：排版面板 =====
-            AnimatedVisibility(
-                visible = showLayoutPanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderLayoutPanel(
-                        config = typography,
-                        hazeState = readerHazeState,
-                        onChange = onTypographyChange,
-                        onDone = { showLayoutPanel = false }
-                    )
-                }
-            }
-
-            // ===== 独立分栏 3：阅读统计面板 =====
-            AnimatedVisibility(
-                visible = showStatsPanel,
-                enter = slideInVertically(spring(stiffness = 320f, dampingRatio = 0.85f)) { it + 40 } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(180)) { it + 40 } + fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                DengyeTheme(isDark = typography.effectiveIsDark, accentLamp = AccentLamp.MAPLE) {
-                    ReaderStatsPanel(
-                        bookTitle = doc.title,
-                        summary = bookStatSummary,
-                        sessionSeconds = sessionAccumSec,
-                        config = typography,
-                        hazeState = readerHazeState,
-                        onDone = { showStatsPanel = false }
-                    )
+                    when (panel) {
+                        ReaderPanel.Appearance -> ReaderAppearancePanel(
+                            config = typography,
+                            customBgBitmap = customBgBitmap,
+                            hazeState = readerHazeState,
+                            onChange = onTypographyChange,
+                            onToggleNight = {
+                                if (typography.customBgImagePath != null) {
+                                    onTypographyChange(typography.copy(customBgDarkMode = !typography.customBgDarkMode))
+                                } else {
+                                    val nextPaper = if (paper.isDark) lastLightPaper else PaperTheme.INK
+                                    onTypographyChange(typography.copy(paper = nextPaper))
+                                }
+                            },
+                            onPickCustomBackground = onPickCustomBackground,
+                            onClearCustomBackground = { onTypographyChange(typography.copy(customBgImagePath = null)) },
+                            onPickCustomFont = onPickCustomFont,
+                            onSwitchToLayout = { panel = ReaderPanel.Layout },
+                            onDone = { showPanel = false }
+                        )
+                        ReaderPanel.Layout -> ReaderLayoutPanel(
+                            config = typography,
+                            hazeState = readerHazeState,
+                            onChange = onTypographyChange,
+                            onSwitchToAppearance = { panel = ReaderPanel.Appearance },
+                            onDone = { showPanel = false }
+                        )
+                        ReaderPanel.Stats -> ReaderStatsPanel(
+                            bookTitle = doc.title,
+                            summary = bookStatSummary,
+                            sessionSeconds = sessionAccumSec,
+                            config = typography,
+                            hazeState = readerHazeState,
+                            onDone = { showPanel = false }
+                        )
+                    }
                 }
             }
 
@@ -2020,6 +2014,8 @@ fun ReaderScreen(
             ) {
                 ReaderLibraryDrawer(
                     doc = doc,
+                    allowCoRead = !book.isPrivateImport,
+                    onSearch = { showLibraryDrawer = false; showChrome = false; showSearchSheet = true },
                     currentChapterIdx = safeChapterIdx,
                     annotations = bookAnnotations,
                     coReadAnnotations = coReadAnnotations,
@@ -2057,7 +2053,7 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { activeFootnote = null }
                 ) {
-                    FootnoteGlassPopover(fnState, paper, readerHazeState)
+                    FootnoteGlassPopover(fnState, paper, readerHazeState) { activeFootnote = null }
                 }
             }
 
@@ -2098,7 +2094,7 @@ fun ReaderScreen(
             }
 
             // ===== 书友共读想法与防剧透讨论弹窗 =====
-            val activeCr = activeCoReadDiscussionId?.let { id -> coReadAnnotations.firstOrNull { it.id == id } }
+            val activeCr = activeCoReadDiscussionId?.takeUnless { book.isPrivateImport }?.let { id -> coReadAnnotations.firstOrNull { it.id == id } }
             activeCr?.let { cr ->
                 val isOverlap = bookAnnotations.any { my ->
                     my.isAnchored && my.chapterIndex == cr.chapterIndex &&
@@ -2135,7 +2131,8 @@ fun ReaderScreen(
             if (showSearchSheet) {
                 ReaderSearchSheet(
                     doc = doc,
-                    initialQuery = searchInitialQuery,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
                     paper = paper,
                     hazeState = readerHazeState,
                     onDismiss = { showSearchSheet = false },
@@ -2389,25 +2386,13 @@ private fun createUnifiedBubbleShape(
 private fun FootnoteGlassPopover(
     fnState: ActiveFootnoteState,
     paper: PaperTheme,
-    hazeState: HazeState
+    hazeState: HazeState,
+    onClose: () -> Unit
 ) {
     val density = LocalDensity.current
     val badge = fnState.badge
     val popAnim = remember(badge.id) { Animatable(0f) }
     LaunchedEffect(badge.id) { popAnim.animateTo(1f, spring(stiffness = 500f, dampingRatio = 0.78f)) }
-
-    val hazeStyle = remember(paper.isDark) {
-        HazeStyle(
-            backgroundColor = Color.Transparent,
-            tint = HazeTint(if (paper.isDark) Color(0x821B1F28) else Color(0x6CFFFDF8)),
-            blurRadius = 22.dp,
-            noiseFactor = 0.025f
-        )
-    }
-    val rimBrush = remember(paper.isDark) {
-        if (paper.isDark) Brush.linearGradient(0f to Color.White.copy(alpha = 0.34f), 0.4f to Color.White.copy(alpha = 0.08f), 0.7f to Color.White.copy(alpha = 0.05f), 1f to Color.White.copy(alpha = 0.22f))
-        else Brush.linearGradient(0f to Color.White.copy(alpha = 0.94f), 0.42f to Color.White.copy(alpha = 0.40f), 0.72f to Color(0xFF221E1A).copy(alpha = 0.08f), 1f to Color.White.copy(alpha = 0.62f))
-    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenWpx = with(density) { maxWidth.toPx() }
@@ -2416,7 +2401,7 @@ private fun FootnoteGlassPopover(
         val anchorY = fnState.pageTopOffsetPx + badge.centerY
         val badgeRadiusPx = badge.radius
 
-        val cardWidthDp = minOf(maxWidth - 36.dp, 292.dp)
+        val cardWidthDp = minOf((maxWidth - 36.dp).coerceAtLeast(1.dp), 320.dp)
         val cardWidthPx = with(density) { cardWidthDp.toPx() }
         val marginPx = with(density) { 18.dp.toPx() }
         val beakHdp = 10.dp
@@ -2432,14 +2417,14 @@ private fun FootnoteGlassPopover(
 
         var measuredHeightPx by remember(badge.id) { mutableIntStateOf(0) }
         val effectiveH = if (measuredHeightPx > 0) measuredHeightPx.toFloat() else with(density) { 96.dp.toPx() }
-        val cardTopPx = if (placeBelow) (anchorY + badgeRadiusPx + gapPx).coerceAtMost(screenHpx - effectiveH - marginPx)
+        val cardTopPx = if (placeBelow) (anchorY + badgeRadiusPx + gapPx).coerceAtMost((screenHpx - effectiveH - marginPx).coerceAtLeast(marginPx))
         else (anchorY - badgeRadiusPx - gapPx - effectiveH).coerceAtLeast(marginPx)
 
         val bubbleShape = remember(cornerRadiusPx, beakWPx, beakHPx, beakCenterLocalPx, placeBelow) {
             createUnifiedBubbleShape(cornerRadiusPx, beakWPx, beakHPx, beakCenterLocalPx, placeBelow)
         }
 
-        Box(
+        Column(
             modifier = Modifier
                 .offset { IntOffset(cardLeftPx.roundToInt(), cardTopPx.roundToInt()) }
                 .width(cardWidthDp)
@@ -2450,33 +2435,24 @@ private fun FootnoteGlassPopover(
                     scaleX = 0.90f + 0.10f * p; scaleY = 0.90f + 0.10f * p; alpha = p.coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin((beakCenterLocalPx / cardWidthPx).coerceIn(0.12f, 0.88f), if (placeBelow) 0f else 1f)
                 }
-                .shadow(if (paper.isDark) 20.dp else 14.dp, bubbleShape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) 0.55f else 0.14f))
-                .clip(bubbleShape)
-                .hazeEffect(state = hazeState, style = hazeStyle)
-                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (paper.isDark) 0.10f else 0.34f), Color.Transparent), startY = 0f, endY = 36f))
-                .border(1.dp, rimBrush, bubbleShape)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .readerGlass(paper, hazeState, bubbleShape).readerSurfaceInput()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 18.dp, end = 18.dp, top = if (placeBelow) 14.dp + beakHdp else 14.dp, bottom = if (placeBelow) 14.dp else 14.dp + beakHdp)
         ) {
-            Text(badge.content, color = if (paper.isDark) Color(0xFFF2ECE0) else Color(0xFF211C17), fontSize = 14.sp, lineHeight = 22.5.sp, fontFamily = VresoSans)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("注释", Modifier.weight(1f), color = paper.mutedColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                ReaderIconAction("关闭注释", onClose) { CloseIcon(tint = paper.mutedColor, size = 15.dp) }
+            }
+            Text(badge.content, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = FontFamily.Serif)
         }
     }
 }
 
-private fun readerGlassStyle(paper: PaperTheme, strong: Boolean = false): HazeStyle = HazeStyle(
-    backgroundColor = Color.Transparent,
-    tint = HazeTint(
-        if (paper.isDark) { if (strong) Color(0x9E191C22) else Color(0x7A171A20) }
-        else { if (strong) Color(0xB8FFFDF9) else Color(0x8EFAF7F2) }
-    ),
-    blurRadius = if (strong) 22.dp else 18.dp,
-    noiseFactor = 0.02f
-)
-
 @Composable
 private fun ReaderGlassTopBar(
     title: String,
+    chapterTitle: String,
+    allowCoRead: Boolean,
     paper: PaperTheme,
     isBookmarked: Boolean,
     coReadEnabled: Boolean,
@@ -2484,43 +2460,32 @@ private fun ReaderGlassTopBar(
     onBack: () -> Unit,
     onToggleCoRead: () -> Unit,
     onOpenSearch: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onToggleNight: () -> Unit
+    onToggleBookmark: () -> Unit
 ) {
-    val coReadTint = if (coReadEnabled) {
-        if (paper.isDark) Color(0xFF6CB596) else Color(0xFF2F7D63)
-    } else paper.mutedColor
-    Box(modifier = Modifier.fillMaxWidth().hazeEffect(state = hazeState, style = readerGlassStyle(paper))) {
+    val accent = paper.titleAccentColor
+    Column(Modifier.fillMaxWidth().hazeEffect(state = hazeState, style = readerMaterial(paper, panel = false))) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onBack), contentAlignment = Alignment.Center) {
-                BackIcon(tint = paper.textColor, size = 19.dp)
+            ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 20.dp) }
+            Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                Text(title, color = paper.textColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (chapterTitle != title) Text(chapterTitle, color = paper.mutedColor, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (coReadEnabled) coReadTint.copy(alpha = 0.16f) else Color.Transparent)
-                    .tapScale(onToggleCoRead),
-                contentAlignment = Alignment.Center
-            ) {
-                CoReadIcon(tint = coReadTint, active = coReadEnabled, size = 17.5.dp)
+            if (allowCoRead) {
+                ReaderIconAction(if (coReadEnabled) "关闭共读层" else "打开共读层", onToggleCoRead) {
+                    CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
+                }
             }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onOpenSearch), contentAlignment = Alignment.Center) {
-                SearchIcon(tint = paper.textColor, size = 17.dp)
-            }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onToggleBookmark), contentAlignment = Alignment.Center) {
-                BookmarkIcon(tint = if (isBookmarked) paper.titleAccentColor else paper.textColor, filled = isBookmarked, size = 17.dp)
-            }
-            Box(Modifier.size(34.dp).clip(CircleShape).tapScale(onToggleNight), contentAlignment = Alignment.Center) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 17.5.dp) else MoonIcon(tint = paper.textColor, size = 17.5.dp)
+            ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 19.dp) }
+            ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
+                BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 19.dp)
             }
         }
-        HorizontalDivider(modifier = Modifier.align(Alignment.BottomCenter), thickness = 0.6.dp, color = paper.popoverBorderColor)
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
     }
 }
 
@@ -2539,56 +2504,54 @@ private fun ReaderGlassBottomIsland(
     onOpenLayout: () -> Unit,
     onToggleNight: () -> Unit
 ) {
-    val shape = RoundedCornerShape(28.dp)
     var localSlider by remember(sliderValue) { mutableFloatStateOf(sliderValue) }
-
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .shadow(if (paper.isDark) 20.dp else 12.dp, shape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) 0.50f else 0.14f))
-            .clip(shape)
-            .hazeEffect(state = hazeState, style = readerGlassStyle(paper, strong = true))
-            .border(0.9.dp, paper.popoverBorderColor, shape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+            .readerGlass(paper, hazeState, RoundedCornerShape(22.dp)).readerSurfaceInput()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        // 问题 5：阅读进度处清晰显示百分比，外部页脚显示可自定义页数
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(percentText, color = paper.titleAccentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 42.dp))
-            Slider(
-                value = localSlider,
-                onValueChange = { localSlider = it },
-                onValueChangeFinished = { if (chapterCount > 1) onChapterScrub(localSlider.roundToInt().coerceIn(0, chapterCount - 1)) },
-                valueRange = 0f..(chapterCount - 1).coerceAtLeast(1).toFloat(),
-                enabled = chapterCount > 1,
-                colors = SliderDefaults.colors(thumbColor = paper.titleAccentColor, activeTrackColor = paper.titleAccentColor, inactiveTrackColor = paper.dividerColor),
-                modifier = Modifier.weight(1f).height(26.dp)
-            )
-            Text(chapterLabel, color = paper.mutedColor, fontSize = 11.sp)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(if (localSlider != sliderValue) "第 ${localSlider.roundToInt() + 1} / $chapterCount 章" else chapterLabel,
+                    color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            Text(percentText, color = paper.mutedColor, fontSize = 13.sp)
         }
-        // 5 枚独立入口：目录 | 统计 | 外观 | 排版 | 夜读
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-            ReaderToolButton("目录", paper.textColor, onOpenToc) { TocIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("统计", paper.textColor, onOpenStats) { StatsIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("外观", paper.textColor, onOpenAppearance) { AppearanceIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton("排版", paper.textColor, onOpenLayout) { LayoutTuneIcon(tint = paper.textColor, size = 18.5.dp) }
-            ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight) {
-                if (paper.isDark) SunIcon(tint = paper.textColor, size = 18.5.dp) else MoonIcon(tint = paper.textColor, size = 18.5.dp)
+        Slider(
+            value = localSlider,
+            onValueChange = { localSlider = it },
+            onValueChangeFinished = { if (chapterCount > 1) onChapterScrub(localSlider.roundToInt().coerceIn(0, chapterCount - 1)) },
+            valueRange = 0f..(chapterCount - 1).coerceAtLeast(1).toFloat(),
+            enabled = chapterCount > 1,
+            colors = SliderDefaults.colors(thumbColor = paper.titleAccentColor, activeTrackColor = paper.titleAccentColor,
+                inactiveTrackColor = paper.dividerColor),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                .semantics { contentDescription = "章节位置" }
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 8.dp), .5.dp, paper.dividerColor)
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 21.dp) }
+            ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 21.dp) }
+            ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 21.dp) }
+            ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 21.dp) }
+            ReaderToolButton(if (paper.isDark) "日读" else "夜读", paper.textColor, onToggleNight, Modifier.weight(1f)) {
+                if (paper.isDark) SunIcon(tint = paper.textColor, size = 21.dp) else MoonIcon(tint = paper.textColor, size = 21.dp)
             }
         }
     }
 }
 
 @Composable
-private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, modifier: Modifier, icon: @Composable () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).tapScale(onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         icon()
-        Text(text = label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 

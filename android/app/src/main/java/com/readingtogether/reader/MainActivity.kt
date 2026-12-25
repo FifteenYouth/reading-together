@@ -1,6 +1,5 @@
 package com.readingtogether.reader
 
-import com.readingtogether.reader.ui.theme.VresoSans
 
 import android.content.Intent
 import android.os.Build
@@ -13,7 +12,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -24,21 +22,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -48,30 +36,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ChapterPreview
 import com.readingtogether.reader.data.ReaderViewModel
 import com.readingtogether.reader.ui.components.AmbientBackdrop
 import com.readingtogether.reader.ui.components.DengyeSplashOverlay
-import com.readingtogether.reader.ui.components.FloatingGlassHeader
 import com.readingtogether.reader.ui.components.FloatingGlassTabBar
 import com.readingtogether.reader.ui.components.GlassToast
-import com.readingtogether.reader.ui.components.MacSegmentedControl
-import com.readingtogether.reader.ui.components.MoonIcon
-import com.readingtogether.reader.ui.components.PlusIcon
-import com.readingtogether.reader.ui.components.SettingsIcon
-import com.readingtogether.reader.ui.components.SunIcon
-import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.screens.AdminBookManageSheet
 import com.readingtogether.reader.ui.screens.AuthScreen
 import com.readingtogether.reader.ui.screens.AvatarCropperOverlay
@@ -100,6 +77,8 @@ import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ReaderViewModel by viewModels()
@@ -184,12 +163,12 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
     val pagerState = rememberPagerState(initialPage = tabs.indexOf(state.activeTab)) { tabs.size }
     val scope = rememberCoroutineScope()
 
-    // Android SAF 本地电子书选择器（书架快捷导入 & 管理员上传复用）
+    // Shelf picker stays private; only the separate admin picker stages a catalog upload.
     val directImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importLocalBookFromUri(uri, openImmediately = true)
+            viewModel.importLocalBookFromUri(uri, openImmediately = false)
         }
     }
     val uploadStageLauncher = rememberLauncherForActivityResult(
@@ -230,9 +209,10 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
     // 全应用唯一 HazeState（0 嵌套模糊，极速丝滑 + 极透采样）
     val rootHazeState = remember { HazeState() }
+    val tabBackdrop = rememberMochiBackdrop(colors.bg)
 
-    // 开屏动画状态（冷启动播一次，结束后彻底卸载零开销；点「我的」头像可重播验收）
-    var showSplash by remember { mutableStateOf(true) }
+    // Android already supplies a launch screen. The long brand animation is opt-in from 我的.
+    var showSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var splashExitProgress by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(pagerState.settledPage) {
@@ -244,6 +224,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
     val isDetailOpen = state.detailBook != null
     val isReaderOpen = state.activeReaderBook != null
+    // Stacked destinations must not leave stale, invisible tab actions in TalkBack.
+    val baseCovered = isDetailOpen || isReaderOpen || state.showSettingsScreen || state.showProfileEditScreen || state.showAuthScreen
     val detailDepth by animateFloatAsState(
         targetValue = if (isDetailOpen && !isReaderOpen) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.90f, stiffness = 260f),
@@ -279,7 +261,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             state.showScraperSheet -> viewModel.closeMetadataScraper()
             state.showStartCoReadSheet -> viewModel.setShowStartCoReadSheet(false)
             state.showShelfCustomizeSheet -> viewModel.setShowShelfCustomizeSheet(false)
-            state.showUploadSheet -> viewModel.setShowUploadSheet(false)
+            state.showUploadSheet -> if (!state.isPublishingBook) viewModel.setShowUploadSheet(false) else Unit
             state.showRolesSheet -> viewModel.setShowRolesSheet(false)
             state.showProfileEditScreen -> viewModel.closeProfileEditScreen()
             state.showSettingsScreen -> viewModel.closeSettingsScreen()
@@ -322,7 +304,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
     CompositionLocalProvider(
         LocalDengyeAvatarAuth provides DengyeAvatarAuth(
             serverBaseUrl = state.serverBaseUrl,
-            authToken = state.authToken
+            authToken = state.authToken,
+            accountId = state.currentUserId
         )
     ) {
     Box(
@@ -340,6 +323,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (baseCovered) Modifier.clearAndSetSemantics {} else Modifier)
+                .mochiBackdropSource(tabBackdrop)
                 .hazeSource(state = rootHazeState)
         ) {
             AmbientBackdrop()
@@ -347,7 +332,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 2,
-                userScrollEnabled = !isDetailOpen && !isReaderOpen,
+                userScrollEnabled = !isDetailOpen && !isReaderOpen && !state.isManagingShelf,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -364,7 +349,14 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         onSetFilter = viewModel::setShelfFilter,
                         onOpenDetail = viewModel::openDetail,
                         onQuickRead = { book -> viewModel.openReader(book.id) },
+                        onSetShelfMode = viewModel::setShelfMode,
+                        onDismissImportFeedback = viewModel::clearShelfImportFeedback,
+                        onShelfSort = { sort -> viewModel.updateShelfCustomization(
+                            state.shelfColumns, state.shelfVisibleRows, sort, state.shelfHideHero,
+                            state.shelfHideCoreadBanner, state.shelfHideCoverMeta
+                        ) },
                         onImportLocalBook = {
+                            viewModel.clearShelfImportFeedback()
                             directImportLauncher.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
                         },
                         onOpenCustomize = { viewModel.setShowShelfCustomizeSheet(true) },
@@ -377,6 +369,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     AppTab.LIBRARY -> LibraryScreen(
                         state = state,
                         onQueryChange = viewModel::setLibQuery,
+                        onRefreshCatalog = { viewModel.syncWithCloudServer(silent = false) },
                         onSelectCategory = viewModel::setLibCategory,
                         onOpenDetail = viewModel::openDetail,
                         onToggleShelf = viewModel::toggleBookInShelf,
@@ -393,109 +386,12 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
                         onSyncWeRead = viewModel::syncWeReadFromProfile,
                         onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
+                        onToggleDark = viewModel::toggleDark,
                         onReplaySplash = {
                             splashExitProgress = 0f
                             showSplash = true
                         }
                     )
-                }
-            }
-        }
-
-        // ===== 悬浮顶部超通透毛玻璃导航条（现代主义等宽索引） =====
-        AnimatedVisibility(
-            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showProfileEditScreen && !state.showAuthScreen,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(140)),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            FloatingGlassHeader(hazeState = rootHazeState) {
-                val activeTab = tabs[pagerState.settledPage]
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                    label = "headerTitle"
-                ) { tab ->
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = tab.label,
-                            color = colors.text,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = VresoSans,
-                            letterSpacing = (-0.4).sp
-                        )
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Text(
-                            text = when (tab) {
-                                AppTab.SHELF -> "SHELF"
-                                AppTab.LIBRARY -> "LIBRARY"
-                                AppTab.PROFILE -> "PROFILE"
-                            },
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = VresoSans,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                    }
-                }
-
-                when (activeTab) {
-                    AppTab.SHELF -> MacSegmentedControl(
-                        options = listOf("封面", "书脊"),
-                        selectedIndex = if (state.shelfViewMode == "grid") 0 else 1,
-                        onSelect = { viewModel.setShelfMode(if (it == 0) "grid" else "spine") },
-                        modifier = Modifier.width(110.dp)
-                    )
-                    AppTab.LIBRARY -> if (state.isCurrentUserAdmin) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.glassPill)
-                                .border(0.8.dp, colors.glassBorder, CircleShape)
-                                .tapScale { viewModel.setShowUploadSheet(true) }
-                                .padding(horizontal = 14.dp, vertical = 7.5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PlusIcon(tint = colors.text, size = 14.dp)
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "上传电子书",
-                                color = colors.text,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
-                    AppTab.PROFILE -> Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(colors.glassPill)
-                                .border(0.8.dp, colors.glassBorder, CircleShape)
-                                .tapScale(viewModel::toggleDark),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (colors.isDark) SunIcon(tint = colors.text, size = 16.dp)
-                            else MoonIcon(tint = colors.text, size = 16.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(colors.glassPill)
-                                .border(0.8.dp, colors.glassBorder, CircleShape)
-                                .tapScale(viewModel::openSettingsScreen),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            SettingsIcon(tint = colors.text, size = 16.dp)
-                        }
-                    }
                 }
             }
         }
@@ -510,10 +406,9 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             FloatingGlassTabBar(
                 settledTab = tabs[pagerState.settledPage],
                 pagerProgressProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
-                hazeState = rootHazeState,
+                backdrop = tabBackdrop,
                 onSelect = { target ->
                     val idx = tabs.indexOf(target)
-                    viewModel.selectTab(target)
                     scope.launch {
                         pagerState.animateScrollToPage(
                             page = idx,
@@ -570,18 +465,14 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     onToggleIntro = viewModel::toggleDetailIntro,
                     onToggleShelf = { viewModel.toggleBookInShelf(book.id) },
                     onToggleHideBook = { viewModel.toggleHideBook(book.id) },
-                    onToggleBookCoRead = { viewModel.toggleBookCoRead(book.id) },
                     onOpenStartCoRead = { viewModel.setShowStartCoReadSheet(true) },
                     onOpenRoundDetail = { rid -> selectedCoReadRoundId = rid },
                     onJoinCoReadRound = viewModel::joinCoReadRound,
-                    onLeaveCoReadRound = viewModel::leaveCoReadRound,
-                    onFinishCoReadRound = viewModel::finishCoReadRound,
                     onSyncWeRead = { viewModel.syncWeReadFromDetail(book.id) },
                     onOpenWeReadImport = { viewModel.openWeReadRecordImport(book.id) },
                     onOpenScraper = { viewModel.openMetadataScraper(book.id, book.title) },
                     onOpenAdminManage = { viewModel.openAdminBookManage(book.id) },
-                    onStartRead = { chapterIdx -> viewModel.openReader(book.id, chapterIdx) },
-                    onMore = viewModel::showToast
+                    onStartRead = { chapterIdx -> viewModel.openReader(book.id, chapterIdx) }
                 )
             }
         }
@@ -601,12 +492,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             SettingsScreen(
                 state = state,
                 onBack = viewModel::closeSettingsScreen,
+                onOpenProfile = viewModel::openProfileEditScreen,
                 onOpenAuth = viewModel::openAuthScreen,
-                onLogout = viewModel::logoutFromServer,
-                onPickAvatar = { pickAvatarLauncher.launch(arrayOf("image/*")) },
-                onRemoveAvatar = viewModel::removeAvatar,
-                onSaveProfile = viewModel::updateUserProfile,
-                onChangePassword = viewModel::changePassword,
                 onTestServer = viewModel::testServerConnection,
                 onSaveServerUrl = viewModel::saveServerBaseUrl,
                 onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
@@ -732,6 +619,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
         // ===== 弹窗 =====
         UploadBookSheet(
             visible = state.showUploadSheet && !isReaderOpen,
+            isPublishing = state.isPublishingBook,
             hazeState = rootHazeState,
             stagedName = state.stagedUploadName,
             stagedMeta = state.stagedUploadMeta,

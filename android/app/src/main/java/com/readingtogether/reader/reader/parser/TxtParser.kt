@@ -22,22 +22,40 @@ object TxtParser {
 
     private const val FALLBACK_CHUNK_CHARS = 7500
 
-    fun inspectMeta(file: File): Result<ImportedBookMeta> = runCatching {
+    fun inspectMeta(file: File, fallbackTitle: String = file.nameWithoutExtension): Result<ImportedBookMeta> = runCatching {
         val text = decodeSmart(file.readBytes())
-        val chapters = splitChapters(text, file.nameWithoutExtension)
+        val sample = text.take(8192)
+        require(text.isNotBlank()) { "TXT 没有可阅读的文字" }
+        require(!sample.startsWith("%PDF-") && !sample.startsWith("PK\u0003\u0004") &&
+            sample.none { it == '\u0000' } &&
+            sample.count { it.isISOControl() && !it.isWhitespace() } <= sample.length / 100) {
+            "所选 TXT 不是可阅读的文本"
+        }
+        val headings = sample.lineSequence().take(12).map { it.trim() }.toList()
+        fun field(regex: Regex): String? = headings.firstNotNullOfOrNull { line ->
+            regex.matchEntire(line)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        // Only explicit labeled metadata; never infer an author from a filename or a line of prose.
+        val title = field(Regex("""(?:书名|書名|Title)\s*[:：]\s*(.{1,160})""", RegexOption.IGNORE_CASE))
+            ?: fallbackTitle
+        val author = field(Regex("""(?:作者|Author)\s*[:：]\s*(.{1,120})""", RegexOption.IGNORE_CASE))
+        val chapters = splitChapters(text, title)
         val totalChars = chapters.sumOf { it.totalChars }
-        val firstPara = chapters.firstOrNull()?.blocks
-            ?.filterIsInstance<ReaderBlock.Paragraph>()
-            ?.firstOrNull()?.text.orEmpty()
+        val label = Regex("""(?:书名|書名|Title|作者|Author|译者|譯者|Translator|出版社|Publisher|简介|簡介|Description)\s*[:：].*""", RegexOption.IGNORE_CASE)
+        val description = field(Regex("""(?:简介|簡介|Description)\s*[:：]\s*(.{1,400})""", RegexOption.IGNORE_CASE))
+        val firstPara = chapters.asSequence().flatMap { it.blocks.asSequence() }
+            .filterIsInstance<ReaderBlock.Paragraph>().map { it.text }
+            .firstOrNull { !label.matches(it) }.orEmpty()
         ImportedBookMeta(
-            title = file.nameWithoutExtension,
-            author = "本地文档",
-            publisher = "TXT 导入",
-            intro = firstPara.take(96).ifBlank { "从本地导入的纯文本文档，已智能分为 ${chapters.size} 节。" },
+            title = title,
+            author = author ?: "未知作者",
+            publisher = field(Regex("""(?:出版社|Publisher)\s*[:：]\s*(.{1,160})""", RegexOption.IGNORE_CASE)) ?: "未提供",
+            intro = description ?: firstPara.take(96).ifBlank { "从本地导入的纯文本文档，已智能分为 ${chapters.size} 节。" },
             wordCountText = EpubParser.formatWordCount(totalChars),
             chapterCount = chapters.size.coerceAtLeast(1),
             format = "TXT",
-            coverBytes = null
+            coverBytes = null,
+            translator = field(Regex("""(?:译者|譯者|Translator)\s*[:：]\s*(.{1,160})""", RegexOption.IGNORE_CASE)).orEmpty()
         )
     }
 

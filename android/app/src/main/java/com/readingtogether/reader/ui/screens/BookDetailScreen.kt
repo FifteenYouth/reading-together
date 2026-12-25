@@ -1,50 +1,50 @@
 package com.readingtogether.reader.ui.screens
 
-import com.readingtogether.reader.ui.theme.VresoSans
-
 import android.graphics.Bitmap
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,19 +61,12 @@ import com.readingtogether.reader.data.WeReadClient
 import com.readingtogether.reader.data.WeReadSearchBook
 import com.readingtogether.reader.data.WeReadShelfBook
 import com.readingtogether.reader.data.rangesOverlap
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.mutableStateMapOf
 import com.readingtogether.reader.ui.components.BackIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.DengyeUserAvatar
-import com.readingtogether.reader.ui.components.EyeOffIcon
-import com.readingtogether.reader.ui.components.FlagSparkIcon
-import com.readingtogether.reader.ui.components.GlassCard
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.LiteraryBookCover
-import com.readingtogether.reader.ui.components.SearchIcon
-import com.readingtogether.reader.ui.components.tapScale
+import com.readingtogether.reader.ui.components.MoreDotsIcon
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import dev.chrisbanes.haze.HazeState
 import java.text.SimpleDateFormat
@@ -96,663 +89,208 @@ fun BookDetailScreen(
     onToggleIntro: () -> Unit,
     onToggleShelf: () -> Unit,
     onToggleHideBook: () -> Unit = {},
-    onToggleBookCoRead: () -> Unit,
     onOpenStartCoRead: () -> Unit = {},
     onOpenRoundDetail: (String) -> Unit = {},
     onJoinCoReadRound: (String) -> Unit = {},
-    onLeaveCoReadRound: (String) -> Unit = {},
-    onFinishCoReadRound: (String) -> Unit = {},
     onSyncWeRead: () -> Unit,
     onOpenWeReadImport: () -> Unit = {},
     onOpenScraper: () -> Unit,
     onOpenAdminManage: () -> Unit = {},
-    onStartRead: (chapterIndex: Int?) -> Unit,
-    onMore: (String) -> Unit
+    onStartRead: (chapterIndex: Int?) -> Unit
 ) {
-    val colors = LocalDengyeColors.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(bottom = 28.dp)
-    ) {
-        // 封面主色柔和氛围头图
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(410.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                book.aura.copy(alpha = if (colors.isDark) 0.42f else 0.34f),
-                                book.aura.copy(alpha = 0.08f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(colors.glass)
-                            .border(0.8.dp, colors.glassBorder, CircleShape)
-                            .tapScale(onBack),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BackIcon(tint = colors.text, size = 18.dp)
+    val c = LocalDengyeColors.current
+    val privateBook = book.isPrivateImport
+    val sections = listOf("contents" to "目录", "journal" to "阅读记录") +
+        if (privateBook) emptyList() else listOf("rounds" to "共读")
+    var section by rememberSaveable(book.id) { mutableStateOf("contents") }
+    var more by remember(book.id) { mutableStateOf(false) }
+    var confirm by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
+    val collapsed = remember(book.id) { mutableStateMapOf<Int, Boolean>() }
+    val parents = remember(chaptersPreview) { chaptersPreview.indices.filter { i ->
+        i < chaptersPreview.lastIndex && chaptersPreview[i + 1].depth > chaptersPreview[i].depth
+    }.toSet() }
+    val visibleNodes = remember(chaptersPreview, collapsed.toMap()) {
+        buildList {
+            var hiddenBelow: Int? = null
+            for (i in chaptersPreview.indices) {
+                val depth = chaptersPreview[i].depth
+                if (hiddenBelow?.let { depth > it } == true) continue
+                hiddenBelow = if (i in parents && collapsed[i] == true) depth else null
+                add(i)
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            CollectionIconButton("返回", onBack) { BackIcon(c.text, 21.dp) }
+            Text(if (privateBook) "本机藏书" else "书目详情", Modifier.weight(1f), color = c.text2,
+                fontSize = 14.sp, textAlign = TextAlign.Center)
+            Box {
+                CollectionIconButton("更多书目操作", { more = true }) { MoreDotsIcon(c.text, size = 22.dp) }
+                DropdownMenu(more, { more = false }, containerColor = c.bgSolid) {
+                    if (book.inShelf || isHiddenFromShelf) DropdownMenuItem(
+                        text = { Text(if (isHiddenFromShelf) "恢复在书架显示" else "隐藏这本书", color = c.text) },
+                        onClick = { more = false; onToggleHideBook() })
+                    DropdownMenuItem(text = { Text("在线查找书目信息…", color = c.text) },
+                        onClick = { more = false; if (privateBook) confirm = "metadata" else onOpenScraper() })
+                    if (privateBook || isAdmin) DropdownMenuItem(text = { Text(if (privateBook) "编辑本地书目" else "管理书目", color = c.text) },
+                        onClick = { more = false; onOpenAdminManage() })
+                }
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 22.dp)) {
+            item("book") {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val narrow = maxWidth < 275.dp || LocalDensity.current.fontScale > 1.45f
+                    val cover: @Composable () -> Unit = {
+                        LiteraryBookCover(book, titleSize = 16.sp, showAuthor = false, showKicker = false, showCoreadBadge = false,
+                            modifier = Modifier.width(if (narrow) 94.dp else (maxWidth * .33f).coerceIn(92.dp, 146.dp)).aspectRatio(.69f))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (isAdmin) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.glass)
-                                    .border(0.8.dp, colors.glassBorder, CircleShape)
-                                    .tapScale(onOpenAdminManage)
-                                    .height(36.dp).padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("管理", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    val identity: @Composable () -> Unit = {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(book.title, Modifier.semantics { heading() }, color = c.text, fontFamily = FontFamily.Serif,
+                                fontSize = 26.sp, lineHeight = 33.sp, fontWeight = FontWeight.SemiBold)
+                            val byline = listOf(book.author, book.translator.takeIf(String::isNotBlank)?.let { "${it} 译" }.orEmpty())
+                                .filter(String::isNotBlank).joinToString("  /  ")
+                            if (byline.isNotEmpty()) Text(byline, color = c.text, fontSize = 15.sp, lineHeight = 22.sp)
+                            Text(listOf(book.category, book.format, if (privateBook) "仅本机" else "")
+                                .filter(String::isNotBlank).joinToString(" · "), color = c.text2, fontSize = 13.sp)
+                            if (!introExpanded && book.intro.isNotBlank()) {
+                                Text(book.intro, color = c.text2, fontSize = 14.sp, lineHeight = 21.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.glass)
-                                .border(0.8.dp, colors.glassBorder, CircleShape)
-                                .tapScale(onOpenScraper)
-                                .height(36.dp)
-                                .padding(horizontal = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            SearchIcon(tint = colors.text, size = 13.dp)
-                            Text("刮削信息", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
                     }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                LiteraryBookCover(
-                    book = book,
-                    titleSize = 19.sp,
-                    paddingHorizontal = 12.dp,
-                    paddingVertical = 14.dp,
-                    modifier = Modifier.width(126.dp).height(184.dp)
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = book.title,
-                    color = colors.text,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = VresoSans,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(5.dp))
-                Text(
-                    text = if (book.translator.isNotEmpty()) "${book.author} · ${book.translator} 译" else book.author,
-                    color = colors.text2,
-                    fontSize = 13.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(book.category, book.words, book.format).forEach { tag ->
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.chipBg)
-                                .border(0.6.dp, colors.glassBorder, CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(tag, color = colors.text2, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(colors.text)
-                            .tapScale { onStartRead(null) }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = when {
-                                book.progress >= 100f -> "重读此书"
-                                book.progress > 0f -> "继续阅读"
-                                else -> "开始阅读"
-                            },
-                            color = colors.bgSolid,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.glass)
-                            .border(0.9.dp, colors.glassBorder, CircleShape)
-                            .tapScale(onToggleShelf)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (book.inShelf) "已在书架" else "加入书架",
-                            color = colors.text,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(if (isHiddenFromShelf) colors.accentSoft else colors.glass)
-                            .border(0.9.dp, if (isHiddenFromShelf) colors.accent else colors.glassBorder, CircleShape)
-                            .tapScale(onToggleHideBook),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EyeOffIcon(tint = if (isHiddenFromShelf) colors.accent else colors.text2, size = 16.dp)
+                    if (narrow) Column(verticalArrangement = Arrangement.spacedBy(13.dp)) { cover(); identity() }
+                    else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(17.dp), verticalAlignment = Alignment.Top) {
+                        cover(); Box(Modifier.weight(1f)) { identity() }
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // 简介卡
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .animateContentSize(),
-            shape = RoundedCornerShape(24.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("简介", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "刮削信息",
-                            color = colors.text3,
-                            fontSize = 12.sp,
-                            modifier = Modifier.tapScale(onOpenScraper)
-                        )
-                        Text(
-                            text = if (introExpanded) "收起" else "展开",
-                            color = colors.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.tapScale(onToggleIntro)
-                        )
-                    }
+            item("about") {
+                if (introExpanded) Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (book.intro.isNotBlank()) Text(book.intro, color = c.text, fontSize = 16.sp, lineHeight = 25.sp)
+                    if (book.publisher.isNotBlank()) Text("出版社  ${book.publisher}", color = c.text2, fontSize = 14.sp)
                 }
-                Text(
-                    text = book.intro,
-                    color = colors.text2,
-                    fontSize = 14.sp,
-                    lineHeight = 23.sp,
-                    fontFamily = VresoSans,
-                    maxLines = if (introExpanded) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (book.publisher.isNotBlank()) {
-                    Text(
-                        text = "出版社：${book.publisher}",
-                        color = colors.text3,
-                        fontSize = 12.sp,
-                        modifier = Modifier.tapScale { onMore("出版社：${book.publisher}") }
-                    )
+                if (book.intro.isNotBlank() || book.publisher.isNotBlank())
+                    CollectionAction(if (introExpanded) "收起书籍资料" else "展开书籍资料", onToggleIntro)
+            }
+            item("stats") {
+                HorizontalDivider(color = c.divider, thickness = .5.dp)
+                Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DetailMetric("我的进度", "${book.progress.toInt().coerceIn(0,100)}%", Modifier.weight(1f))
+                    DetailMetric("篇幅", book.words.ifBlank { "未知" }, Modifier.weight(1f))
+                    DetailMetric("章节", book.chapterCount.takeIf { it > 0 }?.toString() ?: "未知", Modifier.weight(1f))
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 本书阅读总时长 & 微信读书记录导入卡
-        GlassCard(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            val totalSecs = bookStatSummary.bookLocalSeconds + bookStatSummary.bookWeReadSeconds
-            val totalLabel = formatBookDurationLong(totalSecs)
-            val localLabel = formatBookDurationShort(bookStatSummary.bookLocalSeconds)
-            val wrLabel = formatBookDurationShort(bookStatSummary.bookWeReadSeconds)
-            val wrCount = personalAnnotations.count { it.isFromWeRead }
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "本书阅读时长",
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontFamily = VresoSans,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = totalLabel,
-                            color = colors.text,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = VresoSans,
-                            letterSpacing = (-0.3).sp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.chipBg)
-                            .border(0.7.dp, colors.glassBorder, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "进度 ${String.format(Locale.US, "%.1f%%", maxOf(book.progress, book.wereadProgress))}",
-                            color = colors.text2,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = VresoSans
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "本机 $localLabel · 微信 $wrLabel",
-                        color = colors.text2,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "划线 ${personalAnnotations.size}（微信 $wrCount）",
-                        color = colors.text3,
-                        fontSize = 12.sp,
-                        maxLines = 1
-                    )
-                }
-                HorizontalDivider(thickness = 0.6.dp, color = colors.divider)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.chipBg)
-                            .border(0.75.dp, colors.glassBorder, CircleShape)
-                            .tapScale(onOpenWeReadImport),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("按书名导入微信记录", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.text)
-                            .tapScale(onSyncWeRead)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(if (isSyncing) "同步中…" else "同步", color = colors.bgSolid, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 问题 7 & 8：分层共读记录卡（支持任意用户发起新共读、加入/退出/结营、折叠查看历次共读）
-        GlassCard(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).animateContentSize(),
-            shape = RoundedCornerShape(24.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("共读记录", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                        Text("共 ${coReadRounds.size} 次", color = colors.text3, fontSize = 12.sp)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.accentSoft)
-                            .border(0.7.dp, colors.accent.copy(alpha = 0.35f), CircleShape)
-                            .tapScale(onOpenStartCoRead)
-                            .padding(horizontal = 11.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FlagSparkIcon(tint = colors.accent, size = 12.5.dp)
-                        Text("发起共读", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-
-                if (coReadAnnotations.isNotEmpty()) {
-                    val overlapCount = coReadAnnotations.count { cr ->
-                        personalAnnotations.any { my ->
-                            my.isAnchored && my.chapterIndex == cr.chapterIndex &&
-                                rangesOverlap(cr.startOffset, cr.endOffset, my.startOffset, my.endOffset)
+            item("sections") { CollectionTabs(sections, section) { section = it } }
+            when (section) {
+                "contents" -> {
+                    if (visibleNodes.isEmpty()) item("noToc") { CollectionEmpty("暂无目录", "可用底部的阅读按钮打开正文。") }
+                    items(visibleNodes, key = { "chapter:$it" }) { i ->
+                        val ch = chaptersPreview[i]
+                        val parent = i in parents
+                        val isCollapsed = collapsed[i] == true
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                            if (ch.isSectionOnly && parent) collapsed[i] = !isCollapsed else onStartRead(ch.chapterIndex.coerceAtLeast(0))
+                        }.heightIn(min = 49.dp).padding(start = (ch.depth.coerceIn(0,3) * 12).dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (parent) CollectionIconButton(if (isCollapsed) "展开：${ch.title}" else "收起：${ch.title}", { collapsed[i] = !isCollapsed }) {
+                                Text(if (isCollapsed) "▸" else "▾", color = c.text2, fontSize = 15.sp)
+                            }
+                            Text(ch.title, Modifier.weight(1f).padding(vertical = 8.dp), color = c.text,
+                                fontSize = if (ch.depth == 0) 16.sp else 14.sp, lineHeight = 23.sp,
+                                fontWeight = if (parent) FontWeight.Medium else FontWeight.Normal)
+                            if (ch.noteCount > 0) Text("${ch.noteCount} 条批注", color = c.text2, fontSize = 12.sp)
                         }
+                        HorizontalDivider(color = c.divider, thickness = .5.dp)
                     }
-                    Text(
-                        text = buildString {
-                            append("书友共读想法 ${coReadAnnotations.size} 条")
-                            if (overlapCount > 0) append(" · $overlapCount 处心有灵犀")
-                        },
-                        color = if (overlapCount > 0) Color(0xFFC48618) else colors.text3,
-                        fontSize = 12.sp,
-                        fontWeight = if (overlapCount > 0) FontWeight.Medium else FontWeight.Normal
-                    )
                 }
-
-                if (coReadRounds.isEmpty()) {
-                    Text(
-                        text = "尚未发起过共读。点击右上角「发起共读」，书架与书库封面将亮起共读标志，其他书友即可加入。",
-                        color = colors.text3,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
-                    )
-                } else {
-                    coReadRounds.forEach { round ->
-                        val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA) }
-                        val dateSpan = if (round.finishedAt != null) {
-                            "${dateFmt.format(Date(round.startedAt))} 至 ${dateFmt.format(Date(round.finishedAt))}"
-                        } else {
-                            "${dateFmt.format(Date(round.startedAt))} 发起"
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(colors.glassPill)
-                                .border(
-                                    0.8.dp,
-                                    if (round.isActive) colors.friend.copy(alpha = 0.35f) else colors.glassBorder,
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .tapScale { onOpenRoundDetail(round.id) }
-                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f).padding(end = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Text(
-                                        text = "第 ${round.roundNumber} 次 · ${round.title}",
-                                        color = colors.text,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = VresoSans,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(if (round.isActive) colors.friendSoft else colors.chipBg)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = if (round.isActive) "进行中" else "已结营",
-                                            color = if (round.isActive) colors.friendText else colors.text3,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
+                "journal" -> item("journal") {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("本书阅读时长", color = c.text2, fontSize = 14.sp)
+                        Text(formatBookDurationLong(bookStatSummary.bookLocalSeconds + bookStatSummary.bookWeReadSeconds),
+                            color = c.text, fontFamily = FontFamily.Serif, fontSize = 26.sp)
+                        Text("本机 ${formatBookDurationShort(bookStatSummary.bookLocalSeconds)} · 微信 ${formatBookDurationShort(bookStatSummary.bookWeReadSeconds)}",
+                            color = c.text2, fontSize = 14.sp)
+                        Text("我的划线 ${personalAnnotations.size} 条 · 其中 ${personalAnnotations.count { it.isFromWeRead }} 条来自微信读书",
+                            color = c.text2, fontSize = 14.sp, lineHeight = 21.sp)
+                        if (book.wereadBookId != null || book.wereadProgress > 0f) Text("微信读书进度 ${book.wereadProgress.toInt()}% · ${book.wereadSyncAt}", color = c.text2, fontSize = 13.sp)
+                        HorizontalDivider(color = c.divider)
+                        CollectionAction("从微信读书导入记录…", { if (privateBook) confirm = "records" else onOpenWeReadImport() }, filled = true)
+                        if (!privateBook || book.wereadBookId != null) CollectionAction(if (isSyncing) "正在同步…" else "同步微信读书记录",
+                            { if (privateBook) confirm = "sync" else onSyncWeRead() }, enabled = !isSyncing)
+                    }
+                }
+                "rounds" -> {
+                    item("roundHeading") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            CollectionAction("发起一轮共读", onOpenStartCoRead, filled = true)
+                            if (coReadAnnotations.isNotEmpty()) {
+                                val matches = remember(coReadAnnotations, personalAnnotations) {
+                                    coReadAnnotations.count { cr -> personalAnnotations.any { my -> my.isAnchored && my.chapterIndex == cr.chapterIndex &&
+                                            rangesOverlap(cr.startOffset, cr.endOffset, my.startOffset, my.endOffset) } }
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    // 参与者真实重叠头像堆
-                                    val stack = round.participants.take(4)
-                                    if (stack.isNotEmpty()) {
-                                        Row {
-                                            stack.forEachIndexed { idx, p ->
-                                                DengyeUserAvatar(
-                                                    initial = p.initial,
-                                                    fallbackColor = if (p.isMe) colors.accent else Color(p.colorArgb),
-                                                    localPath = p.localAvatarPath,
-                                                    avatarUrl = p.avatarUrl,
-                                                    size = 22.dp,
-                                                    borderColor = colors.bgSolid,
-                                                    borderWidth = 1.4.dp,
-                                                    modifier = if (idx > 0) Modifier.offset(x = (-6 * idx).dp) else Modifier
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "${round.participants.size} 人 · ${round.noteCount} 想法 · $dateSpan",
-                                        color = colors.text3,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text("${coReadAnnotations.size} 条共读想法 · ${matches} 处重叠划线", color = c.text2, fontSize = 13.sp)
                             }
-                            ChevronRightIcon(tint = colors.text3, size = 16.dp)
+                            if (coReadRounds.isEmpty()) Text("还没有共读记录。发起后，其他书友可以加入。", color = c.text2, fontSize = 14.sp)
                         }
                     }
-                }
-
-                HorizontalDivider(thickness = 0.7.dp, color = colors.divider)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "微信读书进度 · ${String.format(Locale.US, "%.1f%%", book.wereadProgress)}",
-                        color = colors.text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.chipBg)
-                            .border(0.8.dp, colors.glassBorder, CircleShape)
-                            .tapScale(onSyncWeRead)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(if (isSyncing) "同步中…" else "立即同步", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    items(coReadRounds, key = { "round:${it.id}" }) { round ->
+                        val date = remember(round.startedAt, round.finishedAt) {
+                            val f = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
+                            f.format(Date(round.startedAt)) + (round.finishedAt?.let { " 至 ${f.format(Date(it))}" } ?: " 发起")
+                        }
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenRoundDetail(round.id) }.padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            DengyeUserAvatar(initial = round.initiatorInitial, fallbackColor = c.friend, localPath = round.initiatorLocalAvatarPath,
+                                avatarUrl = round.initiatorAvatarUrl, size = 34.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${round.roundNumber}. ${round.title}", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text("${if (round.isActive) "进行中" else "已结束"} · ${round.participants.size} 人 · ${round.noteCount} 条想法",
+                                    color = c.text2, fontSize = 13.sp)
+                                Text(date, color = c.text2, fontSize = 12.sp)
+                            }
+                            if (round.isActive && !round.hasMeJoined) CollectionAction("加入", { onJoinCoReadRound(round.id) }, filled = true)
+                            else ChevronRightIcon(c.text2)
+                        }
+                        HorizontalDivider(color = c.divider, thickness = .5.dp)
                     }
                 }
             }
         }
-
-        // 保留隐藏的旧回调签名触发点以兼容简洁交互（同时隐藏冗余重复卡片）
-        if (false) {
-            onToggleBookCoRead()
+        HorizontalDivider(color = c.divider, thickness = .5.dp)
+        Row(Modifier.fillMaxWidth().background(c.bgSolid).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CollectionAction(if (book.inShelf) "已在书架" else "加入书架",
+                { if (book.inShelf) confirm = "remove" else onToggleShelf() }, Modifier.weight(1f), filled = true)
+            CollectionAction(when { book.progress >= 100 -> "重读此书"; book.progress > 0 -> "继续阅读"; else -> "开始阅读" },
+                { onStartRead(null) }, Modifier.weight(1.25f), primary = true)
         }
+    }
+    val action = confirm
+    if (action != null) {
+        val removal = action == "remove"
+        AlertDialog(onDismissRequest = { confirm = null }, containerColor = c.bgSolid,
+            title = { Text(if (removal) "从书架移除？" else "连接微信读书？", color = c.text) },
+            text = { Text(when (action) {
+                "remove" -> "此操作仅从书架移除《${book.title}》，不会删除文件或阅读记录。"
+                "metadata" -> "将用书名查询在线书目；不会上传这本书的文件。"
+                else -> "将查询微信读书并把匹配的阅读记录导入本机；不会把本机书籍上传到书库。"
+            }, color = c.text2, lineHeight = 23.sp) },
+            dismissButton = { CollectionAction("取消", { confirm = null }) },
+            confirmButton = { CollectionAction(if (removal) "移出书架" else "继续", {
+                confirm = null
+                when (action) { "remove" -> onToggleShelf(); "metadata" -> onOpenScraper(); "records" -> onOpenWeReadImport(); "sync" -> onSyncWeRead() }
+            }, filled = true) })
+    }
+}
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 目录预览卡
-        GlassCard(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(24.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("目录", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-                    Text("${book.chapterCount.coerceAtLeast(chaptersPreview.size)} 章", color = colors.text3, fontSize = 12.sp)
-                }
-                val hasHierarchy = remember(chaptersPreview) { chaptersPreview.any { it.depth > 0 } }
-                val collapsedParents = remember(book.id) { mutableStateMapOf<Int, Boolean>() }
-                val hasChildrenSet = remember(chaptersPreview) {
-                    buildSet {
-                        for (i in 0 until chaptersPreview.lastIndex) {
-                            if (chaptersPreview[i + 1].depth > chaptersPreview[i].depth) add(i)
-                        }
-                    }
-                }
-                val visibleIndices = remember(chaptersPreview, collapsedParents.toMap()) {
-                    val out = mutableListOf<Int>()
-                    var hideAboveDepth: Int? = null
-                    for (i in chaptersPreview.indices) {
-                        val d = chaptersPreview[i].depth
-                        if (hideAboveDepth != null) {
-                            if (d > hideAboveDepth) continue
-                            else hideAboveDepth = null
-                        }
-                        out.add(i)
-                        if (i in hasChildrenSet && collapsedParents[i] == true) {
-                            hideAboveDepth = d
-                        }
-                    }
-                    out
-                }
-
-                visibleIndices.forEachIndexed { renderPos, i ->
-                    val ch = chaptersPreview[i]
-                    val isParent = i in hasChildrenSet
-                    val isCollapsed = collapsedParents[i] == true
-                    val isTop = !hasHierarchy || ch.depth == 0
-                    val indentDp = (ch.depth.coerceAtMost(3) * 18).dp
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onStartRead(ch.chapterIndex.coerceAtLeast(0)) }
-                            .padding(start = indentDp, end = 4.dp, top = if (isTop) 11.dp else 9.dp, bottom = if (isTop) 11.dp else 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isParent) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.chipBg)
-                                        .clickable { collapsedParents[i] = !isCollapsed },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (isCollapsed) "▸" else "▾",
-                                        color = colors.text2,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            } else if (hasHierarchy && ch.depth > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.dp)
-                                        .height(14.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.divider)
-                                )
-                            }
-                            Text(
-                                text = ch.title,
-                                color = if (isTop) colors.text else colors.text2,
-                                fontSize = if (isTop) 14.5.sp else if (ch.depth == 1) 13.2.sp else 12.5.sp,
-                                fontWeight = if (isParent || (hasHierarchy && ch.depth == 0)) FontWeight.SemiBold else FontWeight.Normal,
-                                fontFamily = VresoSans,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (ch.noteCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.accentSoft)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("${ch.noteCount} 条", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                    if (renderPos < visibleIndices.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.55.dp,
-                            color = colors.divider,
-                            modifier = Modifier.padding(start = indentDp)
-                        )
-                    }
-                }
-            }
-        }
+@Composable
+private fun DetailMetric(label: String, value: String, modifier: Modifier) {
+    val c = LocalDengyeColors.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = c.text2, fontSize = 12.sp)
+        Text(value, color = c.text, fontWeight = FontWeight.Medium, fontSize = 17.sp, lineHeight = 23.sp)
     }
 }
 
@@ -776,286 +314,107 @@ fun BookMetadataScraperSheet(
     onApply: (WeReadSearchBook, MetadataScrapeOptions) -> Unit,
     onOpenWeReadConfig: () -> Unit
 ) {
-    val colors = LocalDengyeColors.current
-    var query by remember(visible, initialQuery) { mutableStateOf(initialQuery) }
-    var optCover by remember(visible, hasExistingCover) { mutableStateOf(!hasExistingCover) }
-    var optIntro by remember(visible, hasExistingIntro) { mutableStateOf(!hasExistingIntro) }
-    var optTitle by remember(visible) { mutableStateOf(true) }
-    var optAuthor by remember(visible) { mutableStateOf(true) }
-    var optPublisher by remember(visible) { mutableStateOf(true) }
-    var optBindId by remember(visible) { mutableStateOf(true) }
-
-    LaunchedEffect(visible, initialQuery, hasExistingCover, hasExistingIntro) {
-        if (visible) {
-            query = initialQuery
-            optCover = !hasExistingCover
-            optIntro = !hasExistingIntro
-            optTitle = true
-            optAuthor = true
-            optPublisher = true
-            optBindId = true
-        }
-    }
-
-    val currentOptions = MetadataScrapeOptions(
-        applyTitle = optTitle,
-        applyAuthor = optAuthor,
-        applyPublisher = optPublisher,
-        applyIntro = optIntro,
-        applyCover = optCover,
-        bindWeReadId = optBindId
-    )
-
-    GlassOverlaySheet(
-        visible = visible,
-        title = "刮削书籍信息",
-        hazeState = hazeState,
-        onDismiss = onDismiss
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.chipBg)
-                    .border(0.8.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SearchIcon(tint = colors.text3, size = 15.dp)
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text("输入书名或作者关键词", color = colors.text3, fontSize = 13.sp)
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = colors.text, fontSize = 13.sp),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+    if (!visible) return
+    val c = LocalDengyeColors.current
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    var fields by rememberSaveable { mutableStateOf(false) }
+    var optCover by rememberSaveable { mutableStateOf(!hasExistingCover) }
+    var optIntro by rememberSaveable { mutableStateOf(!hasExistingIntro) }
+    var optTitle by rememberSaveable { mutableStateOf(true) }
+    var optAuthor by rememberSaveable { mutableStateOf(true) }
+    var optPublisher by rememberSaveable { mutableStateOf(true) }
+    var optBind by rememberSaveable { mutableStateOf(true) }
+    var limit by remember(results) { mutableStateOf(6) }
+    val chosen = listOf("书名" to optTitle, "作者与译者" to optAuthor, "出版社" to optPublisher,
+        "封面" to optCover, "简介" to optIntro, "关联微信读书" to optBind).filter { it.second }.map { it.first }
+    GlassOverlaySheet(true, "查找在线书目", hazeState, onDismiss) {
+        if (!isWeReadConnected) {
+            CollectionEmpty("需要连接微信读书", "配置微信读书 API Key 后，才能查找其他版本的书目资料。") {
+                CollectionAction("去配置", onOpenWeReadConfig, primary = true)
+            }
+        } else {
+            CollectionSearch(query, "输入书名或作者", onSubmit = {
+                if (!isSearching && applyingBookId == null && query.isNotBlank()) onSearch(query.trim())
+            }) { query = it }
+            CollectionAction(if (isSearching) "正在查找…" else "查找版本", { onSearch(query.trim()) },
+                Modifier.fillMaxWidth(), primary = true, enabled = !isSearching && applyingBookId == null && query.isNotBlank())
+            HorizontalDivider(color = c.divider, thickness = .5.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("应用到这本书", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(chosen.joinToString("、").ifBlank { "尚未选择字段" }, color = c.text2, fontSize = 13.sp)
                 }
+                CollectionAction(if (fields) "收起" else "更改", { fields = !fields })
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.accent)
-                    .tapScale { if (!isSearching) onSearch(query) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Text(if (isSearching) "搜索中" else "搜索", color = Color(0xFFFFFDF9), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (fields) {
+                MetadataToggle("书名", optTitle) { optTitle = it }
+                MetadataToggle("作者与译者", optAuthor) { optAuthor = it }
+                MetadataToggle("出版社", optPublisher) { optPublisher = it }
+                MetadataToggle("封面", optCover) { optCover = it }
+                MetadataToggle("简介", optIntro) { optIntro = it }
+                MetadataToggle("关联微信读书", optBind) { optBind = it }
             }
-        }
-
-        // 选择要覆盖的字段（原书有封面/简介时默认保留不覆盖）
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = if (hasExistingCover || hasExistingIntro) "选择要应用的字段（已有封面/简介默认保留）"
-                else "选择要应用的字段",
-                color = colors.text3,
-                fontSize = 11.sp
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ScrapeFieldChip("封面", optCover, { optCover = !optCover }, Modifier.weight(1f))
-                ScrapeFieldChip("简介", optIntro, { optIntro = !optIntro }, Modifier.weight(1f))
-                ScrapeFieldChip("书名", optTitle, { optTitle = !optTitle }, Modifier.weight(1f))
+            if (hasExistingCover || hasExistingIntro) Text("已有封面与简介默认保留。", color = c.text2, fontSize = 13.sp)
+            HorizontalDivider(color = c.divider, thickness = .5.dp)
+            when {
+                isSearching -> LookupProgress("正在查询书目")
+                !errorMessage.isNullOrBlank() -> Text(errorMessage, color = c.text2, fontSize = 14.sp)
+                results.isEmpty() -> Text("检索后可查看候选版本，并选择应用哪些信息。", color = c.text2, fontSize = 14.sp)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ScrapeFieldChip("作者译者", optAuthor, { optAuthor = !optAuthor }, Modifier.weight(1f))
-                ScrapeFieldChip("出版社", optPublisher, { optPublisher = !optPublisher }, Modifier.weight(1f))
-                ScrapeFieldChip("绑定微信", optBindId, { optBindId = !optBindId }, Modifier.weight(1f))
-            }
-        }
-
-        when {
-            !isWeReadConnected -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.chipBg)
-                        .border(0.6.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                        .padding(vertical = 26.dp, horizontal = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("刮削书城信息需先配置微信读书 API Key", color = colors.text2, fontSize = 13.sp, textAlign = TextAlign.Center)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent)
-                            .tapScale(onOpenWeReadConfig)
-                            .padding(horizontal = 18.dp, vertical = 9.dp)
-                    ) {
-                        Text("去配置", color = Color(0xFFFFFDF9), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (!isSearching && results.isNotEmpty()) {
+                Text("「${initialQuery}」的版本 · ${results.size}", color = c.text2, fontSize = 13.sp)
+                results.take(limit).forEach { result ->
+                    val byline = listOf(result.author, result.translator.takeIf(String::isNotBlank)?.let { "${it} 译" }.orEmpty(), result.publisher)
+                        .filter(String::isNotBlank).joinToString(" · ")
+                    VersionRow(result.title, byline, result.cover, result.intro, if (applyingBookId == result.bookId) "应用中…" else "应用",
+                        applyingBookId == null && chosen.isNotEmpty()) {
+                        onApply(result, MetadataScrapeOptions(applyTitle = optTitle, applyAuthor = optAuthor,
+                            applyPublisher = optPublisher, applyIntro = optIntro, applyCover = optCover, bindWeReadId = optBind))
                     }
                 }
-            }
-            isSearching -> {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
-                }
-            }
-            !errorMessage.isNullOrBlank() && results.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                    Text(errorMessage, color = colors.text3, fontSize = 13.sp, textAlign = TextAlign.Center)
-                }
-            }
-            else -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    results.forEach { item ->
-                        val isApplyingThis = applyingBookId == item.bookId
-                        ScraperResultRow(
-                            item = item,
-                            isApplying = isApplyingThis,
-                            disabled = applyingBookId != null,
-                            onApply = { onApply(item, currentOptions) }
-                        )
-                    }
-                }
+                if (results.size > limit) CollectionAction("再显示 6 个版本", { limit += 6 })
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun ScrapeFieldChip(
-    label: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalDengyeColors.current
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(if (checked) colors.text else colors.chipBg)
-            .border(0.75.dp, if (checked) Color.Transparent else colors.glassBorder, CircleShape)
-            .tapScale(onToggle)
-            .padding(vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = if (checked) "✓ $label" else label,
-            color = if (checked) colors.bgSolid else colors.text3,
-            fontSize = 11.sp,
-            fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1
-        )
+private fun MetadataToggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    val c = LocalDengyeColors.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = c.text, fontSize = 15.sp)
+        com.readingtogether.reader.ui.components.MacSwitch(checked, { change(!checked) })
     }
 }
 
 @Composable
-private fun ScraperResultRow(
-    item: WeReadSearchBook,
-    isApplying: Boolean,
-    disabled: Boolean,
-    onApply: () -> Unit
-) {
-    val colors = LocalDengyeColors.current
-    var thumb by remember(item.cover) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item.cover) {
-        if (item.cover.isNotBlank()) {
-            thumb = WeReadClient.loadThumbnailBitmap(item.cover)
-        }
+private fun LookupProgress(label: String) {
+    val c = LocalDengyeColors.current
+    Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CircularProgressIndicator(Modifier.size(18.dp), color = c.accent, strokeWidth = 2.dp)
+        Text(label, color = c.text2, fontSize = 14.sp)
     }
+}
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.chipBg)
-            .border(0.6.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .width(48.dp)
-                .height(68.dp)
-                .clip(CircleShape)
-                .background(colors.divider),
-            contentAlignment = Alignment.Center
-        ) {
-            val bmp = thumb
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = item.title.take(1),
-                    color = colors.text3,
-                    fontSize = 15.sp,
-                    fontFamily = VresoSans
-                )
-            }
+@Composable
+private fun VersionRow(title: String, byline: String, cover: String, summary: String, action: String, enabled: Boolean, run: () -> Unit) {
+    val c = LocalDengyeColors.current
+    var thumb by remember(cover) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(cover) { if (cover.isNotBlank()) thumb = WeReadClient.loadThumbnailBitmap(cover) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.width(45.dp).aspectRatio(.69f).clip(RoundedCornerShape(3.dp)).background(c.chipBg), contentAlignment = Alignment.Center) {
+            thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                ?: Text(title.take(1), color = c.text2, fontFamily = FontFamily.Serif, fontSize = 17.sp)
         }
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = item.title.ifBlank { "未命名" },
-                color = colors.text,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = VresoSans,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val metaLine = buildString {
-                if (item.author.isNotBlank()) append(item.author)
-                if (item.translator.isNotBlank()) {
-                    if (isNotEmpty()) append(" · ")
-                    append("${item.translator} 译")
-                }
-                if (item.publisher.isNotBlank()) {
-                    if (isNotEmpty()) append(" · ")
-                    append(item.publisher)
-                }
-            }
-            if (metaLine.isNotEmpty()) {
-                Text(metaLine, color = colors.text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (item.intro.isNotBlank()) {
-                Text(item.intro, color = colors.text3, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title.ifBlank { "未命名书目" }, color = c.text, fontFamily = FontFamily.Serif, fontSize = 16.sp, lineHeight = 21.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (byline.isNotBlank()) Text(byline, color = c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (summary.isNotBlank()) Text(summary, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (isApplying) colors.accentSoft else colors.text)
-                .tapScale { if (!disabled) onApply() }
-                .padding(horizontal = 12.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = if (isApplying) "应用中" else "应用",
-                color = if (isApplying) colors.accent else colors.bgSolid,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
+        CollectionAction(action, run, enabled = enabled)
     }
+    HorizontalDivider(color = c.divider, thickness = .5.dp)
 }
 
 /**
@@ -1071,91 +430,13 @@ fun StartCoReadSheet(
     onConfirm: (title: String) -> Unit
 ) {
     val colors = LocalDengyeColors.current
-    var title by remember(visible, nextRoundNumber) {
-        mutableStateOf("第 $nextRoundNumber 次共读 · 慢读共赏")
-    }
+    var title by rememberSaveable(visible, bookTitle, nextRoundNumber) { mutableStateOf("第 ${nextRoundNumber} 次共读") }
 
-    GlassOverlaySheet(
-        visible = visible,
-        title = "发起共读",
-        hazeState = hazeState,
-        onDismiss = onDismiss
-    ) {
-        Text(
-            text = "为《$bookTitle》发起新一轮共读。发起后，该书在书架与书库封面将亮起「共读中」标识，其他书友可一键加入。",
-            color = colors.text2,
-            fontSize = 13.sp,
-            lineHeight = 19.sp
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("本轮共读名称", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.chipBg)
-                    .border(0.8.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                BasicTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(colors.friend)
-                .tapScale { onConfirm(title) }
-                .padding(vertical = 13.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("立即发起第 $nextRoundNumber 次共读", color = Color(0xFFFFFDF9), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun ProgressReaderRow(initial: String, name: String, progress: Float, barColor: Color) {
-    val colors = LocalDengyeColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier.size(26.dp).clip(CircleShape).background(barColor),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(initial, color = Color(0xFFFFFDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans)
-        }
-        Text(name, color = colors.text, fontSize = 13.sp, modifier = Modifier.width(38.dp))
-        Box(
-            modifier = Modifier.weight(1f).height(3.5.dp).clip(CircleShape).background(colors.track)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth((progress / 100f).coerceIn(0f, 1f))
-                    .clip(CircleShape)
-                    .background(barColor)
-            )
-        }
-        Text(
-            text = String.format(Locale.US, "%.1f%%", progress),
-            color = colors.text2,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(42.dp),
-            textAlign = TextAlign.End
-        )
+    GlassOverlaySheet(visible = visible, title = "发起共读", hazeState = hazeState, onDismiss = onDismiss) {
+        Text(bookTitle, color = colors.text, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
+        Text("其他书友能看到这轮共读并加入。", color = colors.text2, fontSize = 14.sp, lineHeight = 21.sp)
+        SheetField("共读名称", title, "输入本轮共读名称", { title = it })
+        CollectionAction("发起共读", { onConfirm(title.trim()) }, Modifier.fillMaxWidth(), primary = true, enabled = title.isNotBlank())
     }
 }
 
@@ -1201,214 +482,53 @@ fun WeReadRecordImportSheet(
     onImport: (wereadBookId: String, finishReading: Int) -> Unit,
     onOpenWeReadConfig: () -> Unit
 ) {
-    val colors = LocalDengyeColors.current
-    var query by remember(visible, initialQuery) { mutableStateOf(initialQuery) }
-
-    LaunchedEffect(visible, initialQuery) {
-        if (visible) query = initialQuery
-    }
-
-    GlassOverlaySheet(
-        visible = visible,
-        title = "导入微信读书记录",
-        hazeState = hazeState,
-        onDismiss = onDismiss
-    ) {
-        Text(
-            text = "按书名匹配你微信读书书架（含已读完）或书城中的对应版本，一键导入历史读时、进度、划线与想法。",
-            color = colors.text2,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.chipBg)
-                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 11.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SearchIcon(tint = colors.text3, size = 14.dp)
-                BasicTextField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        onFilterQuery(it)
-                    },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.text, fontSize = 13.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxWidth()
-                )
+    if (!visible) return
+    val c = LocalDengyeColors.current
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    var source by rememberSaveable { mutableStateOf("shelf") }
+    var storeQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var limit by remember(source, shelfCandidates, storeCandidates) { mutableStateOf(8) }
+    GlassOverlaySheet(true, "导入微信读书记录", hazeState, onDismiss) {
+        if (!isWeReadConnected) {
+            CollectionEmpty("需要连接微信读书", "配置 API Key 后，选择匹配的版本，将读时、进度、划线和想法导入这本书。") {
+                CollectionAction("去配置", onOpenWeReadConfig, primary = true)
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.text)
-                    .tapScale { if (!isLoading) onSearchStore(query) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-            ) {
-                Text("搜书城", color = colors.bgSolid, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-
-        when {
-            !isWeReadConnected -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("请先配置微信读书 API Key", color = colors.text2, fontSize = 13.sp)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent)
-                            .tapScale(onOpenWeReadConfig)
-                            .padding(horizontal = 18.dp, vertical = 9.dp)
-                    ) {
-                        Text("去配置", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
+        } else {
+            Text("先确认书名、作者与版本。历史记录仅从微信读书导入。", color = c.text2, fontSize = 14.sp, lineHeight = 21.sp)
+            val searchStore = {
+                if (query.isNotBlank() && !isLoading && importingId == null) {
+                    storeQuery = query.trim(); onSearchStore(query.trim())
                 }
             }
-            isLoading -> {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
-                }
-            }
-            else -> {
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(errorMessage, color = Color(0xFFD63E26), fontSize = 12.sp)
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (shelfCandidates.isNotEmpty()) {
-                        Text(
-                            text = "MY WEREAD SHELF · ${shelfCandidates.size}",
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontFamily = VresoSans,
-                            letterSpacing = 1.2.sp
-                        )
-                        shelfCandidates.take(20).forEach { sb ->
-                            WeReadCandidateRow(
-                                title = sb.title,
-                                author = sb.author,
-                                coverUrl = sb.cover,
-                                badge = if (sb.finishReading != 0) "已读完" else "在读",
-                                isImporting = importingId == sb.bookId,
-                                disabled = importingId != null,
-                                onImport = { onImport(sb.bookId, sb.finishReading) }
-                            )
+            CollectionSearch(query, "按书名或作者筛选", onSubmit = { if (source == "store") searchStore() }) { query = it; onFilterQuery(it) }
+            CollectionTabs(listOf("shelf" to "我的微信书架", "store" to "查询书城"), source) { source = it }
+            if (source == "store") CollectionAction("在微信书城查询", searchStore, Modifier.fillMaxWidth(),
+                primary = true, enabled = query.isNotBlank() && !isLoading && importingId == null)
+            if (isLoading) LookupProgress("正在获取微信读书记录…")
+            else {
+                if (!errorMessage.isNullOrBlank()) Text(errorMessage, color = c.text2, fontSize = 14.sp)
+                if (source == "shelf") {
+                    if (shelfCandidates.isEmpty()) Text("书架中没有匹配版本。可修改关键词或切换到「查询书城」。", color = c.text2, fontSize = 14.sp)
+                    shelfCandidates.take(limit).forEach { candidate ->
+                        VersionRow(candidate.title, candidate.author, candidate.cover, if (candidate.finishReading != 0) "已读完" else "在读",
+                            if (importingId == candidate.bookId) "导入中…" else "导入", importingId == null) {
+                            onImport(candidate.bookId, candidate.finishReading)
                         }
-                    } else {
-                        Text("微信读书书架中暂无匹配书目，可点击「搜书城」检索", color = colors.text3, fontSize = 12.sp)
                     }
-
-                    if (storeCandidates.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "STORE MATCHES · ${storeCandidates.size}",
-                            color = colors.text3,
-                            fontSize = 11.sp,
-                            fontFamily = VresoSans,
-                            letterSpacing = 1.2.sp
-                        )
-                        storeCandidates.take(15).forEach { st ->
-                            WeReadCandidateRow(
-                                title = st.title,
-                                author = if (st.translator.isNotBlank()) "${st.author} · ${st.translator} 译" else st.author,
-                                coverUrl = st.cover,
-                                badge = st.publisher.ifBlank { "书城" }.take(6),
-                                isImporting = importingId == st.bookId,
-                                disabled = importingId != null,
-                                onImport = { onImport(st.bookId, 0) }
-                            )
+                } else {
+                    if (storeCandidates.isEmpty()) Text(if (storeQuery == null) "输入书名，从微信书城查找对应版本。" else "本次查询未找到对应版本，可以换个关键词。", color = c.text2, fontSize = 14.sp)
+                    else storeQuery?.let { Text("「$it」的匹配版本", color = c.text2, fontSize = 13.sp) }
+                    storeCandidates.take(limit).forEach { candidate ->
+                        VersionRow(candidate.title, listOf(candidate.author, candidate.translator.takeIf(String::isNotBlank)?.let { "${it} 译" }.orEmpty())
+                            .filter(String::isNotBlank).joinToString(" · "), candidate.cover, candidate.publisher,
+                            if (importingId == candidate.bookId) "导入中…" else "导入", importingId == null) {
+                            onImport(candidate.bookId, 0)
                         }
                     }
                 }
+                if ((if (source == "shelf") shelfCandidates.size else storeCandidates.size) > limit)
+                    CollectionAction("显示更多版本", { limit += 8 })
             }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun WeReadCandidateRow(
-    title: String,
-    author: String,
-    coverUrl: String,
-    badge: String,
-    isImporting: Boolean,
-    disabled: Boolean,
-    onImport: () -> Unit
-) {
-    val colors = LocalDengyeColors.current
-    var thumb by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(coverUrl) {
-        if (coverUrl.isNotBlank()) thumb = WeReadClient.loadThumbnailBitmap(coverUrl)
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.chipBg)
-            .border(0.6.dp, colors.glassBorder, RoundedCornerShape(16.dp))
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.width(40.dp).height(56.dp).clip(CircleShape).background(colors.divider),
-            contentAlignment = Alignment.Center
-        ) {
-            val bmp = thumb
-            if (bmp != null) {
-                Image(bitmap = bmp.asImageBitmap(), contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Text(title.take(1), color = colors.text3, fontSize = 13.sp, fontFamily = VresoSans)
-            }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (badge == "已读完") colors.friendSoft else colors.divider)
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                ) {
-                    Text(badge, color = if (badge == "已读完") colors.friendText else colors.text3, fontSize = 11.sp)
-                }
-            }
-            if (author.isNotBlank()) {
-                Text(author, color = colors.text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (isImporting) colors.accentSoft else colors.accent)
-                .tapScale { if (!disabled) onImport() }
-                .padding(horizontal = 11.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = if (isImporting) "导入中" else "导入",
-                color = if (isImporting) colors.accent else Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
         }
     }
 }

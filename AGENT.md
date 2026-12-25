@@ -29,10 +29,8 @@
 
 ## 3. 设计基准与视觉资产
 
-- **唯一视觉与交互基准原型**：[`reader-prototype.html`](./reader-prototype.html)
-  - 方向：**「墨纸透霜 · macOS Liquid Glass 文学阅读器」**
-  - 质感要求：高度还原 macOS 毛玻璃层次、简约、高级、克制、文艺气质；默认宣纸浅色，一键切换墨夜深色；延续 `Noto Serif SC` + `LXGW WenKai` + `Cormorant Garamond`（等高衬线数字）与 6 色灯火代表色。
-  - 核心 5 页面：书架页、书库页（含管理员上传权限）、书籍详情页、正文阅读页（含点击屏幕中央呼出的 macOS 毛玻璃设置 UI）、用户主页（含权限管理面板）。
+- **当前 Android 设计基准**：参见 [页面架构、原生 iOS 液态玻璃与本机导入的验收约定](./docs/android-design.md)。保持书架/书库/我的三项及次序；其余以书本优先、现代文学排版、原生 iOS 式分组与克制的玻璃交互为准。
+- [早期 HTML 原型](./reader-prototype.html) 作为历史参照，不是需要逐页照搬的样式表。保留原生阅读引擎、原有账户/书库权限和显式同步边界。
 - **调研与路线记录**：[`docs/reader-evolution-notes.md`](./docs/reader-evolution-notes.md)
 
 ---
@@ -64,7 +62,7 @@
 reading together/
 ├─ AGENT.md                        # 本文件：项目边界与开发约束（必读）
 ├─ AGENTS.md                       # 入口索引（指向 AGENT.md）
-├─ reader-prototype.html           # 移动端阅读器高保真 HTML 原型（唯一视觉/交互基准）
+├─ reader-prototype.html           # 移动端阅读器早期 HTML 原型（历史参照）
 ├─ docs/
 │  └─ reader-evolution-notes.md    # 新阅读器演进调研、iPad 开源方案与硬盘记录
 ├─ android/                        # （待建）纯原生 Kotlin + Jetpack Compose 阅读器工程

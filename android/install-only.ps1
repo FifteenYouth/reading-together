@@ -45,5 +45,16 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "[灯页] 安装成功，正在自动启动..." -ForegroundColor Green
-& $adb -s $serial shell am start -n "com.readingtogether.reader/.MainActivity" | Out-Null
+# AGP writes the actual package ID beside each variant APK. Do not open the user's
+# production library after installing a separately signed, isolated acceptance build.
+$manifest = Join-Path $apkItem.DirectoryName "output-metadata.json"
+$appId = "com.readingtogether.reader"
+if (Test-Path -LiteralPath $manifest) {
+    $candidateId = (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).applicationId
+    if ($candidateId -in @("com.readingtogether.reader", "com.readingtogether.reader.preview")) {
+        $appId = $candidateId
+    } else { throw "Unexpected APK application ID: $candidateId" }
+}
+& $adb -s $serial shell am start -n "$appId/com.readingtogether.reader.MainActivity" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not launch $appId" }
 Write-Host "[完成] 已在手机上拉起「灯页」！返回桌面即可查看新图标。" -ForegroundColor Green

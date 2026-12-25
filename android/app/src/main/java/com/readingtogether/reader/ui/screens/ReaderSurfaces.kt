@@ -1,0 +1,159 @@
+package com.readingtogether.reader.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.readingtogether.reader.reader.engine.PaperTheme
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+
+/**
+ * The page is the primary surface. The reader's controls take their ink and glass from
+ * the current paper (not the app theme, which can be different). The solid underlay
+ * is also usable when live blur is unavailable.
+ */
+internal fun readerMaterial(paper: PaperTheme, panel: Boolean = true) = HazeStyle(
+    backgroundColor = paper.bgColor,
+    tint = HazeTint(paper.popoverBgColor.copy(alpha = if (panel) .93f else .79f)),
+    blurRadius = if (panel) 22.dp else 16.dp,
+    noiseFactor = 0f
+)
+
+internal fun Modifier.readerGlass(paper: PaperTheme, haze: HazeState, shape: Shape, panel: Boolean = true): Modifier =
+    clip(shape)
+        .hazeEffect(state = haze, style = readerMaterial(paper, panel))
+        .border(.6.dp, paper.popoverBorderColor, shape)
+
+/** Block taps from falling through to the page without creating a fake TalkBack button. */
+internal fun Modifier.readerSurfaceInput(): Modifier = pointerInput(Unit) { detectTapGestures { } }
+
+@Composable
+internal fun ReaderHandle(paper: PaperTheme, modifier: Modifier = Modifier) {
+    Box(modifier.width(32.dp).height(4.dp).clip(CircleShape).background(paper.textColor.copy(alpha = .21f)))
+}
+
+@Composable
+internal fun ReaderIconAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable () -> Unit) {
+    Box(
+        modifier = modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) { icon() }
+}
+
+@Composable
+internal fun ReaderTextAction(label: String, paper: PaperTheme, onClick: () -> Unit, enabled: Boolean = true) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (enabled) paper.titleAccentColor else paper.mutedColor, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun ReaderHeading(title: String, paper: PaperTheme, onDone: () -> Unit, doneLabel: String = "完成") {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.weight(1f).semantics { heading() }, color = paper.textColor,
+            fontSize = 23.sp, lineHeight = 30.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
+        ReaderTextAction(doneLabel, paper, onDone)
+    }
+}
+
+@Composable
+internal fun ReaderSectionLabel(title: String, paper: PaperTheme) {
+    Text(title, color = paper.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.semantics { heading() })
+}
+
+@Composable
+internal fun ReaderInspector(
+    title: String,
+    paper: PaperTheme,
+    haze: HazeState,
+    onDone: () -> Unit,
+    navigation: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+            .heightIn(max = 560.dp)
+            .readerGlass(paper, haze, RoundedCornerShape(24.dp)).readerSurfaceInput()
+            .semantics { paneTitle = title }
+            .padding(horizontal = 18.dp, vertical = 8.dp)
+    ) {
+        ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
+        ReaderHeading(title, paper, onDone)
+        navigation?.invoke()
+        HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun ReaderModal(
+    title: String,
+    paper: PaperTheme,
+    haze: HazeState,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = if (paper.isDark) .38f else .22f))
+            .pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+        Column(
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 620.dp)
+                .readerGlass(paper, haze, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                .readerSurfaceInput().semantics { paneTitle = title }
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+        ) {
+            ReaderHandle(paper, Modifier.align(Alignment.CenterHorizontally))
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun ReaderCitation(quote: String, source: String, paper: PaperTheme) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.width(2.dp).fillMaxHeight().background(paper.titleAccentColor.copy(alpha = .48f)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(quote, color = paper.textColor, fontFamily = FontFamily.Serif, fontSize = 15.sp, lineHeight = 23.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

@@ -25,6 +25,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +56,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.MochiSwitchDefaults
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.produceState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -99,55 +114,11 @@ import com.readingtogether.reader.ui.theme.dengyeGlassHazeStyle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 
-/**
- * 现代主义极简中性环境底景（克制斜向切面 + 极淡漫射，保留超通透毛玻璃观感）
- */
+/** A quiet reading ground. Movement and specular highlights belong to floating controls, not the paper. */
 @Composable
 fun AmbientBackdrop(modifier: Modifier = Modifier) {
     val colors = LocalDengyeColors.current
-    val bg by animateColorAsState(colors.bg, tween(340), label = "ambientBg")
-
-    Box(modifier = modifier.fillMaxSize().background(bg)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.orb1, Color.Transparent),
-                    center = Offset(size.width * 0.16f, size.height * 0.08f),
-                    radius = size.width * 0.85f
-                ),
-                center = Offset(size.width * 0.16f, size.height * 0.08f),
-                radius = size.width * 0.85f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.orb2, Color.Transparent),
-                    center = Offset(size.width * 0.88f, size.height * 0.30f),
-                    radius = size.width * 0.90f
-                ),
-                center = Offset(size.width * 0.88f, size.height * 0.30f),
-                radius = size.width * 0.90f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.orb3, Color.Transparent),
-                    center = Offset(size.width * 0.45f, size.height * 0.90f),
-                    radius = size.width * 0.85f
-                ),
-                center = Offset(size.width * 0.45f, size.height * 0.90f),
-                radius = size.width * 0.85f
-            )
-            // 柔润液态底光补色，增强毛玻璃透视景深
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.orb1.copy(alpha = colors.orb1.alpha * 0.65f), Color.Transparent),
-                    center = Offset(size.width * 0.82f, size.height * 0.76f),
-                    radius = size.width * 0.78f
-                ),
-                center = Offset(size.width * 0.82f, size.height * 0.76f),
-                radius = size.width * 0.78f
-            )
-        }
-    }
+    Box(modifier.fillMaxSize().background(colors.bg))
 }
 
 /**
@@ -188,107 +159,12 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalDengyeColors.current
-    val rimBrush = rememberGlassRimBrush()
-    val haptic = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.955f else 1f,
-        animationSpec = if (pressed) tween(75) else spring(stiffness = 520f, dampingRatio = 0.72f),
-        label = "cardScale"
-    )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.86f else 1f,
-        animationSpec = tween(75),
-        label = "cardAlpha"
-    )
-
-    val blurMod = if (hazeState != null) {
-        Modifier.hazeEffect(
-            state = hazeState,
-            style = dengyeGlassHazeStyle(colors, strong = strong)
-        )
-    } else {
-        Modifier.background(if (strong) colors.glassStrong else colors.glass)
-    }
-
-    val clickMod = if (onClick != null) {
-        Modifier.clickable(
-            interactionSource = interaction,
-            indication = null,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-        )
-    } else Modifier
-
-    Column(
-        modifier = modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = pressAlpha }
-            .shadow(
-                elevation = if (colors.isDark) 8.dp else 4.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.08f),
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.07f)
-            )
-            .clip(shape)
-            .then(blurMod)
-            .border(0.85.dp, rimBrush, shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        colors.glassHighlight.copy(alpha = if (colors.isDark) 0.16f else 0.46f),
-                        colors.glassHighlight.copy(alpha = if (colors.isDark) 0.03f else 0.08f),
-                        Color.Transparent
-                    ),
-                    startY = 0f,
-                    endY = 48f
-                )
-            )
-            .then(clickMod),
-        content = content
-    )
-}
-
-/**
- * 悬浮顶部 Liquid Glass 超通透毛玻璃导航条（与底栏平级，0 嵌套模糊）
- */
-@Composable
-fun FloatingGlassHeader(
-    hazeState: HazeState,
-    modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
-) {
-    val colors = LocalDengyeColors.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong = false))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        colors.bg.copy(alpha = if (colors.isDark) 0.20f else 0.16f),
-                        Color.Transparent
-                    )
-                )
-            )
-            .statusBarsPadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
-        HorizontalDivider(
-            modifier = Modifier.align(Alignment.BottomCenter),
-            thickness = 0.6.dp,
-            color = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.68f)
-        )
-    }
+    // Content is paper; real glass is reserved for a surface above the page.
+    val fill = if (hazeState != null) {
+        Modifier.hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong))
+    } else Modifier.background(colors.bgSolid)
+    Column(modifier.clip(shape).then(fill).border(0.5.dp, colors.divider, shape)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier), content = content)
 }
 
 /**
@@ -311,123 +187,10 @@ fun Modifier.tapScale(onClick: () -> Unit): Modifier {
     )
     return this
         .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha }
-        .clickable(interactionSource = interaction, indication = null) {
+        .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         }
-}
-
-/**
- * 底部悬浮 macOS Liquid Glass 水晶胶囊 Tab Bar
- * - 通过 pagerProgressProvider 在 graphicsLayer 绘制阶段读取进度，滑动期间 0 Compose 重组
- */
-@Composable
-fun FloatingGlassTabBar(
-    settledTab: AppTab,
-    pagerProgressProvider: () -> Float,
-    hazeState: HazeState,
-    onSelect: (AppTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalDengyeColors.current
-    val rimBrush = rememberGlassRimBrush()
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val tabs = AppTab.entries
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(bottom = 16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .width(258.dp)
-                .height(60.dp)
-                .shadow(
-                    elevation = if (colors.isDark) 18.dp else 10.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.44f else 0.11f),
-                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.44f else 0.10f)
-                )
-                .clip(CircleShape)
-                .hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong = false))
-                .border(1.dp, rimBrush, CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(colors.glassHighlight.copy(alpha = if (colors.isDark) 0.18f else 0.30f), Color.Transparent),
-                        startY = 0f,
-                        endY = 24f
-                    )
-                )
-                .padding(5.dp)
-        ) {
-            val slotW = maxWidth / tabs.size
-            val slotWPx = with(density) { slotW.toPx() }
-
-            // 纯 GPU 阶段的液态水晶跟手滑块（0 重组 + 中段弹性拉伸）
-            Box(
-                modifier = Modifier
-                    .width(slotW)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val p = pagerProgressProvider().coerceIn(0f, (tabs.size - 1).toFloat())
-                        val frac = abs(p - p.toInt())
-                        translationX = slotWPx * p
-                        scaleX = 1f + 0.14f * sin(frac * PI).toFloat()
-                    }
-                    .clip(CircleShape)
-                    .background(colors.glassActive)
-                    .border(
-                        width = 0.75.dp,
-                        brush = rimBrush,
-                        shape = CircleShape
-                    )
-            )
-
-            Row(modifier = Modifier.fillMaxSize()) {
-                tabs.forEach { tab ->
-                    val active = tab == settledTab
-                    val tint by animateColorAsState(
-                        if (active) colors.text else colors.text3,
-                        tween(140),
-                        label = "tabTint"
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(tab)
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        when (tab) {
-                            AppTab.SHELF -> ShelfIcon(tint = tint, size = 19.dp)
-                            AppTab.LIBRARY -> LibraryIcon(tint = tint, size = 19.dp)
-                            AppTab.PROFILE -> ProfileIcon(tint = tint, size = 19.dp)
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = tab.label,
-                            fontSize = 11.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = tint
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 /**
@@ -440,12 +203,14 @@ fun MacSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (options.isEmpty()) return
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val colors = LocalDengyeColors.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     BoxWithConstraints(
         modifier = modifier
-            .height(36.dp)
+            .height((45 + 14 * (density.fontScale - 1f).coerceIn(0f, 2f)).dp)
             .clip(CircleShape)
             .background(colors.chipBg)
             .border(0.8.dp, colors.glassBorder, CircleShape)
@@ -454,7 +219,7 @@ fun MacSegmentedControl(
         val segW = maxWidth / options.size
         val segWPx = with(density) { segW.toPx() }
         val thumbProgress by animateFloatAsState(
-            targetValue = selectedIndex.toFloat(),
+            targetValue = selectedIndex.coerceIn(options.indices).toFloat(),
             animationSpec = spring(stiffness = 380f, dampingRatio = 0.84f),
             label = "segThumb"
         )
@@ -462,18 +227,19 @@ fun MacSegmentedControl(
             modifier = Modifier
                 .width(segW)
                 .fillMaxHeight()
-                .graphicsLayer { translationX = segWPx * thumbProgress }
+                .graphicsLayer { translationX = segWPx * thumbProgress * if (rtl) -1f else 1f }
                 .clip(CircleShape)
                 .background(colors.glassActive)
         )
-        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             options.forEachIndexed { idx, label ->
                 val active = idx == selectedIndex
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(
+                        .selectable(
+                            selected = active, role = Role.Tab,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
@@ -506,43 +272,27 @@ fun MacSwitch(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalDengyeColors.current
-    val haptic = LocalHapticFeedback.current
-    val trackColor by animateColorAsState(
-        if (checked) colors.accent else colors.track,
-        tween(200),
-        label = "swTrack"
-    )
-    val density = LocalDensity.current
-    val travelPx = with(density) { 18.dp.toPx() }
-    val thumbProgress by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(stiffness = 440f, dampingRatio = 0.80f),
-        label = "swThumb"
-    )
-    Box(
-        modifier = modifier
-            .width(44.dp)
-            .height(26.dp)
-            .clip(CircleShape)
-            .background(trackColor)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange()
-            }
-            .padding(2.5.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(21.dp)
-                .graphicsLayer { translationX = travelPx * thumbProgress }
-                .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f))
-                .clip(CircleShape)
-                .background(Color.White)
-        )
+    MochiSwitch(checked = checked, onCheckedChange = { onCheckedChange() }, modifier = modifier,
+        colors = MochiSwitchDefaults.colors(checkedTrack = colors.accent, uncheckedTrack = colors.track))
+}
+
+@Composable
+private fun rememberBookImage(path: String?, largestEdge: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val result by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, path, largestEdge) {
+        value = null
+        if (path.isNullOrBlank()) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > largestEdge) sample *= 2
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            }.getOrNull()
+        }
     }
+    return result
 }
 
 /**
@@ -565,19 +315,12 @@ fun LiteraryBookCover(
     val ruleColor = if (book.lightInk) Color(0x28141518) else Color(0x2EFFFFFF)
     val coverShape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
 
-    val coverBitmap = remember(book.coverImagePath) {
-        book.coverImagePath?.let { path ->
-            runCatching {
-                val f = File(path)
-                if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
-            }.getOrNull()
-        }
-    }
-
+    // Covers can be large. Never decode full-size bitmaps on the composition thread.
+    val coverBitmap = rememberBookImage(book.coverImagePath, largestEdge = 1000)
     Box(
         modifier = modifier
             .shadow(
-                elevation = 8.dp,
+                elevation = 2.dp,
                 shape = coverShape,
                 ambientColor = Color.Black.copy(alpha = 0.22f),
                 spotColor = Color.Black.copy(alpha = 0.24f)
@@ -585,9 +328,10 @@ fun LiteraryBookCover(
             .clip(coverShape)
             .background(Brush.linearGradient(listOf(book.bgTop, book.bgBottom)))
     ) {
-        if (coverBitmap != null) {
+        val artwork = coverBitmap
+        if (artwork != null) {
             Image(
-                bitmap = coverBitmap,
+                bitmap = artwork,
                 contentDescription = book.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -752,112 +496,38 @@ fun LiteraryBookCover(
 /**
  * macOS 毛玻璃 Bottom Sheet 容器（实时模糊背景）
  */
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("UNUSED_PARAMETER") // Kept in this shared facade while older call sites still pass their HazeState.
 @Composable
 fun GlassOverlaySheet(
     visible: Boolean,
     title: String,
     hazeState: HazeState,
     onDismiss: () -> Unit,
+    canDismiss: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (!visible) return
     val colors = LocalDengyeColors.current
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(180))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    )
-            )
+    val dismissEnabled by rememberUpdatedState(canDismiss)
+    ModalBottomSheet(
+        onDismissRequest = { if (dismissEnabled) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
+            it != SheetValue.Hidden || dismissEnabled
+        }),
+        containerColor = colors.bgSolid, contentColor = colors.text, scrimColor = colors.scrim,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.track) }
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), color = colors.text, fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 29.sp)
+            TextButton(onClick = onDismiss, enabled = canDismiss) { Text("关闭", color = if (canDismiss) colors.accent else colors.text3) }
         }
-
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically(
-                animationSpec = spring(stiffness = 320f, dampingRatio = 0.84f),
-                initialOffsetY = { it + 48 }
-            ) + fadeIn(tween(180)),
-            exit = slideOutVertically(
-                animationSpec = tween(220),
-                targetOffsetY = { it + 48 }
-            ) + fadeOut(tween(160)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-        ) {
-            val shape = RoundedCornerShape(28.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 580.dp)
-                    .shadow(
-                        elevation = 28.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.58f else 0.18f),
-                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.58f else 0.16f)
-                    )
-                    .clip(shape)
-                    .hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong = true))
-                    .border(1.dp, rememberGlassRimBrush(), shape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 10.dp, bottom = 6.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(colors.track)
-                        .align(Alignment.CenterHorizontally)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        color = colors.text,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = VresoSans
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .tapScale(onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CloseIcon(tint = colors.text2, size = 18.dp)
-                    }
-                }
-                HorizontalDivider(thickness = 0.7.dp, color = colors.divider)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    content = content
-                )
-            }
-        }
+        HorizontalDivider(Modifier.padding(horizontal = 22.dp), color = colors.divider, thickness = 0.5.dp)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, top = 15.dp,
+            end = 22.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -924,7 +594,7 @@ fun DengyeUserAvatar(
     val colors = LocalDengyeColors.current
     val effectiveBorder = borderColor ?: Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.72f)
 
-    var resolvedFilePath by remember(localPath, avatarUrl) {
+    var resolvedFilePath by remember(localPath, avatarUrl, auth.serverBaseUrl, auth.accountId) {
         mutableStateOf(localPath?.takeIf { it.isNotBlank() && File(it).exists() })
     }
 
@@ -940,30 +610,39 @@ fun DengyeUserAvatar(
         val path = withContext(Dispatchers.IO) {
             runCatching {
                 val dir = File(context.filesDir, "dengye_avatar").apply { mkdirs() }
-                val safeName = "cloud_" + avatarUrl.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                val cached = File(dir, safeName)
-                if (cached.exists() && cached.length() > 0L) return@runCatching cached.absolutePath
-
-                val fullUrl = if (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) {
-                    avatarUrl
-                } else {
-                    auth.serverBaseUrl.trimEnd('/') + if (avatarUrl.startsWith("/")) avatarUrl else "/$avatarUrl"
-                }
+                val fullUrl = if (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) avatarUrl
+                    else auth.serverBaseUrl.trimEnd('/') + "/" + avatarUrl.trimStart('/')
+                // Two servers or accounts may use the same relative avatar path.
+                val cacheId = java.util.UUID.nameUUIDFromBytes((auth.accountId + "|" + fullUrl).toByteArray())
+                val cached = File(dir, "cloud_$cacheId")
+                if (cached.isFile && cached.length() > 0L) return@runCatching cached.absolutePath
                 val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 8000
-                    if (auth.authToken.isNotBlank()) {
+                    if (auth.authToken.isNotBlank() &&
+                        com.readingtogether.reader.data.DengyeApiClient.isSameOrigin(auth.serverBaseUrl, fullUrl)) {
+                        instanceFollowRedirects = false
                         setRequestProperty("Authorization", "Bearer ${auth.authToken}")
                     }
                 }
                 try {
                     if (conn.responseCode in 200..299) {
-                        val bytes = conn.inputStream.use { it.readBytes() }
-                        if (bytes.isNotEmpty()) {
-                            cached.writeBytes(bytes)
-                            cached.absolutePath
-                        } else null
+                        val tmp = File.createTempFile("avatar-", ".part", dir)
+                        try {
+                            conn.inputStream.use { input -> tmp.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total <= 8 * 1024 * 1024) { "头像文件过大" }
+                                    output.write(buffer, 0, count)
+                                }
+                            } }
+                            if (tmp.length() > 0 && (tmp.renameTo(cached) || cached.isFile)) cached.absolutePath else null
+                        } finally { tmp.delete() }
                     } else null
                 } finally {
                     conn.disconnect()
@@ -973,14 +652,7 @@ fun DengyeUserAvatar(
         if (path != null) resolvedFilePath = path
     }
 
-    val bitmap = remember(resolvedFilePath) {
-        resolvedFilePath?.let { p ->
-            runCatching {
-                val f = File(p)
-                if (f.exists() && f.length() > 0L) BitmapFactory.decodeFile(p)?.asImageBitmap() else null
-            }.getOrNull()
-        }
-    }
+    val bitmap = rememberBookImage(resolvedFilePath, largestEdge = 512)
 
     Box(
         modifier = modifier

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Exclude the book payloads, covers and on-device index, not unrelated user preferences. -->
+<full-backup-content>
+    <exclude domain="file" path="dengye_books/" />
+</full-backup-content>

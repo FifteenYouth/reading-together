@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -72,7 +74,11 @@ data class ReaderUiState(
     val activeBookBookmarks: List<BookBookmark> = emptyList(),
     val activeBookCoReadAnnotations: List<CoReadAnnotation> = emptyList(),
     val profileStats: ProfileReadingStats = ProfileReadingStats(),
-    val isImportingBook: Boolean = false,
+    val isImportingBook: Boolean = false, // private shelf only
+    val isPublishingBook: Boolean = false,
+    val shelfImportFeedback: String? = null,
+    val shelfImportedBookId: String? = null,
+    val shelfImportFailed: Boolean = false,
     val stagedUploadUri: Uri? = null,
     val stagedUploadName: String? = null,
     val stagedUploadMeta: ImportedBookMeta? = null,
@@ -144,6 +150,9 @@ data class ReaderUiState(
     val isWeReadConnected: Boolean
         get() = wereadApiKey.isNotBlank()
 
+    val catalogBooks: List<BookItem>
+        get() = books.filterNot { it.isPrivateImport }
+
     val detailBook: BookItem?
         get() = detailBookId?.let { id -> books.firstOrNull { it.id == id } }
 
@@ -163,13 +172,43 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val metaOverrides = mutableMapOf<String, BookMetaOverride>()
     private var toastJob: Job? = null
     private var persistProgressJob: Job? = null
+    private val diskWrites = Mutex()
+    private val localRestore: Job
 
     private var cachedClientKey: String = ""
     private var cachedClientUrl: String = ""
     private var cachedClient: WeReadClient? = null
     private var didAutoCloudSync: Boolean = false
+    private var healthProbe: Job? = null
+    private var uploadInspection: Job? = null
 
     init {
+        localRestore = viewModelScope.launch {
+            val loaded = bookRepository.loadState()
+            progressMap.putAll(loaded.progressMap)
+            metaOverrides.putAll(loaded.metaOverrides)
+            if (loaded.localBooks.isNotEmpty() || loaded.progressMap.isNotEmpty() || loaded.metaOverrides.isNotEmpty()) {
+                _uiState.update { state ->
+                    val merged = (loaded.localBooks + state.books).map { b ->
+                        val p = loaded.progressMap[b.id]
+                        val ov = loaded.metaOverrides[b.id]
+                        var next = if (p != null) {
+                            b.copy(
+                                currentChapter = p.chapterIndex,
+                                currentCharOffset = p.charOffset,
+                                progress = p.progressPercent,
+                                lastRead = p.lastReadText
+                            )
+                        } else b
+                        if (ov != null) {
+                            next = applyOverride(next, ov)
+                        }
+                        next
+                    }
+                    state.copy(books = merged)
+                }
+            }
+        }
         viewModelScope.launch {
             prefs.prefsFlow.collect { stored ->
                 _uiState.update { state ->
@@ -246,32 +285,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            val loaded = bookRepository.loadState()
-            progressMap.putAll(loaded.progressMap)
-            metaOverrides.putAll(loaded.metaOverrides)
-            if (loaded.localBooks.isNotEmpty() || loaded.progressMap.isNotEmpty() || loaded.metaOverrides.isNotEmpty()) {
-                _uiState.update { state ->
-                    val merged = (loaded.localBooks + state.books).map { b ->
-                        val p = loaded.progressMap[b.id]
-                        val ov = loaded.metaOverrides[b.id]
-                        var next = if (p != null) {
-                            b.copy(
-                                currentChapter = p.chapterIndex,
-                                currentCharOffset = p.charOffset,
-                                progress = p.progressPercent,
-                                lastRead = p.lastReadText
-                            )
-                        } else b
-                        if (ov != null) {
-                            next = applyOverride(next, ov)
-                        }
-                        next
-                    }
-                    state.copy(books = merged)
-                }
-            }
-        }
-        viewModelScope.launch {
             annotationRepo.purgeLegacyDemoData()
             refreshCoReadRounds()
             refreshProfileStats()
@@ -313,6 +326,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         if (!state.isCloudSignedIn) return null
         return DengyeApiClient(baseUrl = state.serverBaseUrl, token = state.authToken)
     }
+
+    // A local path does not prove publication (a cached cloud edition also has one).
+    // Only an actual server book may send per-book IDs, text, annotations or reading statistics.
+    private fun cloudForBook(bookId: String?): DengyeApiClient? {
+        val book = _uiState.value.books.firstOrNull { it.id == bookId } ?: return null
+        return if (book.isRemoteBook && !book.isPrivateImport) getCloudClient() else null
+    }
+
+    private fun cloudForRound(roundId: String): DengyeApiClient? =
+        cloudForBook(_uiState.value.allCoReadRounds.firstOrNull { it.id == roundId }?.bookId)
 
     private fun handleCloudAuthErrorIf401(err: Throwable): Boolean {
         val apiErr = err as? DengyeApiException ?: return false
@@ -378,7 +401,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 } else it
             }
             // 云端已登录时异步刷新本书真实共读想法、回复与头像
-            val cloud = getCloudClient()
+            val cloud = cloudForBook(bookId)
             if (cloud != null) {
                 runCatching { cloud.fetchCoRead(bookId) }
                     .onSuccess { remoteItems ->
@@ -491,7 +514,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.createCoReadReply(annotationId, clean) }
             }
             showToast("已回复书友")
@@ -503,7 +526,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             annotationRepo.deleteCoReadReply(replyId)
             val coRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
             _uiState.update { it.copy(activeBookCoReadAnnotations = coRead) }
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.deleteCoReadReply(replyId) }
             }
             showToast("已删除回复")
@@ -532,7 +555,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun persistAll() {
-        bookRepository.saveState(_uiState.value.books, progressMap, metaOverrides)
+        localRestore.join()
+        diskWrites.withLock {
+            bookRepository.saveState(_uiState.value.books, progressMap.toMap(), metaOverrides.toMap())
+        }
     }
 
     fun upsertAnnotation(annotation: BookAnnotation) {
@@ -541,7 +567,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val anns = annotationRepo.getAnnotationsForBook(annotation.bookId)
             _uiState.update { it.copy(activeBookAnnotations = anns) }
             refreshProfileStats()
-            getCloudClient()?.let { client ->
+            cloudForBook(annotation.bookId)?.let { client ->
                 runCatching { client.upsertAnnotations(annotation.bookId, listOf(annotation)) }
             }
         }
@@ -553,7 +579,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val anns = annotationRepo.getAnnotationsForBook(bookId)
             _uiState.update { it.copy(activeBookAnnotations = anns) }
             refreshProfileStats()
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.deleteAnnotation(bookId, id) }
             }
             showToast("已删除划线")
@@ -573,7 +599,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (existing != null) {
                 annotationRepo.deleteBookmark(existing.id)
-                getCloudClient()?.let { client ->
+                cloudForBook(bookId)?.let { client ->
                     runCatching { client.deleteBookmark(bookId, existing.id) }
                 }
                 showToast("已移除本章此页书签")
@@ -587,7 +613,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     excerpt = excerpt.ifBlank { chapterTitle }
                 )
                 annotationRepo.addBookmark(bm)
-                getCloudClient()?.let { client ->
+                cloudForBook(bookId)?.let { client ->
                     runCatching { client.createBookmark(bm) }
                 }
                 showToast("已添加书签")
@@ -602,7 +628,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             annotationRepo.deleteBookmark(id)
             val bms = annotationRepo.getBookmarksForBook(bookId)
             _uiState.update { it.copy(activeBookBookmarks = bms) }
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.deleteBookmark(bookId, id) }
             }
             showToast("已删除书签")
@@ -618,7 +644,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 val summary = annotationRepo.loadBookReadingStatSummary(bookId)
                 _uiState.update { it.copy(activeBookStatSummary = summary) }
             }
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.recordReadingStats(bookId = bookId, readerDeltaSeconds = seconds) }
             }
         }
@@ -650,7 +676,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val book = _uiState.value.books.firstOrNull { it.id == bookId }
         val needsDownload = book != null && book.isRemoteBook && book.localFilePath == null && !book.remoteFileUrl.isNullOrBlank()
         if (needsDownload) {
-            val client = getCloudClient()
+            val client = cloudForBook(bookId)
             if (client == null) {
                 showToast("请先登录云端以下载此书")
                 return
@@ -759,7 +785,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val meName = _uiState.value.currentDisplayName
         val meInitial = _uiState.value.currentUserInitial
         viewModelScope.launch {
-            val cloud = getCloudClient()
+            val cloud = cloudForBook(bookId)
             val round = if (cloud != null) {
                 runCatching { cloud.createCoReadRound(bookId, title) }.getOrNull()?.let { sr ->
                     mapServerRound(sr)
@@ -797,7 +823,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val meName = _uiState.value.currentDisplayName
         val meInitial = _uiState.value.currentUserInitial
         viewModelScope.launch {
-            val cloud = getCloudClient()
+            val cloud = cloudForRound(roundId)
             if (cloud != null) {
                 runCatching { cloud.joinCoReadRound(roundId) }
                     .onSuccess { syncRoundsFromCloud(cloud) }
@@ -826,7 +852,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun leaveCoReadRound(roundId: String) {
         viewModelScope.launch {
-            val cloud = getCloudClient()
+            val cloud = cloudForRound(roundId)
             if (cloud != null) {
                 runCatching { cloud.leaveCoReadRound(roundId) }
                     .onSuccess { syncRoundsFromCloud(cloud) }
@@ -840,7 +866,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun finishCoReadRound(roundId: String) {
         viewModelScope.launch {
-            val cloud = getCloudClient()
+            val cloud = cloudForRound(roundId)
             if (cloud != null) {
                 runCatching { cloud.finishCoReadRound(roundId) }
                     .onSuccess { syncRoundsFromCloud(cloud) }
@@ -1051,8 +1077,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             prefs.setHiddenBookIds(nextHidden)
             prefs.saveShelfGroups(groups, nextMap)
             persistAll()
-            getCloudClient()?.let { cloud ->
-                selected.forEach { id -> runCatching { cloud.updateShelf(id, false) } }
+            selected.forEach { id ->
+                cloudForBook(id)?.let { cloud -> runCatching { cloud.updateShelf(id, false) } }
             }
         }
         showToast("已将 ${selected.size} 本书移出书架")
@@ -1139,37 +1165,77 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         persistProgressJob = viewModelScope.launch {
             delay(500)
             persistAll()
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.updateProgress(bookId, chapterIndex, charOffset, percent) }
             }
         }
     }
 
-    fun importLocalBookFromUri(uri: Uri, openImmediately: Boolean = true) {
+    fun clearShelfImportFeedback() {
+        _uiState.update { it.copy(shelfImportFeedback = null, shelfImportedBookId = null, shelfImportFailed = false) }
+    }
+
+    fun importLocalBookFromUri(uri: Uri, openImmediately: Boolean = false) {
         if (_uiState.value.isImportingBook) return
-        _uiState.update { it.copy(isImportingBook = true) }
-        showToast("正在解析电子书…")
+        _uiState.update { it.copy(isImportingBook = true, shelfImportFeedback = null, shelfImportedBookId = null, shelfImportFailed = false) }
+        if (openImmediately) showToast("正在读取本地电子书…")
         viewModelScope.launch {
-            val result = bookRepository.importFromUri(uri = uri, inShelf = true)
-            _uiState.update { it.copy(isImportingBook = false) }
-            result.onSuccess { book ->
-                _uiState.update { state ->
-                    state.copy(books = listOf(book) + state.books)
+            try {
+                localRestore.join() // ACTION_VIEW may arrive before the disk index is restored.
+                val snapshot = _uiState.value.books
+                val incoming = bookRepository.importPrivateFromUri(uri, snapshot).getOrThrow()
+                val duplicate = snapshot.any { it.id == incoming.id }
+                try {
+                    diskWrites.withLock {
+                        fun merge(books: List<BookItem>): List<BookItem> {
+                            val latest = books.firstOrNull { it.id == incoming.id }
+                            check(!duplicate || latest != null) { "原有副本已被移除，请重新导入" }
+                            // Reimporting must not reset a bookmark/position edited while the file was read.
+                            val book = latest?.copy(inShelf = true, contentSha256 = incoming.contentSha256) ?: incoming
+                            return listOf(book) + books.filterNot { it.id == incoming.id }
+                        }
+                        bookRepository.saveState(merge(_uiState.value.books), progressMap.toMap(), metaOverrides.toMap())
+                        _uiState.update { it.copy(books = merge(it.books), shelfFilter = "all") }
+                    }
+                } catch (err: Exception) {
+                    if (!duplicate) bookRepository.deleteLocalBookFiles(incoming.id)
+                    throw err
                 }
-                persistAll()
-                showToast("已导入《${book.title}》")
+                if (incoming.id in _uiState.value.hiddenBookIds) {
+                    val hidden = _uiState.value.hiddenBookIds - incoming.id
+                    _uiState.update { it.copy(hiddenBookIds = hidden) }
+                    prefs.setHiddenBookIds(hidden)
+                }
+                val message = if (duplicate) "《${incoming.title}》已在本机书架，阅读进度已保留"
+                    else "《${incoming.title}》已加入书架，仅保存在本机"
                 if (openImmediately) {
-                    openReader(book.id, chapterIndex = 0)
+                    openReader(incoming.id)
+                    showToast(message)
+                } else {
+                    _uiState.update { it.copy(shelfImportFeedback = message, shelfImportedBookId = incoming.id) }
                 }
-            }.onFailure { err ->
-                showToast("导入失败：${err.message ?: "不支持的格式"}")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                val reason = when (err) {
+                    is java.util.zip.ZipException -> "这不是可读取的 EPUB 文件"
+                    is SecurityException, is java.io.FileNotFoundException -> "无法读取所选文件，请重新选择"
+                    else -> err.message ?: "不支持的电子书"
+                }
+                val message = "导入失败：$reason"
+                _uiState.update { it.copy(shelfImportFeedback = message, shelfImportFailed = true) }
+                if (openImmediately) showToast(message)
+            } finally {
+                _uiState.update { it.copy(isImportingBook = false) }
             }
         }
     }
 
     fun stageUploadFile(uri: Uri) {
+        if (_uiState.value.isPublishingBook) return
+        clearStagedUpload()
         showToast("正在读取电子书元信息…")
-        viewModelScope.launch {
+        uploadInspection = viewModelScope.launch {
             val res = bookRepository.inspectUri(uri)
             res.onSuccess { (meta, name) ->
                 _uiState.update {
@@ -1191,6 +1257,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearStagedUpload() {
+        if (_uiState.value.isPublishingBook) return
+        uploadInspection?.cancel()
         _uiState.update {
             it.copy(
                 stagedUploadUri = null,
@@ -1233,7 +1301,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             persistAll()
-            getCloudClient()?.let { client ->
+            cloudForBook(bookId)?.let { client ->
                 runCatching { client.updateShelf(bookId, next) }
             }
         }
@@ -1278,21 +1346,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (next) "阅读时默认显示共读层" else "阅读时默认纯净独读")
     }
 
+    private fun ReaderUiState.closedPublicDraft() = copy(
+        showUploadSheet = false, stagedUploadUri = null, stagedUploadName = null, stagedUploadMeta = null,
+        stagedScrapedCoverBytes = null, stagedScrapedTranslator = "", stagedScrapedPublisher = "",
+        stagedScrapedWeReadBookId = null
+    )
+
     fun setShowUploadSheet(show: Boolean) {
-        _uiState.update {
-            if (!show) {
-                it.copy(
-                    showUploadSheet = false,
-                    stagedUploadUri = null,
-                    stagedUploadName = null,
-                    stagedUploadMeta = null,
-                    stagedScrapedCoverBytes = null,
-                    stagedScrapedTranslator = "",
-                    stagedScrapedPublisher = "",
-                    stagedScrapedWeReadBookId = null
-                )
-            } else it.copy(showUploadSheet = true)
-        }
+        if (_uiState.value.isPublishingBook) return
+        if (!show) uploadInspection?.cancel()
+        _uiState.update { if (show) it.copy(showUploadSheet = true) else it.closedPublicDraft() }
     }
 
     fun setShowRolesSheet(show: Boolean) {
@@ -1330,148 +1393,57 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         intro: String,
         coreadFeatured: Boolean
     ) {
-        val stateSnap = _uiState.value
-        val stagedUri = stateSnap.stagedUploadUri
-        val cleanTitle = title.trim()
-        if (stagedUri != null) {
-            _uiState.update { it.copy(isImportingBook = true) }
-            viewModelScope.launch {
-                val res = bookRepository.importFromUri(
-                    uri = stagedUri,
-                    overrideTitle = cleanTitle.ifEmpty { null },
-                    overrideAuthor = author.trim().ifEmpty { null },
-                    overrideTranslator = stateSnap.stagedScrapedTranslator.ifEmpty { null },
-                    overridePublisher = stateSnap.stagedScrapedPublisher.ifEmpty { null },
-                    category = category,
-                    overrideIntro = intro.trim().ifEmpty { null },
-                    overrideCoverBytes = stateSnap.stagedScrapedCoverBytes,
-                    wereadBookId = stateSnap.stagedScrapedWeReadBookId,
-                    coread = coreadFeatured,
-                    inShelf = true
-                )
-                _uiState.update { it.copy(isImportingBook = false) }
-                res.onSuccess { newBook ->
-                    _uiState.update { state ->
-                        state.copy(
-                            books = listOf(newBook) + state.books,
-                            showUploadSheet = false,
-                            stagedUploadUri = null,
-                            stagedUploadName = null,
-                            stagedUploadMeta = null,
-                            stagedScrapedCoverBytes = null,
-                            stagedScrapedTranslator = "",
-                            stagedScrapedPublisher = "",
-                            stagedScrapedWeReadBookId = null
-                        )
-                    }
-                    persistAll()
-                    val cloud = getCloudClient()
-                    if (cloud != null) {
-                        val bookBytes = withContext(Dispatchers.IO) {
-                            newBook.localFilePath?.let { p -> runCatching { File(p).readBytes() }.getOrNull() }
-                        }
-                        val coverBytes = withContext(Dispatchers.IO) {
-                            stateSnap.stagedScrapedCoverBytes
-                                ?: newBook.coverImagePath?.let { p -> runCatching { File(p).readBytes() }.getOrNull() }
-                        }
-                        val ext = if (newBook.format.equals("TXT", true)) "txt" else "epub"
-                        runCatching {
-                            cloud.createBookMultipart(
-                                title = newBook.title,
-                                author = newBook.author,
-                                translator = newBook.translator,
-                                publisher = newBook.publisher,
-                                words = newBook.words,
-                                category = newBook.category,
-                                intro = newBook.intro,
-                                format = newBook.format,
-                                chapterCount = newBook.chapterCount,
-                                coreadFeatured = newBook.coread,
-                                wereadBookId = newBook.wereadBookId,
-                                bookBytes = bookBytes,
-                                bookFileName = "book.$ext",
-                                coverBytes = coverBytes
-                            )
-                        }.onSuccess { serverBook ->
-                            // 关键修复：将本地临时 ID 原地迁移为服务端正式 ID，彻底防止云端同步产生双份重复书！
-                            val (migratedFile, migratedCover) = bookRepository.migrateLocalBookId(newBook.id, serverBook.id)
-                            progressMap.remove(newBook.id)?.let { progressMap[serverBook.id] = it }
-                            metaOverrides.remove(newBook.id)?.let { metaOverrides[serverBook.id] = it }
-                            _uiState.update { state ->
-                                state.copy(
-                                    books = state.books.map { b ->
-                                        if (b.id == newBook.id) {
-                                            b.copy(
-                                                id = serverBook.id,
-                                                localFilePath = migratedFile ?: b.localFilePath,
-                                                coverImagePath = migratedCover ?: b.coverImagePath,
-                                                remoteCoverUrl = serverBook.coverUrl,
-                                                remoteFileUrl = serverBook.fileUrl,
-                                                isRemoteBook = true
-                                            )
-                                        } else b
-                                    }
-                                )
-                            }
-                            persistAll()
-                            showToast("已发布《${newBook.title}》并上传至云端书库")
-                        }.onFailure { err ->
-                            if (!handleCloudAuthErrorIf401(err)) {
-                                showToast("已加入本地书库，云端上传失败：${err.message}")
-                            }
-                        }
-                    } else {
-                        showToast("已发布《${newBook.title}》至书库并加入书架")
-                    }
-                }.onFailure { err ->
-                    showToast("发布失败：${err.message ?: "请重试"}")
-                }
-            }
-            return
-        }
-
-        if (cleanTitle.isEmpty()) {
-            showToast("请先选取电子书或填写书名")
-            return
-        }
-        val bookId = "book-${System.currentTimeMillis()}"
+        val draft = _uiState.value
+        if (draft.isPublishingBook) return
+        val uri = draft.stagedUploadUri ?: return showToast("请先选择要共享的 EPUB 或 TXT 文件")
+        val cloud = getCloudClient() ?: return showToast("共享书库需要先登录；仅在本机阅读请从书架导入")
+        if (!draft.isCurrentUserAdmin) return showToast("只有管理员可以上传至共享书库")
+        _uiState.update { it.copy(isPublishingBook = true) }
         viewModelScope.launch {
-            val coverPath = stateSnap.stagedScrapedCoverBytes?.let { bytes ->
-                bookRepository.saveScrapedCover(bookId, bytes)
-            }
-            val newBook = BookItem(
-                id = bookId,
-                title = cleanTitle,
-                author = author.trim().ifEmpty { "佚名" },
-                translator = stateSnap.stagedScrapedTranslator,
-                publisher = stateSnap.stagedScrapedPublisher.ifEmpty { "书库上传" },
-                words = "6.2 万字",
-                category = category,
-                kicker = "NEW EDITION",
-                bgTop = Color(0xFF2F4F5A),
-                bgBottom = Color(0xFF1B3038),
-                spineBg = Color(0xFF2F4F5A),
-                aura = Color(0xFF4E8294),
-                motif = CoverMotif.MOON,
-                inShelf = false,
-                progress = 0f,
-                lastRead = "未读",
-                coread = coreadFeatured,
-                intro = intro.trim().ifEmpty { "由管理员新近上传至公共书库。" },
-                coverImagePath = coverPath,
-                wereadBookId = stateSnap.stagedScrapedWeReadBookId
-            )
-            _uiState.update { state ->
-                state.copy(
-                    books = listOf(newBook) + state.books,
-                    showUploadSheet = false,
-                    stagedScrapedCoverBytes = null,
-                    stagedScrapedTranslator = "",
-                    stagedScrapedPublisher = "",
-                    stagedScrapedWeReadBookId = null
+            var staged: BookItem? = null
+            var accepted = false
+            try {
+                localRestore.join()
+                val book = bookRepository.preparePublishedBook(
+                    uri, title, author, draft.stagedScrapedTranslator, draft.stagedScrapedPublisher,
+                    category, intro, draft.stagedScrapedCoverBytes, draft.stagedScrapedWeReadBookId, coreadFeatured
+                ).getOrThrow()
+                staged = book
+                val coverBytes = withContext(Dispatchers.IO) {
+                    draft.stagedScrapedCoverBytes ?: book.coverImagePath?.let { File(it).readBytes() }
+                }
+                check(_uiState.value.authToken == draft.authToken && _uiState.value.serverBaseUrl == draft.serverBaseUrl) {
+                    "账号已更改，请重新确认上传"
+                }
+                val remote = cloud.createBookMultipart(
+                    title = book.title, author = book.author, translator = book.translator, publisher = book.publisher,
+                    words = book.words, category = book.category, intro = book.intro, format = book.format,
+                    chapterCount = book.chapterCount, coreadFeatured = book.coread, wereadBookId = book.wereadBookId,
+                    bookFile = File(requireNotNull(book.localFilePath)),
+                    bookFileName = "book.${book.format.lowercase(Locale.ROOT)}", coverBytes = coverBytes
                 )
+                // Only a positive server acknowledgement creates a catalog record. Keep the draft
+                // available for retry after a rejection and never present it as a local shelf import.
+                accepted = true
+                _uiState.update { it.closedPublicDraft() }
+                val (file, cover) = bookRepository.migrateLocalBookId(book.id, remote.id)
+                val confirmed = book.copy(id = remote.id, localFilePath = file ?: book.localFilePath,
+                    coverImagePath = cover ?: book.coverImagePath, remoteCoverUrl = remote.coverUrl,
+                    remoteFileUrl = remote.fileUrl, isRemoteBook = true)
+                _uiState.update { state ->
+                    state.copy(books = listOf(confirmed) + state.books.filterNot { it.id == confirmed.id })
+                }
+                persistAll()
+                showToast("已上传《${book.title}》至共享书库")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (accepted) showToast("已上传至共享书库，本地缓存未保存，请刷新书库")
+                else if (!handleCloudAuthErrorIf401(err)) showToast("未上传：${err.message ?: "请重试"}")
+            } finally {
+                if (!accepted) staged?.let { bookRepository.deleteLocalBookFiles(it.id) }
+                _uiState.update { it.copy(isPublishingBook = false) }
             }
-            showToast("已发布《$cleanTitle》至公共书库")
         }
     }
 
@@ -1558,7 +1530,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runCatching {
                 val shelf = client.fetchShelf()
-                val candidates = _uiState.value.books
+                val candidates = _uiState.value.books.filter { !it.isPrivateImport || it.wereadBookId != null }
                 var syncedBooks = 0
                 var totalAnchored = 0
                 var totalUnmatched = 0
@@ -1671,7 +1643,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         // 若是云端书且尚未下载到本地，先拉取正文文件，保证精准锚定划线
         var workingBook = book
         if (workingBook.localFilePath == null && !workingBook.remoteFileUrl.isNullOrBlank()) {
-            val cloud = getCloudClient()
+            val cloud = cloudForBook(workingBook.id)
             if (cloud != null) {
                 val ext = if (workingBook.format.equals("TXT", true)) "txt" else "epub"
                 val dest = File(getApplication<Application>().filesDir, "dengye_books/${workingBook.id}/book.$ext")
@@ -1743,7 +1715,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // 已登录云端时同步回推微信划线、双源读时与进度，避免后续云端同步覆盖归零
-        getCloudClient()?.let { cloud ->
+        cloudForBook(workingBook.id)?.let { cloud ->
             runCatching {
                 cloud.upsertAnnotations(workingBook.id, anchorSummary.annotations, replaceWeRead = true)
             }
@@ -1971,7 +1943,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isManagingBook = true) }
         viewModelScope.launch {
             val savedCoverPath = newCoverBytes?.let { bookRepository.saveScrapedCover(bookId, it) }
-            val cloud = getCloudClient()
+            val cloud = cloudForBook(bookId)
             if (cloud != null && target.isRemoteBook) {
                 val fields = linkedMapOf(
                     "title" to cleanTitle,
@@ -2032,7 +2004,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val target = _uiState.value.books.firstOrNull { it.id == bookId } ?: return
         _uiState.update { it.copy(isManagingBook = true) }
         viewModelScope.launch {
-            val cloud = getCloudClient()
+            val cloud = cloudForBook(bookId)
             if (cloud != null && target.isRemoteBook) {
                 runCatching { cloud.deleteBook(bookId) }
                     .onFailure { err ->
@@ -2324,32 +2296,43 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun saveServerBaseUrl(rawUrl: String) {
         val normalized = DengyeApiClient.normalizeBaseUrl(rawUrl)
         viewModelScope.launch {
-            prefs.setServerBaseUrl(normalized)
-            _uiState.update { it.copy(serverBaseUrl = normalized) }
+            if (prefs.setServerBaseUrl(normalized)) {
+                // prefsFlow publishes the saved endpoint and credentials together.
+                _uiState.update { it.copy(authError = null) }
+            } else {
+                val message = "更换或清除服务器地址前，请先退出当前账号"
+                _uiState.update { it.copy(authError = message) }
+                showToast(message)
+            }
         }
     }
 
     fun testServerConnection(rawUrl: String) {
+        healthProbe?.cancel()
         val normalized = DengyeApiClient.normalizeBaseUrl(rawUrl)
         if (normalized.isBlank()) {
-            _uiState.update { it.copy(authError = "请输入服务器地址", serverHealthText = null) }
+            _uiState.update { it.copy(isTestingServer = false, authError = "请输入服务器地址", serverHealthText = null) }
             return
         }
         _uiState.update { it.copy(isTestingServer = true, authError = null, serverHealthText = null) }
-        viewModelScope.launch {
-            runCatching { DengyeApiClient.checkHealth(normalized) }
+        healthProbe = viewModelScope.launch {
+            // Anonymous probe only. Testing never switches the current account or saves the candidate.
+            runCatching {
+                DengyeApiClient.checkHealth(normalized).also {
+                    if (!it.ok) throw DengyeApiException(0, "not_ready", "该地址未返回有效的书房健康状态")
+                }
+            }
                 .onSuccess { h ->
-                    prefs.setServerBaseUrl(normalized)
                     _uiState.update {
                         it.copy(
                             isTestingServer = false,
-                            serverBaseUrl = normalized,
                             serverHealthText = "OK v${h.version} · ${h.usersCount}人/${h.booksCount}书"
                         )
                     }
                     showToast("已连通服务器（${h.usersCount} 位成员 · ${h.booksCount} 本书）")
                 }
                 .onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
                     val msg = (err as? DengyeApiException)?.friendlyMessage ?: "无法连接该服务器地址"
                     _uiState.update { it.copy(isTestingServer = false, authError = msg, serverHealthText = null) }
                     showToast(msg)
@@ -2359,12 +2342,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loginToServer(rawUrl: String, username: String, password: String) {
         val normalized = DengyeApiClient.normalizeBaseUrl(rawUrl)
+        if (!ServerAddressPolicy.canSaveAddress(_uiState.value.serverBaseUrl, _uiState.value.authToken.isNotBlank(), normalized)) {
+            _uiState.update { it.copy(authError = "更换服务器前，请先退出当前账号") }
+            return
+        }
         _uiState.update { it.copy(isAuthSubmitting = true, authError = null) }
         viewModelScope.launch {
             runCatching {
                 DengyeApiClient(normalized, "").login(username.trim(), password, "Android ${android.os.Build.MODEL}")
             }.onSuccess { result ->
-                applyAuthSession(normalized, result)
+                if (!applyAuthSession(normalized, result)) {
+                    _uiState.update { it.copy(isAuthSubmitting = false, authError = "账号已更改，请重新登录") }
+                    return@onSuccess
+                }
                 _uiState.update { it.copy(isAuthSubmitting = false, showAuthScreen = false, authError = null) }
                 showToast("欢迎回来，${result.user.displayName}")
                 syncWithCloudServer(silent = true)
@@ -2383,6 +2373,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         inviteCode: String
     ) {
         val normalized = DengyeApiClient.normalizeBaseUrl(rawUrl)
+        if (!ServerAddressPolicy.canSaveAddress(_uiState.value.serverBaseUrl, _uiState.value.authToken.isNotBlank(), normalized)) {
+            _uiState.update { it.copy(authError = "更换服务器前，请先退出当前账号") }
+            return
+        }
         _uiState.update { it.copy(isAuthSubmitting = true, authError = null) }
         viewModelScope.launch {
             runCatching {
@@ -2394,7 +2388,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     deviceName = "Android ${android.os.Build.MODEL}"
                 )
             }.onSuccess { result ->
-                applyAuthSession(normalized, result)
+                if (!applyAuthSession(normalized, result)) {
+                    _uiState.update { it.copy(isAuthSubmitting = false, authError = "账号已更改，请重新登录") }
+                    return@onSuccess
+                }
                 _uiState.update { it.copy(isAuthSubmitting = false, showAuthScreen = false, authError = null) }
                 showToast(
                     if (result.user.isAdmin) "注册成功，你已作为首位成员成为管理员"
@@ -2408,9 +2405,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun applyAuthSession(serverUrl: String, result: ServerAuthResult) {
-        prefs.setServerBaseUrl(serverUrl)
-        prefs.saveAuthSession(
+    private suspend fun applyAuthSession(serverUrl: String, result: ServerAuthResult): Boolean {
+        val saved = prefs.saveAuthSession(
+            serverUrl = serverUrl,
             token = result.token,
             userId = result.user.id,
             username = result.user.username,
@@ -2419,6 +2416,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             avatarUrl = result.user.avatarUrl.orEmpty(),
             isAdmin = result.user.isAdmin
         )
+        if (!saved) return false
         prefs.setAccent(AccentLamp.fromKey(result.user.accentLamp))
         prefs.setDark(result.user.themeMode == "dark")
         prefs.setDefaultCoreadOn(result.user.defaultCoreadOn)
@@ -2437,6 +2435,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 isAdmin = result.user.isAdmin
             )
         }
+        return true
     }
 
     fun logoutFromServer() {
@@ -2549,9 +2548,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (_uiState.value.isSyncingCloud) return
+        val session = _uiState.value
         _uiState.update { it.copy(isSyncingCloud = true) }
         viewModelScope.launch {
             runCatching {
+                localRestore.join()
                 val me = cloud.fetchMe()
                 var avatarLocal = _uiState.value.localAvatarPath
                 if (!me.avatarUrl.isNullOrBlank()) {
@@ -2563,8 +2564,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         avatarLocal = f.absolutePath
                     }
                 }
-                prefs.saveAuthSession(
-                    token = _uiState.value.authToken,
+                val sameSession = prefs.saveAuthSession(
+                    expectedToken = session.authToken,
+                    serverUrl = session.serverBaseUrl,
+                    token = session.authToken,
                     userId = me.id,
                     username = me.username,
                     displayName = me.displayName,
@@ -2572,6 +2575,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     avatarUrl = me.avatarUrl.orEmpty(),
                     isAdmin = me.isAdmin
                 )
+                if (!sameSession) {
+                    _uiState.update { it.copy(isSyncingCloud = false) }
+                    return@runCatching
+                }
                 prefs.updateCachedProfile(localAvatarPath = avatarLocal)
 
                 val remoteBooks = cloud.fetchBooks()
@@ -2580,11 +2587,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 val remoteRounds = cloud.fetchAllCoReadRounds()
 
                 val existingList = _uiState.value.books
-                val existingMap = existingList.associateBy { it.id }
+                val existingMap = existingList.filterNot { it.isPrivateImport }.associateBy { it.id }
                 val dupKey = { title: String, author: String ->
                     title.trim().lowercase(Locale.ROOT) + "||" + author.trim().lowercase(Locale.ROOT)
                 }
-                val localByKey = existingList.filter { !it.isRemoteBook }.groupBy { dupKey(it.title, it.author) }
+                val localByKey = existingList.filter { !it.isRemoteBook && !it.isPrivateImport }.groupBy { dupKey(it.title, it.author) }
                 val consumedDuplicateLocalIds = mutableSetOf<String>()
 
                 val palettePool = listOf(
@@ -2655,7 +2662,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 val remoteIds = remoteBooks.map { it.id }.toSet()
-                val localOnly = existingList.filter { it.id !in remoteIds && it.id !in consumedDuplicateLocalIds }
 
                 val avatarCache = mutableMapOf<String, String>()
                 if (!me.avatarUrl.isNullOrBlank() && avatarLocal.isNotBlank()) {
@@ -2714,6 +2720,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 _uiState.update { state ->
+                    if (state.authToken != session.authToken || state.serverBaseUrl != session.serverBaseUrl)
+                        return@update state.copy(isSyncingCloud = false)
+                    val privateIds = state.books.filter { it.isPrivateImport }.mapTo(hashSetOf()) { it.id }
                     state.copy(
                         isSyncingCloud = false,
                         currentDisplayName = me.displayName,
@@ -2721,7 +2730,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         currentAvatarUrl = me.avatarUrl.orEmpty(),
                         localAvatarPath = avatarLocal,
                         isAdmin = me.isAdmin,
-                        books = mergedBooks + localOnly,
+                        // The HTTP work above suspends. Preserve editions imported/removed
+                        // (and local progress changes) while the catalog was in flight.
+                        books = mergedBooks.filterNot { it.id in privateIds } +
+                            state.books.filter { it.isPrivateImport || (it.id !in remoteIds && it.id !in consumedDuplicateLocalIds) },
                         members = mappedMembers,
                         allCoReadRounds = mappedRounds,
                         profileStats = ProfileReadingStats(

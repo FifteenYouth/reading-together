@@ -316,10 +316,15 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setServerBaseUrl(url: String) {
-        context.dengyeDataStore.edit {
-            it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/')
+    /** Address + bearer are a pair. Enforce this inside the edit, not just on the Settings button. */
+    suspend fun setServerBaseUrl(url: String): Boolean {
+        val normalized = DengyeApiClient.normalizeBaseUrl(url)
+        val after = context.dengyeDataStore.edit { p ->
+            if (ServerAddressPolicy.canSaveAddress(p[Keys.SERVER_BASE_URL], !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) {
+                p[Keys.SERVER_BASE_URL] = normalized
+            }
         }
+        return after[Keys.SERVER_BASE_URL].orEmpty() == normalized
     }
 
     suspend fun saveAuthSession(
@@ -329,17 +334,28 @@ class AppPreferences(private val context: Context) {
         displayName: String,
         motto: String,
         avatarUrl: String,
-        isAdmin: Boolean
-    ) {
-        context.dengyeDataStore.edit {
-            it[Keys.AUTH_TOKEN] = token
-            it[Keys.CURRENT_USER_ID] = userId
-            it[Keys.CURRENT_USERNAME] = username
-            it[Keys.CURRENT_DISPLAY_NAME] = displayName.ifBlank { username }
-            it[Keys.CURRENT_MOTTO] = motto
-            it[Keys.CURRENT_AVATAR_URL] = avatarUrl
-            it[Keys.IS_ADMIN] = isAdmin
+        isAdmin: Boolean,
+        serverUrl: String? = null,
+        expectedToken: String? = null
+    ): Boolean {
+        var saved = false
+        context.dengyeDataStore.edit { p ->
+            if (expectedToken != null && p[Keys.AUTH_TOKEN] != expectedToken) return@edit
+            if (serverUrl != null) {
+                val normalized = DengyeApiClient.normalizeBaseUrl(serverUrl)
+                if (!ServerAddressPolicy.canSaveAddress(p[Keys.SERVER_BASE_URL], !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) return@edit
+                p[Keys.SERVER_BASE_URL] = normalized
+            }
+            p[Keys.AUTH_TOKEN] = token
+            p[Keys.CURRENT_USER_ID] = userId
+            p[Keys.CURRENT_USERNAME] = username
+            p[Keys.CURRENT_DISPLAY_NAME] = displayName.ifBlank { username }
+            p[Keys.CURRENT_MOTTO] = motto
+            p[Keys.CURRENT_AVATAR_URL] = avatarUrl
+            p[Keys.IS_ADMIN] = isAdmin
+            saved = true
         }
+        return saved
     }
 
     suspend fun updateCachedProfile(

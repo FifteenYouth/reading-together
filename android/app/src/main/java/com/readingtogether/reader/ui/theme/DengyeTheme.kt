@@ -3,6 +3,14 @@ package com.readingtogether.reader.ui.theme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme as darkMaterialColors
+import androidx.compose.material3.lightColorScheme as lightMaterialColors
+import androidx.compose.runtime.remember
+import ui.feice.mochi.theme.darkColorScheme as darkMochiColors
+import ui.feice.mochi.theme.lightColorScheme as lightMochiColors
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.theme.MochiGlass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -115,8 +123,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
     return if (isDark) {
         DengyeColors(
             isDark = true,
-            bg = Color(0xFF0A0B0D),
-            bgSolid = Color(0xFF121418),
+            bg = Color(0xFF141517),
+            bgSolid = Color(0xFF202123),
             glass = Color(0x58171A21),
             glassStrong = Color(0x8A13161C),
             glassPill = Color(0x46191C24),
@@ -124,8 +132,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
             glassBorder = Color(0x30F2F1EC),
             glassHighlight = Color(0x42FFFFFF),
             text = Color(0xFFF2F1EC),
-            text2 = Color(0xC2F2F1EC),
-            text3 = Color(0x86F2F1EC),
+            text2 = Color(0xFFC8C6BF),
+            text3 = Color(0xFFAFADA7),
             divider = Color(0x1EF2F1EC),
             track = Color(0x22F2F1EC),
             chipBg = Color(0x16F2F1EC),
@@ -143,18 +151,18 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
     } else {
         DengyeColors(
             isDark = false,
-            bg = Color(0xFFF3F3F0),
-            bgSolid = Color(0xFFFAFAF8),
+            bg = Color(0xFFF6F5F2),
+            bgSolid = Color(0xFFFFFEFC),
             glass = Color(0x78FFFFFF),
             glassStrong = Color(0xA6FAFAF8),
             glassPill = Color(0x66FFFFFF),
             glassActive = Color(0xC2FFFFFF),
             glassBorder = Color(0x1E111214),
             glassHighlight = Color(0xF5FFFFFF),
-            text = Color(0xFF111214),
-            text2 = Color(0xBA111214),
-            text3 = Color(0x82111214),
-            divider = Color(0x18111214),
+            text = Color(0xFF202123),
+            text2 = Color(0xFF56565A),
+            text3 = Color(0xFF67676B),
+            divider = Color(0x2321201D),
             track = Color(0x16111214),
             chipBg = Color(0x0C111214),
             scrim = Color(0x440A0B0D),
@@ -175,8 +183,8 @@ fun buildDengyeColors(isDark: Boolean, accentLamp: AccentLamp): DengyeColors {
  * 全局液态玻璃圆角规范（杜绝生硬直角方块）
  */
 object DengyeRadius {
-    val card = 24.dp
-    val innerCard = 18.dp
+    val card = 18.dp
+    val innerCard = 12.dp
     val sheet = 28.dp
     val control = 14.dp
     val cover = 10.dp
@@ -198,7 +206,8 @@ val LocalDengyeColors = staticCompositionLocalOf {
  */
 data class DengyeAvatarAuth(
     val serverBaseUrl: String = "",
-    val authToken: String = ""
+    val authToken: String = "",
+    val accountId: String = ""
 )
 
 val LocalDengyeAvatarAuth = staticCompositionLocalOf { DengyeAvatarAuth() }
@@ -209,16 +218,23 @@ fun DengyeTheme(
     accentLamp: AccentLamp,
     content: @Composable () -> Unit
 ) {
-    val colors = buildDengyeColors(isDark = isDark, accentLamp = accentLamp)
-    MaterialTheme(typography = VresoMaterialTypography) {
-        CompositionLocalProvider(
-            LocalDengyeColors provides colors,
-            LocalTextStyle provides TextStyle(
-                fontFamily = VresoSans,
-                letterSpacing = 0.sp
-            )
-        ) {
-            content()
+    val colors = remember(isDark, accentLamp) { buildDengyeColors(isDark, accentLamp) }
+    val mochi = remember(colors) {
+        if (isDark) darkMochiColors(keyColor = colors.accent) else lightMochiColors(keyColor = colors.accent)
+    }
+    val palette = remember(colors) {
+        val base = if (isDark) darkMaterialColors() else lightMaterialColors()
+        base.copy(primary = colors.accent, secondary = colors.text2,
+            background = colors.bg, onBackground = colors.text,
+            surface = colors.bgSolid, onSurface = colors.text, onSurfaceVariant = colors.text2,
+            surfaceContainer = colors.bgSolid, surfaceContainerHigh = colors.bgSolid,
+            outlineVariant = colors.divider, surfaceTint = Color.Transparent)
+    }
+    MochiTheme(colors = mochi, materials = remember { MochiMaterials(bar = MochiGlass(adaptive = false)) },
+        systemBarAppearance = false) {
+        MaterialTheme(colorScheme = palette, typography = VresoMaterialTypography) {
+            CompositionLocalProvider(LocalDengyeColors provides colors,
+                LocalTextStyle provides TextStyle(fontFamily = VresoSans, letterSpacing = 0.sp), content = content)
         }
     }
 }

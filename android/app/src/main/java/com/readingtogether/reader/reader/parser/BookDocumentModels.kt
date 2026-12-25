@@ -88,7 +88,8 @@ data class ImportedBookMeta(
     val wordCountText: String,
     val chapterCount: Int,
     val format: String,
-    val coverBytes: ByteArray?
+    val coverBytes: ByteArray?,
+    val translator: String = ""
 )
 
 /**

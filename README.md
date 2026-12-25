@@ -1,12 +1,16 @@
 # 灯页 · Dengye
 
-一款追求极致文学排版与丝滑手感的 **纯原生 Android 电子书阅读器**，以 **macOS Liquid Glass** 通透毛玻璃美学构建，并在纯净独读之外提供可选的 **书友共读层** 与 **微信读书单向数据同步**。
+一款追求极致文学排版与丝滑手感的 **纯原生 Android 电子书阅读器**，以纸面、墨色和 **iOS 风格液态玻璃** 组织书架、书库和阅读体验，并在纯净独读之外提供可选的 **书友共读层** 与 **微信读书单向数据同步**。
 
 > 原有共读网站项目（Next.js + SQLite）已归档于 [`web/`](./web/) 目录（只读保留）。
 
 ---
 
-## 核心特性（已完成阶段 0–5）
+## 书架导入与新版界面
+
+在 **书架 → 导入** 选择 EPUB 或 TXT，即可在本机书架保留书目和阅读进度，不需登录、不会自动上传到公共书库。管理员发布仍须单独进入 **书库 → 上传**。详见[页面架构、材料及验收说明](./docs/android-design.md)。
+
+## 核心特性
 
 - **纯原生技术栈**：Kotlin 2 + Jetpack Compose + 自研原生 Canvas 文学排版与分页引擎 + `haze` 液态毛玻璃 + 原生 SQLite（v3）+ DataStore。
 - **旗帜级中文排版与 120Hz 翻页**：
@@ -36,7 +40,7 @@
 reading together/
 ├─ AGENT.md                        # 项目协作边界与硬盘红线约束
 ├─ AGENTS.md                       # AI 入口索引
-├─ reader-prototype.html           # 高保真 HTML 交互与视觉基准原型
+├─ reader-prototype.html           # 历史 HTML 交互原型
 ├─ docs/
 │  └─ reader-evolution-notes.md    # 演进调研、iPad 方案与磁盘记录
 ├─ android/                        # 纯原生 Android 阅读器工程（当前唯一主线）
@@ -47,7 +51,7 @@ reading together/
 
 ## 本地构建与真机安装
 
-本机采用 E 盘便携工具链（`E:\AndroidDev`），避免占用 C 盘空间：
+编译平台为 Android SDK 36，最低安装版本仍是 Android 8.0（API 26）。本机采用 E 盘便携工具链（`E:\AndroidDev`），避免占用 C 盘空间：
 
 - 编译高性能 `preview` 包：`.\android\run-android.ps1 -Task assemblePreview`
 - 一键推送安装到真机：双击 `android\双击安装到手机.bat`
