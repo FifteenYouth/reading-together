@@ -126,6 +126,7 @@ import com.readingtogether.reader.data.CoReadAnnotation
 import com.readingtogether.reader.data.HighlightColor
 import com.readingtogether.reader.data.HighlightStyle
 import com.readingtogether.reader.data.rangesOverlap
+import com.readingtogether.reader.data.readingDateKey
 import com.readingtogether.reader.reader.engine.AnnotationCanvasDrawer
 import com.readingtogether.reader.reader.engine.CurlDirection
 import com.readingtogether.reader.reader.engine.FooterSlot
@@ -292,7 +293,8 @@ fun ReaderScreen(
     // harness runs the same work on its deterministic UI dispatcher (not a fake renderer).
     renderDispatcher: CoroutineDispatcher = Dispatchers.Default,
     appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    onSelectAppThemeMode: (AppThemeMode) -> Unit = {}
+    onSelectAppThemeMode: (AppThemeMode) -> Unit = {},
+    onRecordReadingSecondsByDate: ((seconds: Int, dateKey: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -312,9 +314,20 @@ fun ReaderScreen(
     }
 
     // ===== 前台活跃阅读时长心跳（切后台暂停，每 15 秒与退出时自动落库）=====
-    var isResumed by remember { mutableStateOf(true) }
-    var sessionAccumSec by remember { mutableIntStateOf(0) }
+    var isResumed by remember(lifecycleOwner, book.id) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    val readingBuckets = remember(book.id) { ReaderHeartbeatBuckets() }
+    var sessionAccumSec by remember(book.id) { mutableIntStateOf(0) }
     var hasReadablePage by remember(book.id) { mutableStateOf(false) }
+    fun flushReadingSeconds() {
+        val batch = readingBuckets.drain()
+        if (batch.isEmpty()) return
+        sessionAccumSec = 0
+        val recordDated = onRecordReadingSecondsByDate
+        if (recordDated != null) batch.forEach { (date, seconds) -> recordDated(seconds, date) }
+        else onRecordReadingSeconds(batch.values.sum())
+    }
     DisposableEffect(book.id) {
         onDispose { PageLayoutEngine.clearCache() }
     }
@@ -324,10 +337,7 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_RESUME -> isResumed = true
                 Lifecycle.Event.ON_PAUSE -> {
                     isResumed = false
-                    if (sessionAccumSec > 0) {
-                        onRecordReadingSeconds(sessionAccumSec)
-                        sessionAccumSec = 0
-                    }
+                    flushReadingSeconds()
                 }
                 else -> Unit
             }
@@ -335,20 +345,18 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (sessionAccumSec > 0) {
-                onRecordReadingSeconds(sessionAccumSec)
-                sessionAccumSec = 0
-            }
+            flushReadingSeconds()
         }
     }
     LaunchedEffect(isResumed, hasReadablePage, book.id) {
         while (isResumed && hasReadablePage) {
             delay(1_000L)
-            sessionAccumSec += 1
-            if (sessionAccumSec >= 15) {
-                onRecordReadingSeconds(sessionAccumSec)
-                sessionAccumSec = 0
-            }
+            // A queued timer may resume just after pause/page loss. Do not
+            // count an inactive second, or move previous-day seconds to today.
+            if (!isResumed || !hasReadablePage) break
+            readingBuckets.tick(readingDateKey())
+            sessionAccumSec = readingBuckets.totalSeconds
+            if (sessionAccumSec >= 15) flushReadingSeconds()
         }
     }
 

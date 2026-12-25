@@ -1,0 +1,16 @@
+FandolKai-Regular (bundled as fandol_kai.otf)
+
+Copyright © 2012–2013, the Fandol team (Clerk Ma and Jie Su).
+The font is distributed unchanged from the existing application's font asset.
+The upstream CTAN package identifies its license as the GNU General Public
+License version 3 with the font exception. The GNU GPL v3 text is included
+in FANDOL-GPL-3.txt. The upstream font files, readme, licensing information,
+and font exception reference are available at:
+
+https://ctan.org/pkg/fandol
+https://ctan.org/tex-archive/obsolete/fonts/fandol
+
+Vreso uses this existing font for reader typography and the Chinese-script
+portion of personal signatures. The font software keeps its own upstream
+copyright and license; Android's system cursive family is used separately
+for Latin-script signatures.

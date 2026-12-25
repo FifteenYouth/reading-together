@@ -637,7 +637,7 @@ fun ReaderLibraryDrawer(
                                 ) {
                                     Box(Modifier.size(6.dp).clip(CircleShape).background(if (paper.isDark) Color(0xFF6CB596) else weReadTint))
                                     Text(
-                                        text = "微信读书边注（跨版本未定位 · ${unmatchedWeRead.size}）",
+                                        text = "微信读书边注与点评 · ${unmatchedWeRead.size} 条",
                                         color = paper.mutedColor,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium
@@ -649,22 +649,31 @@ fun ReaderLibraryDrawer(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onJumpToAnnotation(ann) }
+                                        .then(if (ann.quoteText.isNotBlank()) Modifier.clickable { onJumpToAnnotation(ann) } else Modifier)
                                         .padding(horizontal = 11.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text(ann.chapterTitle, color = paper.mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        ReaderIconAction("删除划线", { onDeleteAnnotation(ann.id) }) {
+                                        ReaderIconAction(if (ann.quoteText.isBlank()) "删除想法" else "删除划线", { onDeleteAnnotation(ann.id) }) {
                                             TrashIcon(tint = paper.mutedColor, size = 14.dp)
                                         }
                                     }
-                                    Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.width(2.dp).fillMaxHeight().clip(CircleShape).background(c.copy(alpha = 0.6f)))
-                                        Text(ann.quoteText, color = paper.textColor.copy(alpha = 0.88f), fontSize = 13.sp, lineHeight = 18.sp, fontFamily = VresoSans, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    if (ann.quoteText.isNotBlank()) {
+                                        Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(Modifier.width(2.dp).fillMaxHeight().clip(CircleShape).background(c.copy(alpha = 0.6f)))
+                                            Text(ann.quoteText, color = paper.textColor.copy(alpha = 0.88f), fontSize = 13.sp, lineHeight = 18.sp, fontFamily = VresoSans, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        }
+                                        Text("当前版本未定位", color = paper.mutedColor, fontSize = 11.sp)
+                                    } else {
+                                        Text("想法 / 点评 · 无对应原文", color = paper.mutedColor, fontSize = 11.sp)
                                     }
                                     if (ann.noteText.isNotBlank()) {
-                                        Text(ann.noteText, color = c, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        Text(ann.noteText, color = if (ann.quoteText.isBlank()) paper.textColor else c,
+                                            fontSize = if (ann.quoteText.isBlank()) 14.sp else 12.sp,
+                                            lineHeight = if (ann.quoteText.isBlank()) 21.sp else 17.sp,
+                                            maxLines = if (ann.quoteText.isBlank()) Int.MAX_VALUE else 3,
+                                            overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 11.dp))

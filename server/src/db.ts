@@ -164,6 +164,22 @@ function migrateSchema(db: DatabaseSync): void {
       PRIMARY KEY (user_id, book_id, date_key)
     );
 
+    -- New true per-day device reports. No book FK: a catalogue deletion must
+    -- not erase the authenticated reader's dated historical record.
+    CREATE TABLE IF NOT EXISTS reader_book_daily (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      book_id TEXT NOT NULL, date_key TEXT NOT NULL,
+      reader_seconds INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id, date_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_reader_book_day ON reader_book_daily(user_id,date_key);
+    CREATE TABLE IF NOT EXISTS reading_history_book_metadata (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      book_id TEXT NOT NULL, title TEXT, author TEXT, weread_book_id TEXT,
+      PRIMARY KEY(user_id,book_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_weread_book_day ON weread_book_daily(user_id,date_key);
+
     -- Preserve reading provenance if an administrator truly removes a catalogue book.
     -- These archived rows are deliberately independent of the catalogue FK and never
     -- participate in the current-shelf total or public book lookup.
@@ -194,6 +210,19 @@ function migrateSchema(db: DatabaseSync): void {
         SELECT user_id, book_id, date_key, weread_seconds, updated_at FROM weread_book_daily WHERE book_id = OLD.id
         ON CONFLICT(user_id, book_id, date_key) DO UPDATE SET
           weread_seconds = MAX(weread_seconds, excluded.weread_seconds), updated_at = MAX(updated_at, excluded.updated_at);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS preserve_reading_history_metadata BEFORE DELETE ON books
+    BEGIN
+      INSERT INTO reading_history_book_metadata(user_id,book_id,title,author,weread_book_id)
+        SELECT user_id,OLD.id,OLD.title,OLD.author,OLD.weread_book_id FROM (
+          SELECT user_id FROM book_reading_stats WHERE book_id=OLD.id
+          UNION SELECT user_id FROM reader_book_daily WHERE book_id=OLD.id
+          UNION SELECT user_id FROM weread_book_daily WHERE book_id=OLD.id
+        )
+        WHERE 1 ON CONFLICT(user_id,book_id) DO UPDATE SET
+          title=excluded.title,author=excluded.author,
+          weread_book_id=COALESCE(reading_history_book_metadata.weread_book_id,excluded.weread_book_id);
     END;
 
     CREATE TABLE IF NOT EXISTS coread_annotations (
@@ -242,6 +271,17 @@ function migrateSchema(db: DatabaseSync): void {
       PRIMARY KEY (round_id, user_id)
     );
   `);
+  // Legacy annotation IDs were globally unique. WeRead's deterministic ID is
+  // often identical for two accounts reading the same edition; the old upsert
+  // silently lost the second account's note. Keep physical keys and backfill
+  // an independent, exact owner/book-scoped client identifier.
+  withTransaction(db, () => {
+    const columns = db.prepare("PRAGMA table_info(annotations)").all() as unknown as { name: string }[];
+    if (!columns.some(column => column.name === "client_annotation_id"))
+      db.exec("ALTER TABLE annotations ADD COLUMN client_annotation_id TEXT");
+    db.exec("UPDATE annotations SET client_annotation_id=id WHERE client_annotation_id IS NULL");
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_annotation_client_identity ON annotations(user_id,book_id,client_annotation_id)");
+  });
 }
 
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {

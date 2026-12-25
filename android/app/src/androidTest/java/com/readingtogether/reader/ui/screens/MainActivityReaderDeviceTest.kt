@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -101,15 +102,40 @@ class MainActivityReaderDeviceTest {
                 app.runOnIdle { vm.setThemeMode(priorMode) }
             }
 
+            // Exercise the actual heartbeat entry rather than creating a synthetic
+            // UI history row. These two minutes are deterministic fixture input
+            // into the same durable DB path the real reader uses every 15 seconds.
+            app.runOnIdle { vm.recordReadingSeconds(book.id, 120) }
             app.onRoot().performTouchInput { click(center) }
             app.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
             app.waitUntil(10_000) { vm.uiState.value.activeReaderBookId == null }
+            app.runOnIdle { vm.closeDetail() }
+            app.onNode(hasText("我的") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+                .assertIsDisplayed().performClick()
+            app.onNodeWithTag("profile-reading-history").assertIsDisplayed().performClick()
+            app.onNodeWithText("阅读记录").assertIsDisplayed()
+            app.waitUntil(15_000) {
+                vm.uiState.value.readingHistory.days.any { day ->
+                    day.books.any { time -> time.bookId == book.id && time.readerSeconds >= 120L }
+                }
+            }
+            app.onNodeWithTag("reading-history-scroll").performScrollToNode(hasText(title))
+            app.onNodeWithText(title).assertIsDisplayed()
+            val recordedDay = requireNotNull(vm.uiState.value.readingHistory.days.firstOrNull { day ->
+                day.books.any { time -> time.bookId == book.id && time.readerSeconds >= 120L }
+            })
+            app.onNodeWithTag("history-day-total-${recordedDay.dateKey}").assertExists()
+            assertEquals(7, vm.uiState.value.readingHistory.days.size)
+            app.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
+            app.waitUntil(5_000) { !vm.uiState.value.showReadingHistoryScreen }
         } finally {
             source.delete()
             id?.let { importedId ->
                 app.runOnIdle {
                     vm.closeReader()
                     vm.closeDetail()
+                    vm.closeReadingHistoryScreen()
+                    vm.selectTab(AppTab.SHELF)
                     vm.enterShelfManageMode(importedId)
                     vm.deleteSelectedShelfBooks()
                 }

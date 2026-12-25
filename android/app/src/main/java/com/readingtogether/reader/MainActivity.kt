@@ -81,6 +81,7 @@ import com.readingtogether.reader.ui.screens.BookMetadataScraperSheet
 import com.readingtogether.reader.ui.screens.LibraryScreen
 import com.readingtogether.reader.ui.screens.MoveToShelfGroupSheet
 import com.readingtogether.reader.ui.screens.ProfileScreen
+import com.readingtogether.reader.ui.screens.ReadingHistoryScreen
 import com.readingtogether.reader.ui.screens.ReaderScreen
 import com.readingtogether.reader.ui.screens.RolesManageSheet
 import com.readingtogether.reader.ui.screens.SettingsScreen
@@ -490,7 +491,8 @@ private fun DengyeApp(
     val isDetailOpen = state.detailBook != null
     val isReaderOpen = state.activeReaderBook != null
     // Stacked destinations must not leave stale, invisible tab actions in TalkBack.
-    val baseCovered = isDetailOpen || isReaderOpen || state.showSettingsScreen || state.showProfileEditScreen || state.showAuthScreen
+    val baseCovered = isDetailOpen || isReaderOpen || state.showSettingsScreen || state.showProfileEditScreen ||
+        state.showReadingHistoryScreen || state.showAuthScreen
     val shelfBackdrop = rememberMochiBackdrop(colors.bg)
     val libraryBackdrop = rememberMochiBackdrop(colors.bg)
     val profileBackdrop = rememberMochiBackdrop(colors.bg)
@@ -520,6 +522,7 @@ private fun DengyeApp(
                 state.showRolesSheet ||
                 state.showSettingsScreen ||
                 state.showProfileEditScreen ||
+                state.showReadingHistoryScreen ||
                 state.isManagingShelf ||
                 isDetailOpen
             )
@@ -537,6 +540,7 @@ private fun DengyeApp(
             state.showUploadSheet -> if (!state.isPublishingBook) viewModel.setShowUploadSheet(false) else Unit
             state.showRolesSheet -> viewModel.setShowRolesSheet(false)
             state.showProfileEditScreen -> viewModel.closeProfileEditScreen()
+            state.showReadingHistoryScreen -> viewModel.closeReadingHistoryScreen()
             state.showSettingsScreen -> viewModel.closeSettingsScreen()
             state.isManagingShelf -> viewModel.exitShelfManageMode()
             isDetailOpen -> viewModel.closeDetail()
@@ -617,7 +621,7 @@ private fun DengyeApp(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
-                userScrollEnabled = !isDetailOpen && !isReaderOpen && !state.isManagingShelf,
+                userScrollEnabled = !baseCovered && !state.isManagingShelf,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -678,6 +682,7 @@ private fun DengyeApp(
                         onTransientMenuVisibility = { transientTabUi[AppTab.PROFILE.ordinal] = it },
                         onOpenAuth = viewModel::openAuthScreen,
                         onOpenSettings = viewModel::openSettingsScreen,
+                        onOpenReadingHistory = viewModel::openReadingHistoryScreen,
                         onPickAvatar = viewModel::openProfileEditScreen,
                         onSyncCloud = { viewModel.syncWithCloudServer(silent = false) },
                         onSyncWeRead = viewModel::syncWeReadFromProfile,
@@ -694,7 +699,7 @@ private fun DengyeApp(
 
         // ===== 悬浮底部水晶胶囊 Tab Bar =====
         AnimatedVisibility(
-            visible = !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showProfileEditScreen && !state.showAuthScreen && !state.isManagingShelf,
+            visible = !baseCovered && !state.isManagingShelf,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -718,7 +723,7 @@ private fun DengyeApp(
 
         // ===== 书架多选管理底部操作栏 =====
         AnimatedVisibility(
-            visible = state.isManagingShelf && !isDetailOpen && !isReaderOpen && !state.showSettingsScreen && !state.showAuthScreen,
+            visible = state.isManagingShelf && !baseCovered,
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(120)),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -880,6 +885,30 @@ private fun DengyeApp(
                         hideCoverMeta = state.shelfHideCoverMeta
                     )
                 }
+            )
+        }
+
+        // ===== 累计阅读 → 独立逐日阅读记录 =====
+        // No live browser capture behind the history page: it is a new full
+        // screen with its own scroll/body and independent chrome, not a modal.
+        AnimatedVisibility(
+            visible = state.showReadingHistoryScreen && !isReaderOpen && !state.showAuthScreen,
+            enter = slideInHorizontally(
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 260f),
+                initialOffsetX = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 320f),
+                targetOffsetX = { it }
+            ) + fadeOut(tween(160))
+        ) {
+            ReadingHistoryScreen(
+                history = state.readingHistory,
+                books = state.books,
+                loading = state.isLoadingReadingHistory,
+                errorMessage = state.readingHistoryError,
+                onBack = viewModel::closeReadingHistoryScreen,
+                onRetry = viewModel::refreshReadingHistory
             )
         }
 
@@ -1115,6 +1144,9 @@ private fun DengyeApp(
                     onAddCoReadReply = { annId, content -> viewModel.addCoReadReply(book.id, annId, content) },
                     onDeleteCoReadReply = { replyId -> viewModel.deleteCoReadReply(book.id, replyId) },
                     onRecordReadingSeconds = { secs -> viewModel.recordReadingSeconds(book.id, secs, readingSessionOwner) },
+                    onRecordReadingSecondsByDate = { secs, dateKey ->
+                        viewModel.recordReadingSeconds(book.id, secs, readingSessionOwner, dateKey)
+                    },
                     onBack = viewModel::closeReader,
                     onShowToast = viewModel::showToast
                 )
