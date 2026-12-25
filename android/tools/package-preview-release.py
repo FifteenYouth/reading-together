@@ -62,8 +62,10 @@ def inspect(apk: Path, build_tools: Path, tag: str) -> dict:
         if f"uses-permission: name='android.permission.{permission}'" not in badging:
             raise ValueError(f"Tester channel not enabled: missing {permission}")
     tree = output([tool(build_tools, "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", apk])
-    marker = r'android:name[^\n]*="com\.readingtogether\.reader\.PREVIEW_UPDATE_CHANNEL"[^\n]*\n\s+A: android:value[^\n]*(?:0xffffffff|0x00000001|="true"|=true)'
-    if not re.search(marker, tree):
+    namespace = r'(?:http://schemas\.android\.com/apk/res/android:|android:)'
+    marker = (r'A: ' + namespace + r'name[^\n]*="com\.readingtogether\.reader\.PREVIEW_UPDATE_CHANNEL"[^\n]*\n'
+              r'\s+A: ' + namespace + r'value[^\n]*=(?:\(type 0x12\))?(?:true|"true"|0xffffffff|0x00000001)\s*$')
+    if not re.search(marker, tree, re.M):
         raise ValueError("APK is missing the tester channel manifest marker")
     if not re.search(r"^native-code:.*'arm64-v8a'", badging, re.M):
         raise ValueError("APK is missing the physical ARM64 device architecture")

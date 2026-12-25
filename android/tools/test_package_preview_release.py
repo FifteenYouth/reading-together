@@ -16,8 +16,10 @@ BADGING = "\n".join([
     "uses-permission: name='android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION'",
     "native-code: 'arm64-v8a' 'x86_64'",
 ])
-TREE = ('  E: meta-data\n    A: android:name(0x01010003)="com.readingtogether.reader.PREVIEW_UPDATE_CHANNEL"\n'
-        '    A: android:value(0x01010024)=(type 0x12)0xffffffff\n')
+# Real Build Tools 35.0.0 uses expanded Android XML namespace names.
+TREE = ('          E: meta-data (line=48)\n'
+        '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.readingtogether.reader.PREVIEW_UPDATE_CHANNEL" (Raw: "com.readingtogether.reader.PREVIEW_UPDATE_CHANNEL")\n'
+        '            A: http://schemas.android.com/apk/res/android:value(0x01010024)=true\n')
 SIGNED = "\n".join([
     "Verifies", "Verified using v2 scheme (APK Signature Scheme v2): true",
     "Signer #1 certificate SHA-256 digest: " + package.CERT_SHA256,
@@ -34,9 +36,9 @@ class ReleasePackagerTest(unittest.TestCase):
             archive.writestr("AndroidManifest.xml", b"test fixture only")
         self.dest = self.root / "release"
 
-    def stage(self, badge=BADGING, signature=SIGNED, tag="v0.2.4"):
+    def stage(self, badge=BADGING, signature=SIGNED, tag="v0.2.4", tree=TREE):
         with patch.object(package, "tool", side_effect=lambda _, name: Path(name)), patch.object(
-            package, "output", side_effect=lambda command: (TREE if "xmltree" in command else badge) if command[0].name == "aapt2" else signature
+            package, "output", side_effect=lambda command: (tree if "xmltree" in command else badge) if command[0].name == "aapt2" else signature
         ):
             return package.stage(self.apk, self.root, tag, self.dest)
 
@@ -50,6 +52,12 @@ class ReleasePackagerTest(unittest.TestCase):
         self.assertEqual((self.dest / package.ASSET).read_bytes(), self.apk.read_bytes())
         self.assertEqual(json.loads((self.dest / package.MANIFEST).read_text()), manifest)
         with self.assertRaises(ValueError): self.stage()
+
+    def test_false_or_missing_update_marker_is_rejected(self):
+        for tree in (TREE.replace("=true", "=false"), TREE.replace("PREVIEW_UPDATE_CHANNEL", "OTHER")):
+            with self.subTest(tree=tree):
+                with self.assertRaises(ValueError): self.stage(tree=tree)
+                self.assertFalse(self.dest.exists())
 
     def test_wrong_package_signer_tag_permissions_or_debug_are_rejected(self):
         invalid = [
