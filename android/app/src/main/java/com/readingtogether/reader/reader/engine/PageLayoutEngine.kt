@@ -125,10 +125,41 @@ object PageLayoutEngine {
     private const val CLOSE_PUNCT = "，。、；：？！’”》」』）】〕〉"
     private const val SENTENCE_BOUNDARY = "，。！？；：\n「」『』“”（）《》、"
 
-    private val pageCache = object : LruCache<PageCacheKey, List<LaidOutPage>>(24) {}
+    // The cache contains glyph-coordinate arrays and copied line strings, not just a page
+    // count. Bound both retained bytes and number of chapters, and don't retain a huge chapter
+    // after the reader moves on. The displayed chapter is separately owned by ReaderScreen.
+    private const val MAX_CACHE_BYTES = 8 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES = 4 * 1024 * 1024
+    private const val MAX_CACHE_CHAPTERS = 8
+    private data class CachedLayout(val pages: List<LaidOutPage>, val bytes: Int)
+    private val cacheLock = Any()
+    private var cacheGeneration = 0L
+    private val pageCache = object : LruCache<PageCacheKey, CachedLayout>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: PageCacheKey, value: CachedLayout): Int = value.bytes
+    }
+
+    internal fun retainedLayoutBytes(pages: List<LaidOutPage>): Long {
+        var bytes = 64L + pages.size * 8L
+        fun textSize(s: String?): Long = if (s == null) 0L else 48L + s.length * 2L
+        fun badgeSize(b: InlineBadgeRun): Long = 104L + textSize(b.id) + textSize(b.content)
+        for (p in pages) {
+            bytes += 192L + textSize(p.chapterTitle) + p.dividers.size * 48L
+            for (line in p.lines) {
+                bytes += 224L + textSize(line.text) + 4L * line.charXs.size + 4L * line.charAdvances.size
+                // Shared badge references may be counted twice deliberately; overestimate memory.
+                for (badge in line.badges) bytes += badgeSize(badge)
+            }
+            for (image in p.images) bytes += 152L + textSize(image.zipEntryPath) + textSize(image.localFilePath) + textSize(image.caption)
+            for (badge in p.footnotes) bytes += badgeSize(badge)
+        }
+        return bytes
+    }
 
     fun clearCache() {
-        pageCache.evictAll()
+        synchronized(cacheLock) {
+            cacheGeneration++
+            pageCache.evictAll()
+        }
     }
 
     fun getCachedPages(
@@ -150,7 +181,7 @@ object PageLayoutEngine {
             quoteFontKey = config.quoteFont.key,
             customFontHash = config.customFontPath?.hashCode() ?: 0
         )
-        return pageCache.get(key)
+        return pageCache.get(key)?.pages
     }
 
     fun paginateChapter(
@@ -178,7 +209,10 @@ object PageLayoutEngine {
             quoteFontKey = config.quoteFont.key,
             customFontHash = config.customFontPath?.hashCode() ?: 0
         )
-        pageCache.get(key)?.let { return it }
+        val generationAtStart = synchronized(cacheLock) {
+            pageCache.get(key)?.let { return it.pages }
+            cacheGeneration
+        }
 
         val pages = doPaginate(
             chapter = chapter,
@@ -190,7 +224,18 @@ object PageLayoutEngine {
             context = context,
             leftEdgePx = horizontalPaddingPx
         )
-        pageCache.put(key, pages)
+        val estimatedBytes = retainedLayoutBytes(pages)
+        synchronized(cacheLock) {
+            // A canceled old pagination may finish after the reader has been closed.
+            if (generationAtStart == cacheGeneration && estimatedBytes <= MAX_ENTRY_BYTES) {
+                pageCache.put(key, CachedLayout(pages, estimatedBytes.toInt()))
+                var entries = pageCache.snapshot()
+                while (entries.size > MAX_CACHE_CHAPTERS) {
+                    pageCache.remove(entries.keys.first())
+                    entries = pageCache.snapshot()
+                }
+            }
+        }
         return pages
     }
 
@@ -342,7 +387,7 @@ object PageLayoutEngine {
         val attrSizePx = bodySizePx * 0.93f
 
         val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config)
-        val quoteTypeface = ReaderTypefaceProvider.quoteTypeface(context, config)
+        val quoteTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, config) }
         val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -355,15 +400,19 @@ object PageLayoutEngine {
             typeface = serifBold
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = quoteSizePx
-            typeface = quoteTypeface
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = quoteSizePx
+                typeface = quoteTypeface
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
-        val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = attrSizePx
-            typeface = quoteTypeface
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val attrPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = attrSizePx
+                typeface = quoteTypeface
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
 
         val bodyMetricCache = HashMap<Char, GlyphMetric>(256)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -21,10 +22,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.asImageBitmap
@@ -40,6 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.readingtogether.reader.ui.components.GlassPanel
+import com.readingtogether.reader.ui.theme.LocalDengyeColors
+import com.readingtogether.reader.ui.theme.VresoSans
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,13 +86,19 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
         }
         val latestMove by rememberUpdatedState(move)
         BackHandler { if (!saving) onCancel() }
-        val white = Color(0xFFF3F0E8)
-        val muted = Color(0xFFB9BBC1)
-        Column(Modifier.fillMaxSize().background(Color(0xFF111216)).statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        val c = LocalDengyeColors.current
+        val white = Color(0xFFF3F0E8) // The crop ring and rule lines live on the photo, not on UI.
+        val muted = c.text2
+        val paper = rememberMochiBackdrop(c.bg)
+        Box(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
+            Box(Modifier.fillMaxSize().mochiBackdropSource(paper)
+                .background(Brush.verticalGradient(listOf(c.bgSolid, c.bg))))
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassPanel(Modifier.fillMaxWidth(), radius = 28.dp, backdrop = paper, strong = true) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = onCancel, enabled = !saving) { Text("取消", color = muted) }
-                Text("裁剪头像", color = white, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                Text("裁剪头像", color = c.text, fontSize = 17.sp, fontFamily = VresoSans, fontWeight = FontWeight.Medium)
                 TextButton(enabled = image != null && !saving && viewport.width > 0 && viewport.height > 0, onClick = {
                     val src = image ?: return@TextButton
                     val snapshot = frame
@@ -95,10 +109,12 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
                         if (bytes != null) onConfirm(bytes) else error = "未能保存头像，请重试。"
                     }
                 }) {
-                    Text(if (saving) "保存中" else "完成", fontWeight = FontWeight.SemiBold, color = if (image != null && !saving) white else muted)
+                    Text(if (saving) "保存中" else "完成", fontWeight = FontWeight.SemiBold, color = if (image != null && !saving) c.text else muted)
                 }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).onSizeChanged { viewport = it }, contentAlignment = Alignment.Center) {
+            }
+            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp))
+                .background(Color(0xFF111216)).onSizeChanged { viewport = it }, contentAlignment = Alignment.Center) {
                 if (image != null) {
                     val bitmap = remember(image) { image.asImageBitmap() }
                     Canvas(Modifier.fillMaxSize().semantics { contentDescription = "头像预览。可拖动平移，双击或使用下方滑块缩放。" }
@@ -135,26 +151,29 @@ fun AvatarCropperOverlay(sourceUri: Uri?, onCancel: () -> Unit, onConfirm: (Byte
                     }
                 } else if (error == null) CircularProgressIndicator(color = white, modifier = Modifier.size(26.dp))
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                error?.let { Text(it, color = Color(0xFFFFADA0), fontSize = 14.sp, lineHeight = 21.sp) }
+            GlassPanel(Modifier.fillMaxWidth(), radius = 30.dp, backdrop = paper, strong = true) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                error?.let { AccountError(it) }
                 if (image != null) {
                     Text("拖动照片调整位置，双指或滑动下方刻度缩放。", color = muted, fontSize = 13.sp, lineHeight = 19.sp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(String.format(java.util.Locale.getDefault(), "%.1f×", zoom), color = white, fontSize = 14.sp)
+                        Text(String.format(java.util.Locale.getDefault(), "%.1f×", zoom), color = c.text, fontSize = 14.sp)
                         Slider(value = zoom, onValueChange = { grid = true; move(it, pan) }, enabled = !saving,
                             valueRange = 1f..5f, modifier = Modifier.weight(1f).semantics { contentDescription = "照片缩放" },
-                            colors = SliderDefaults.colors(thumbColor = white, activeTrackColor = white, inactiveTrackColor = muted.copy(alpha = .36f)))
+                            colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.track))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(enabled = !saving, onClick = { rotation = (rotation + 90) % 360; reset() }) {
-                            Text("向右旋转", color = white)
+                            Text("向右旋转", color = c.text)
                         }
-                        TextButton(enabled = !saving, onClick = { reset() }) { Text("重置位置", color = white) }
+                        TextButton(enabled = !saving, onClick = { reset() }) { Text("重置位置", color = c.text) }
                     }
                 }
             }
+            }
+        }
         }
     }
 }

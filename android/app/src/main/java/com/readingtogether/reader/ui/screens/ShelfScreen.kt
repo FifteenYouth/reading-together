@@ -52,7 +52,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,19 +63,18 @@ import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.DengyeUserAvatar
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
+import com.readingtogether.reader.ui.components.GlassPanel
+import ui.feice.mochi.effect.glass.MochiBackdrop
 import com.readingtogether.reader.ui.components.GridTuneIcon
 import com.readingtogether.reader.ui.components.LiteraryBookCover
 import com.readingtogether.reader.ui.components.MacSegmentedControl
 import com.readingtogether.reader.ui.components.MacSwitch
 import com.readingtogether.reader.ui.components.PlusIcon
 import com.readingtogether.reader.ui.components.TrashIcon
-import com.readingtogether.reader.ui.components.rememberGlassRimBrush
 import com.readingtogether.reader.ui.components.tapScale
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.VresoSans
-import com.readingtogether.reader.ui.theme.dengyeGlassHazeStyle
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -156,16 +154,16 @@ fun ShelfScreen(
                             CollectionAction("完成", onExitManage, filled = true)
                         } else {
                             CollectionAction(if (state.isImportingBook) "导入中…" else "本地导入", onImportLocalBook,
-                                enabled = !state.isImportingBook, description = "导入本地书籍，仅保存在此设备") {
+                                filled = true, enabled = !state.isImportingBook, description = "导入本地书籍，仅保存在此设备") {
                                 PlusIcon(c.text, size = 14.dp)
                             }
-                            CollectionAction("选择", { onEnterManage(null) }, enabled = visibleIds.isNotEmpty())
+                            CollectionAction("选择", { onEnterManage(null) }, filled = true, enabled = visibleIds.isNotEmpty())
                         }
                     }
                 }
             }
             if (state.isImportingBook || state.shelfImportFeedback != null) item("import-feedback") {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.chipBg)
+                Column(Modifier.fillMaxWidth().collectionPanel(24)
                     .semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         if (state.isImportingBook) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
@@ -202,17 +200,19 @@ fun ShelfScreen(
             }
             if (!managing && !hidden && !state.shelfHideHero && focus != null && query.isBlank() && state.shelfFilter == "all") {
                 item("resume") {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(c.chipBg)
+                    Row(Modifier.fillMaxWidth().collectionPanel(23)
                         .clickable(role = Role.Button) { onQuickRead(focus) }.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.width(2.dp).height(31.dp).background(c.accent))
+                        Box(Modifier.size(44.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
+                            com.readingtogether.reader.ui.components.ShelfIcon(tint = c.accent, size = 21.dp)
+                        }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(when {
                                 focus.progress >= 100f -> "重新阅读"
                                 focus.progress > 0f -> "继续阅读 · ${focus.progress.toInt()}%"
                                 else -> "开始阅读"
                             }, color = c.text2, fontSize = 12.sp)
-                            Text(focus.title, color = c.text, fontFamily = FontFamily.Serif, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(focus.title, color = c.text, fontFamily = VresoSans, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         ChevronRightIcon(tint = c.text2, size = 17.dp)
                     }
@@ -272,11 +272,11 @@ fun ShelfScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Bottom) {
                         itemsIndexed(filtered, key = { _, book -> book.id }) { index, book ->
                             val selected = book.id in state.selectedShelfBookIds
-                            val spineShape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+                            val spineShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
                             Box(Modifier.width(49.dp).height((184 + index % 3 * 9).dp).clip(spineShape).background(book.spineBg)
                                 .combinedClickable(role = Role.Button, onClickLabel = "翻阅书籍", onLongClickLabel = "选择书籍", onClick = { click(book) }, onLongClick = { hold(book) })
                                 .semantics(mergeDescendants = true) { contentDescription = book.title; if (managing) stateDescription = if (selected) "已选择" else "未选择" }) {
-                                Text(book.title.take(7).toCharArray().joinToString("\n"), color = Color.White, fontFamily = FontFamily.Serif,
+                                Text(book.title.take(7).toCharArray().joinToString("\n"), color = Color.White, fontFamily = VresoSans,
                                     fontSize = 14.sp, lineHeight = 18.sp, maxLines = 7, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.align(Alignment.Center))
                                 if (managing) ShelfSelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(3.dp))
@@ -291,9 +291,8 @@ fun ShelfScreen(
                 val round = state.allCoReadRounds.firstOrNull { r -> r.isActive && publicBooks.any { it.id == r.bookId } }
                 val featured = publicBooks.firstOrNull { it.id == round?.bookId }
                 if (round != null && featured != null) item("round") {
-                    Column {
-                        HorizontalDivider(color = c.divider, thickness = .5.dp)
-                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenDetail(featured.id) }.padding(vertical = 15.dp),
+                    Column(Modifier.fillMaxWidth().collectionPanel(22)) {
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenDetail(featured.id) }.padding(15.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             DengyeUserAvatar(initial = round.initiatorInitial.ifBlank { "读" }, fallbackColor = c.friend,
                                 localPath = round.initiatorLocalAvatarPath, avatarUrl = round.initiatorAvatarUrl, size = 32.dp)
@@ -331,10 +330,10 @@ fun ShelfManageBottomBar(
     onToggleHide: () -> Unit,
     onRemoveFromShelf: () -> Unit,
     onDeleteSelected: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: MochiBackdrop? = null
 ) {
     val colors = LocalDengyeColors.current
-    val rimBrush = rememberGlassRimBrush()
     var confirmDelete by remember(selectedCount) { mutableStateOf(false) }
 
     Column(
@@ -353,19 +352,10 @@ fun ShelfManageBottomBar(
                 confirmButton = { CollectionAction("确认删除", { confirmDelete = false; onDeleteSelected() }, filled = true) })
         }
 
-        val barShape = RoundedCornerShape(16.dp)
         val enabled = selectedCount > 0
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(14.dp, barShape, ambientColor = Color.Black.copy(alpha = 0.25f))
-                .clip(barShape)
-                .hazeEffect(state = hazeState, style = dengyeGlassHazeStyle(colors, strong = true))
-                .border(0.8.dp, rimBrush, barShape)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        GlassPanel(Modifier.fillMaxWidth(), radius = 34.dp, backdrop = backdrop, strong = true) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             ManageBarAction("分组", colors.text, enabled, onMoveToGroup, Modifier.weight(1f))
             ManageBarAction(
                 if (isHiddenView) "恢复显示" else "隐藏",
@@ -376,6 +366,7 @@ fun ShelfManageBottomBar(
             )
             ManageBarAction("移出书架", colors.text2, enabled, onRemoveFromShelf, Modifier.weight(1f))
             ManageBarAction("删除", Color(0xFFD63E26), enabled, { confirmDelete = true }, Modifier.weight(1f))
+        }
         }
     }
 }
@@ -390,7 +381,7 @@ private fun ManageBarAction(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 48.dp).padding(vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {

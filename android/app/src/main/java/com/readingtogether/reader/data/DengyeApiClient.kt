@@ -413,10 +413,26 @@ class DengyeApiClient(
             if (code !in 200..299) {
                 throw parseError(code, conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
             }
+            val limitBytes = if (destFile.name.endsWith(".txt", true)) 24L * 1024 * 1024 else 512L * 1024 * 1024
+            val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull()
+            require(contentLength == null || contentLength in 1..limitBytes) { "服务器正文为空或超过下载大小限制" }
+            val contentType = conn.contentType.orEmpty().substringBefore(';').lowercase(java.util.Locale.ROOT)
+            require(contentType !in setOf("text/html", "application/json", "application/problem+json")) { "服务器没有返回电子书正文" }
             destFile.parentFile?.mkdirs()
+            var copied = 0L
             conn.inputStream.use { input ->
-                destFile.outputStream().use { out -> input.copyTo(out, 32 * 1024) }
+                destFile.outputStream().use { out ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val size = input.read(buffer)
+                        if (size == -1) break
+                        copied += size
+                        require(copied <= limitBytes) { "服务器正文超过下载大小限制" }
+                        out.write(buffer, 0, size)
+                    }
+                }
             }
+            require(copied > 0 && (contentLength == null || copied == contentLength)) { "正文下载不完整，请重试" }
             destFile
         } finally {
             conn.disconnect()

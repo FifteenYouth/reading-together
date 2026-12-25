@@ -59,7 +59,7 @@ data class StoredPrefs(
     val wereadGatewayUrl: String = DEFAULT_WEREAD_GATEWAY,
     val wereadUserName: String = "",
     val wereadLastSyncLabel: String = "尚未同步",
-    val serverBaseUrl: String = "",
+    val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
     val authToken: String = "",
     val currentUserId: String = "",
     val currentUsername: String = "",
@@ -69,6 +69,7 @@ data class StoredPrefs(
     val localAvatarPath: String = ""
 ) {
     companion object {
+        const val DEFAULT_SERVER_BASE_URL = "http://124.222.81.154:8787"
         const val DEFAULT_WEREAD_GATEWAY = "https://i.weread.qq.com/api/agent/gateway"
     }
 }
@@ -124,6 +125,10 @@ class AppPreferences(private val context: Context) {
         val CURRENT_AVATAR_URL = stringPreferencesKey("current_avatar_url")
         val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
     }
+
+    // An explicitly disabled address stays disabled. Never bind orphaned credentials to a new host.
+    private fun effectiveServerAddress(p: Preferences): String =
+        p[Keys.SERVER_BASE_URL] ?: if (p[Keys.AUTH_TOKEN].isNullOrBlank()) StoredPrefs.DEFAULT_SERVER_BASE_URL else ""
 
     val prefsFlow: Flow<StoredPrefs> = context.dengyeDataStore.data.map { p ->
         val hiddenCsv = p[Keys.HIDDEN_BOOK_IDS].orEmpty()
@@ -194,7 +199,7 @@ class AppPreferences(private val context: Context) {
                 ?: StoredPrefs.DEFAULT_WEREAD_GATEWAY,
             wereadUserName = p[Keys.WEREAD_USER_NAME] ?: "",
             wereadLastSyncLabel = p[Keys.WEREAD_LAST_SYNC_LABEL] ?: "尚未同步",
-            serverBaseUrl = p[Keys.SERVER_BASE_URL] ?: "",
+            serverBaseUrl = effectiveServerAddress(p),
             authToken = p[Keys.AUTH_TOKEN] ?: "",
             currentUserId = p[Keys.CURRENT_USER_ID] ?: "",
             currentUsername = p[Keys.CURRENT_USERNAME] ?: "",
@@ -320,11 +325,11 @@ class AppPreferences(private val context: Context) {
     suspend fun setServerBaseUrl(url: String): Boolean {
         val normalized = DengyeApiClient.normalizeBaseUrl(url)
         val after = context.dengyeDataStore.edit { p ->
-            if (ServerAddressPolicy.canSaveAddress(p[Keys.SERVER_BASE_URL], !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) {
+            if (ServerAddressPolicy.canSaveAddress(effectiveServerAddress(p), !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) {
                 p[Keys.SERVER_BASE_URL] = normalized
             }
         }
-        return after[Keys.SERVER_BASE_URL].orEmpty() == normalized
+        return effectiveServerAddress(after) == normalized
     }
 
     suspend fun saveAuthSession(
@@ -343,8 +348,10 @@ class AppPreferences(private val context: Context) {
             if (expectedToken != null && p[Keys.AUTH_TOKEN] != expectedToken) return@edit
             if (serverUrl != null) {
                 val normalized = DengyeApiClient.normalizeBaseUrl(serverUrl)
-                if (!ServerAddressPolicy.canSaveAddress(p[Keys.SERVER_BASE_URL], !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) return@edit
+                if (!ServerAddressPolicy.canSaveAddress(effectiveServerAddress(p), !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) return@edit
                 p[Keys.SERVER_BASE_URL] = normalized
+            } else if (p[Keys.SERVER_BASE_URL] == null) {
+                p[Keys.SERVER_BASE_URL] = effectiveServerAddress(p)
             }
             p[Keys.AUTH_TOKEN] = token
             p[Keys.CURRENT_USER_ID] = userId

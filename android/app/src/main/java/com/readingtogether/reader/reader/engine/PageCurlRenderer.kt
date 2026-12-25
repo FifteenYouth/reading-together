@@ -478,7 +478,7 @@ object PageSheetRenderer {
 
         val serifType = ReaderTypefaceProvider.serifTypeface()
         val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
-        val quoteType = ReaderTypefaceProvider.quoteTypeface(context, typography)
+        val quoteType by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, typography) }
         val mutedArgb = typography.effectiveMutedColor.toArgb()
 
         // 自定义页眉
@@ -529,17 +529,21 @@ object PageSheetRenderer {
             color = paper.titleAccentColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = typography.fontSizeSp * 0.96f * scaledDensity
-            typeface = quoteType
-            color = typography.effectiveQuoteColor.toArgb()
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = typography.fontSizeSp * 0.96f * scaledDensity
+                typeface = quoteType
+                color = typography.effectiveQuoteColor.toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
-        val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = typography.fontSizeSp * 0.93f * scaledDensity
-            typeface = quoteType
-            color = typography.effectiveQuoteColor.toArgb()
-            textLocale = Locale.SIMPLIFIED_CHINESE
+        val attrPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = typography.fontSizeSp * 0.93f * scaledDensity
+                typeface = quoteType
+                color = typography.effectiveQuoteColor.toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
         val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL

@@ -57,6 +57,7 @@ fun SettingsScreen(
     val open: (SettingsPage) -> Unit = { pageName = it.name }
     val back: () -> Unit = { if (current == SettingsPage.ROOT) onBack() else open(SettingsPage.ROOT) }
     var server by rememberSaveable(state.serverBaseUrl) { mutableStateOf(state.serverBaseUrl) }
+    var manualServer by remember(current) { mutableStateOf(false) }
     var invite by remember(state.adminInviteCode) { mutableStateOf(state.adminInviteCode) }
     val admin = state.isCurrentUserAdmin
     // Do not query privileged configuration just because Settings was opened.
@@ -73,7 +74,7 @@ fun SettingsScreen(
             val d = if (targetState == SettingsPage.ROOT) -1 else 1
             (fadeIn() + slideInHorizontally { d * it / 5 }) togetherWith (fadeOut() + slideOutHorizontally { -d * it / 7 })
         }) { page ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp)) {
                 AccountTitle(page.title)
                 when (page) {
@@ -146,7 +147,12 @@ fun SettingsScreen(
                     SettingsPage.CLOUD -> {
                         val changed = DengyeApiClient.normalizeBaseUrl(server) != DengyeApiClient.normalizeBaseUrl(state.serverBaseUrl)
                         val signOutFirst = state.isCloudSignedIn && changed
-                        AccountGroup("连接") {
+                        AccountGroup {
+                            AccountRow("高级设置", "手动配置服务器", { manualServer = !manualServer }) {
+                                AccountCaption(if (manualServer) "收起" else "编辑")
+                            }
+                        }
+                        if (manualServer) AccountGroup("服务器连接") {
                             AccountField("服务器地址", server, { server = it }, "https://…", url = true)
                             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

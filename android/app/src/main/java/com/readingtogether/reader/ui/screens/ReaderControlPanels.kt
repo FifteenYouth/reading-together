@@ -43,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -547,7 +546,7 @@ fun ReaderStatsPanel(
     ReaderInspector("阅读统计", paper, hazeState, onDone) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(bookTitle, color = paper.mutedColor, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(formatReadableDuration(bookTotal), color = paper.textColor, fontFamily = FontFamily.Serif, fontSize = 31.sp,
+            Text(formatReadableDuration(bookTotal), color = paper.textColor, fontFamily = VresoSans, fontSize = 31.sp,
                 lineHeight = 38.sp, fontWeight = FontWeight.SemiBold)
             Text("本书累计阅读", color = paper.mutedColor, fontSize = 13.sp)
         }

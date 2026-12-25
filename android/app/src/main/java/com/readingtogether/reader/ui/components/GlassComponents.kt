@@ -6,6 +6,11 @@ import android.graphics.BitmapFactory
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
+import android.view.WindowManager
+import android.view.View
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import java.util.function.Consumer
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -35,6 +40,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -67,6 +73,7 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -94,7 +101,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -113,6 +119,10 @@ import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import com.readingtogether.reader.ui.theme.dengyeGlassHazeStyle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.MochiGlassSurface
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
 
 /** A quiet reading ground. Movement and specular highlights belong to floating controls, not the paper. */
 @Composable
@@ -142,6 +152,95 @@ fun rememberGlassRimBrush(): Brush {
                 0.68f to Color(0xFF221E1A).copy(alpha = 0.06f),
                 1f to Color.White.copy(alpha = 0.52f)
             )
+        }
+    }
+}
+
+/**
+ * Rounded, optically sampled surface. Capture the scrolling page in a separate
+ * sibling with mochiBackdropSource; never capture a subtree with its own glass.
+ * The older/platform-disabled path has the same radius and opaque legible ink.
+ */
+@Composable
+fun GlassPanel(
+    modifier: Modifier = Modifier,
+    radius: Dp = 24.dp,
+    backdrop: MochiBackdrop? = null,
+    strong: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val c = LocalDengyeColors.current
+    val shape = RoundedCornerShape(radius)
+    val material = remember(c, strong) {
+        MochiGlass(
+            style = if (strong) MochiGlassStyle.Thick else MochiGlassStyle.Regular,
+            adaptive = false,
+            tint = c.bgSolid.copy(alpha = if (strong) 0.24f else 0.07f),
+            fallback = c.bgSolid
+        )
+    }
+    if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        MochiGlassSurface(modifier = modifier, material = material, backdrop = backdrop,
+            cornerRadius = radius, contentAlignment = Alignment.TopStart, content = content)
+    } else {
+        Box(modifier.clip(shape).background(c.bgSolid).border(.7.dp, rememberGlassRimBrush(), shape),
+            contentAlignment = Alignment.TopStart, content = content)
+    }
+}
+
+/** Enable Android's actual cross-window blur when supported; keep the dialog
+ * completely opaque when the compositor disables blur (older devices, battery saver).
+ * Material3 continues to own modality, focus, drag, keyboard, and Back.
+ */
+@Composable
+private fun DialogGlassEnvironment(onAvailable: (Boolean) -> Unit) {
+    val view = LocalView.current
+    val radius = with(LocalDensity.current) { 26.dp.roundToPx() }
+    val onChange by rememberUpdatedState(onAvailable)
+    val window = remember(view) {
+        generateSequence(view) { it.parent as? View }.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
+    }
+    DisposableEffect(window, radius) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || window == null) {
+            onChange(false)
+            onDispose { }
+        } else {
+            val wm = view.context.getSystemService(WindowManager::class.java)
+            if (wm == null) {
+                onChange(false)
+                onDispose { }
+            } else {
+                val listener = Consumer<Boolean> { enabled ->
+                    if (view.isAttachedToWindow) {
+                        try {
+                            val params = window.attributes
+                            if (enabled) {
+                                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                                params.setBlurBehindRadius(radius)
+                            } else {
+                                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                                params.setBlurBehindRadius(0)
+                            }
+                            window.attributes = params
+                            onChange(enabled)
+                        } catch (_: RuntimeException) {
+                            // Vendor compositor/window failure is an opaque sheet, never an app failure.
+                            onChange(false)
+                        }
+                    }
+                }
+                val registered = try {
+                    wm.addCrossWindowBlurEnabledListener(view.context.mainExecutor, listener)
+                    true
+                } catch (_: RuntimeException) {
+                    onChange(false)
+                    false
+                }
+                onDispose {
+                    if (registered) runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+                    runCatching { window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND) }
+                }
+            }
         }
     }
 }
@@ -480,7 +579,7 @@ fun LiteraryBookCover(
                         color = ink.copy(alpha = 0.80f),
                         fontSize = 11.sp,
                         lineHeight = 11.5.sp,
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = VresoSans,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -510,18 +609,21 @@ fun GlassOverlaySheet(
     if (!visible) return
     val colors = LocalDengyeColors.current
     val dismissEnabled by rememberUpdatedState(canDismiss)
+    var hasLiveWindowBlur by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = { if (dismissEnabled) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
             it != SheetValue.Hidden || dismissEnabled
         }),
-        containerColor = colors.bgSolid, contentColor = colors.text, scrimColor = colors.scrim,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = colors.bgSolid.copy(alpha = if (hasLiveWindowBlur) .87f else 1f),
+        contentColor = colors.text, scrimColor = colors.scrim,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.track) }
     ) {
+        DialogGlassEnvironment { hasLiveWindowBlur = it }
         Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), color = colors.text, fontFamily = FontFamily.Serif,
+            Text(title, Modifier.weight(1f), color = colors.text, fontFamily = VresoSans,
                 fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 29.sp)
             TextButton(onClick = onDismiss, enabled = canDismiss) { Text("关闭", color = if (canDismiss) colors.accent else colors.text3) }
         }

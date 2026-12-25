@@ -72,7 +72,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -288,7 +287,7 @@ fun NoteComposerSheet(
     ReaderModal(title, paper, hazeState, onDismiss) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             ReaderIconAction("关闭", onDismiss) { CloseIcon(tint = paper.mutedColor, size = 17.dp) }
-            Text(title, Modifier.weight(1f).semantics { heading() }, color = paper.textColor, fontFamily = FontFamily.Serif,
+            Text(title, Modifier.weight(1f).semantics { heading() }, color = paper.textColor, fontFamily = VresoSans,
                 fontSize = 22.sp, fontWeight = FontWeight.Medium)
             ReaderTextAction("保存", paper, { onSave(note.trim(), color, style) })
         }
@@ -409,7 +408,7 @@ fun ReaderSearchSheet(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(hit.chapterTitle, color = paper.mutedColor, fontSize = 12.sp)
-                            Text(annotated, color = paper.textColor, fontSize = 14.sp, lineHeight = 23.sp, fontFamily = FontFamily.Serif, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(annotated, color = paper.textColor, fontSize = 14.sp, lineHeight = 23.sp, fontFamily = VresoSans, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.fillMaxWidth())
                     }
@@ -547,7 +546,7 @@ fun ReaderLibraryDrawer(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(doc.title, color = paper.textColor, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                        fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
                     Text(listOf(doc.author, "${doc.chapters.size} 章").filter(String::isNotBlank).joinToString(" · "), color = paper.mutedColor, fontSize = 13.sp)
                 }
                 ReaderIconAction("搜索本书", onSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
@@ -742,7 +741,7 @@ fun ReaderLibraryDrawer(
                                 }
                                 Row(modifier = Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(Modifier.width(2.2.dp).fillMaxHeight().clip(CircleShape).background(c))
-                                    Text(ann.quoteText, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(ann.quoteText, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 }
                                 if (ann.noteText.isNotBlank()) {
                                     Text(ann.noteText, color = c, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -904,7 +903,7 @@ fun ReaderLibraryDrawer(
                                         TrashIcon(tint = paper.mutedColor, size = 14.dp)
                                     }
                                 }
-                                Text(bm.excerpt, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(bm.excerpt, color = paper.textColor, fontSize = 15.sp, lineHeight = 23.sp, fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = paper.dividerColor, modifier = Modifier.padding(horizontal = 18.dp))
                         }

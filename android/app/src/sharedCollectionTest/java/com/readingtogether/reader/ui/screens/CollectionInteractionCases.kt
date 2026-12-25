@@ -131,6 +131,86 @@ abstract class CollectionInteractionCases {
         screen.runOnIdle { assertEquals("all", state.shelfFilter) }
     }
 
+    @Test fun nestedDetailContentsExpandIndependentlyAndRememberChildState() {
+        var read: Int? = null
+        val chapters = listOf(
+            ChapterPreview("第一卷", 0, 0, 0, true),
+            ChapterPreview("第一部", 0, 1, 0, true),
+            ChapterPreview("甲章", 2, 2, 3),
+            ChapterPreview("乙章", 0, 2, 4),
+            ChapterPreview("第二部", 0, 1, 0, true),
+            ChapterPreview("丙章", 0, 2, 5),
+            ChapterPreview("第二卷", 0, 0, 0, true),
+            ChapterPreview("末章", 0, 1, 6)
+        )
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                BookDetailScreen(local, false, false, chaptersPreview = chapters,
+                    onBack = {}, onToggleIntro = {}, onToggleShelf = {}, onSyncWeRead = {}, onOpenScraper = {},
+                    onStartRead = { read = it })
+            }
+        }
+        val list = screen.onNodeWithTag("book-detail-content")
+        fun toggle(title: String, expand: Boolean) {
+            val label = (if (expand) "展开：" else "收起：") + title
+            list.performScrollToNode(hasContentDescription(label))
+            screen.onNodeWithContentDescription(label).performClick()
+        }
+        list.performScrollToNode(hasText("第一卷"))
+        list.performScrollToNode(hasText("第二卷"))
+        screen.onNodeWithText("第一部").assertDoesNotExist()
+        screen.onNodeWithText("甲章").assertDoesNotExist()
+        screen.onNodeWithText("末章").assertDoesNotExist()
+        toggle("第一卷", true)
+        list.performScrollToNode(hasText("第一部"))
+        screen.onNodeWithText("甲章").assertDoesNotExist()
+        toggle("第一部", true)
+        list.performScrollToNode(hasText("甲章"))
+        screen.onNodeWithText("甲章").assertIsDisplayed()
+        screen.onNodeWithText("丙章").assertDoesNotExist()
+        toggle("第一卷", false)
+        screen.onNodeWithText("第一部").assertDoesNotExist()
+        screen.onNodeWithText("甲章").assertDoesNotExist()
+        toggle("第二卷", true)
+        list.performScrollToNode(hasText("末章"))
+        screen.onNodeWithText("末章").assertIsDisplayed()
+        toggle("第一卷", true)
+        list.performScrollToNode(hasText("甲章"))
+        screen.onNodeWithText("甲章").assertIsDisplayed().performClick()
+        screen.runOnIdle { assertEquals(3, read) }
+    }
+
+    @Test fun completedBookRestartsFromFirstChapterAndPreparingDisablesRepeatOpen() {
+        var target: Int? = null
+        var preparing by mutableStateOf(false)
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                BookDetailScreen(shared.copy(progress = 100f, currentChapter = 12), false, false,
+                    onBack = {}, onToggleIntro = {}, onToggleShelf = {}, onSyncWeRead = {}, onOpenScraper = {},
+                    onStartRead = { target = it; preparing = true }, isPreparingBook = preparing)
+            }
+        }
+        screen.onNodeWithText("重读此书").performClick()
+        screen.runOnIdle { assertEquals(0, target) }
+        screen.onNodeWithText("正在准备正文…").assertIsNotEnabled()
+    }
+
+    @Test fun remoteBookMissingBodyDisplaysDownloadGuidanceInsteadOfFalseChapter() {
+        var read = false
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                BookDetailScreen(shared, false, false,
+                    chaptersPreview = emptyList(),
+                    onBack = {}, onToggleIntro = {}, onToggleShelf = {}, onSyncWeRead = {}, onOpenScraper = {},
+                    onStartRead = { read = true })
+            }
+        }
+        screen.onNodeWithTag("book-detail-content").performScrollToNode(hasText("尚未下载正文"))
+        screen.onNodeWithText("暂无本地正文").assertDoesNotExist()
+        screen.onNodeWithText("开始阅读").assertIsDisplayed().performClick()
+        screen.runOnIdle { assertEquals(true, read) }
+    }
+
     @Test fun privateDetailKeepsReadActionVisibleAndGatesOnlineLookupBehindExplicitConsent() {
         var read = "none"
         var lookup = 0
@@ -143,7 +223,12 @@ abstract class CollectionInteractionCases {
             }
         }
         screen.onNodeWithText("共读").assertDoesNotExist()
-        screen.onNodeWithText("第一章").performScrollTo().performClick()
+        val detail = screen.onNodeWithTag("book-detail-content")
+        detail.performScrollToNode(hasText("上篇"))
+        screen.onNodeWithText("第一章").assertDoesNotExist()
+        screen.onNodeWithContentDescription("展开：上篇").performClick()
+        detail.performScrollToNode(hasText("第一章"))
+        screen.onNodeWithText("第一章").performClick()
         screen.runOnIdle { assertEquals("0", read) }
         screen.onNodeWithText("开始阅读").assertIsDisplayed().performClick()
         screen.runOnIdle { assertEquals("resume", read) }

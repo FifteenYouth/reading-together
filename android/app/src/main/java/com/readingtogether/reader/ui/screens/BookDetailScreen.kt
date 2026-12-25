@@ -31,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,10 +41,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,9 +65,13 @@ import com.readingtogether.reader.ui.components.BackIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.DengyeUserAvatar
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
+import com.readingtogether.reader.ui.components.GlassPanel
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import com.readingtogether.reader.ui.components.LiteraryBookCover
 import com.readingtogether.reader.ui.components.MoreDotsIcon
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
+import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,7 +100,10 @@ fun BookDetailScreen(
     onOpenWeReadImport: () -> Unit = {},
     onOpenScraper: () -> Unit,
     onOpenAdminManage: () -> Unit = {},
-    onStartRead: (chapterIndex: Int?) -> Unit
+    onStartRead: (chapterIndex: Int?) -> Unit,
+    isPreparingBook: Boolean = false,
+    documentUnavailable: Boolean = false,
+    isLoadingChapters: Boolean = false
 ) {
     val c = LocalDengyeColors.current
     val privateBook = book.isPrivateImport
@@ -105,42 +112,35 @@ fun BookDetailScreen(
     var section by rememberSaveable(book.id) { mutableStateOf("contents") }
     var more by remember(book.id) { mutableStateOf(false) }
     var confirm by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
-    val collapsed = remember(book.id) { mutableStateMapOf<Int, Boolean>() }
+    // Every parent starts closed. Reopening a parent preserves its nested expansion choices.
+    // An ArrayList of integer row indexes survives device recreation via rememberSaveable.
+    var expanded by rememberSaveable(book.id) { mutableStateOf(arrayListOf<Int>()) }
+    val toggleParent: (Int) -> Unit = { index ->
+        expanded = ArrayList(if (index in expanded) expanded.filterNot { it == index } else expanded + index)
+    }
+    val backdrop = rememberMochiBackdrop(c.bg)
     val parents = remember(chaptersPreview) { chaptersPreview.indices.filter { i ->
         i < chaptersPreview.lastIndex && chaptersPreview[i + 1].depth > chaptersPreview[i].depth
     }.toSet() }
-    val visibleNodes = remember(chaptersPreview, collapsed.toMap()) {
+    val visibleNodes = remember(chaptersPreview, expanded) {
         buildList {
             var hiddenBelow: Int? = null
             for (i in chaptersPreview.indices) {
                 val depth = chaptersPreview[i].depth
                 if (hiddenBelow?.let { depth > it } == true) continue
-                hiddenBelow = if (i in parents && collapsed[i] == true) depth else null
+                hiddenBelow = if (i in parents && i !in expanded) depth else null
                 add(i)
             }
         }
     }
-    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            CollectionIconButton("返回", onBack) { BackIcon(c.text, 21.dp) }
-            Text(if (privateBook) "本机藏书" else "书目详情", Modifier.weight(1f), color = c.text2,
-                fontSize = 14.sp, textAlign = TextAlign.Center)
-            Box {
-                CollectionIconButton("更多书目操作", { more = true }) { MoreDotsIcon(c.text, size = 22.dp) }
-                DropdownMenu(more, { more = false }, containerColor = c.bgSolid) {
-                    if (book.inShelf || isHiddenFromShelf) DropdownMenuItem(
-                        text = { Text(if (isHiddenFromShelf) "恢复在书架显示" else "隐藏这本书", color = c.text) },
-                        onClick = { more = false; onToggleHideBook() })
-                    DropdownMenuItem(text = { Text("在线查找书目信息…", color = c.text) },
-                        onClick = { more = false; if (privateBook) confirm = "metadata" else onOpenScraper() })
-                    if (privateBook || isAdmin) DropdownMenuItem(text = { Text(if (privateBook) "编辑本地书目" else "管理书目", color = c.text) },
-                        onClick = { more = false; onOpenAdminManage() })
-                }
-            }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 22.dp)) {
+    Box(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
+        LazyColumn(
+            Modifier.fillMaxSize().background(c.bg).mochiBackdropSource(backdrop).testTag("book-detail-content"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 78.dp, bottom = 124.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
             item("book") {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                BoxWithConstraints(Modifier.fillMaxWidth().collectionPanel(26).padding(16.dp)) {
                     val narrow = maxWidth < 275.dp || LocalDensity.current.fontScale > 1.45f
                     val cover: @Composable () -> Unit = {
                         LiteraryBookCover(book, titleSize = 16.sp, showAuthor = false, showKicker = false, showCoreadBadge = false,
@@ -148,7 +148,7 @@ fun BookDetailScreen(
                     }
                     val identity: @Composable () -> Unit = {
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text(book.title, Modifier.semantics { heading() }, color = c.text, fontFamily = FontFamily.Serif,
+                            Text(book.title, Modifier.semantics { heading() }, color = c.text, fontFamily = VresoSans,
                                 fontSize = 26.sp, lineHeight = 33.sp, fontWeight = FontWeight.SemiBold)
                             val byline = listOf(book.author, book.translator.takeIf(String::isNotBlank)?.let { "${it} 译" }.orEmpty())
                                 .filter(String::isNotBlank).joinToString("  /  ")
@@ -166,17 +166,22 @@ fun BookDetailScreen(
                     }
                 }
             }
-            item("about") {
-                if (introExpanded) Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (book.intro.isNotBlank()) Text(book.intro, color = c.text, fontSize = 16.sp, lineHeight = 25.sp)
-                    if (book.publisher.isNotBlank()) Text("出版社  ${book.publisher}", color = c.text2, fontSize = 14.sp)
+            if (book.intro.isNotBlank() || book.publisher.isNotBlank()) item("about") {
+                Column(Modifier.fillMaxWidth().collectionPanel().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    if (introExpanded) Column(Modifier.padding(horizontal = 2.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (book.intro.isNotBlank()) Text(book.intro, color = c.text, fontSize = 16.sp, lineHeight = 25.sp)
+                        if (book.publisher.isNotBlank()) Text("出版社  ${book.publisher}", color = c.text2, fontSize = 14.sp)
+                    }
+                    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onToggleIntro).heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (introExpanded) "收起书籍资料" else "展开书籍资料", Modifier.weight(1f), color = c.text, fontSize = 14.sp)
+                        Text(if (introExpanded) "⌃" else "⌄", color = c.text2, fontSize = 18.sp)
+                    }
                 }
-                if (book.intro.isNotBlank() || book.publisher.isNotBlank())
-                    CollectionAction(if (introExpanded) "收起书籍资料" else "展开书籍资料", onToggleIntro)
             }
             item("stats") {
-                HorizontalDivider(color = c.divider, thickness = .5.dp)
-                Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().collectionPanel().padding(vertical = 16.dp, horizontal = 17.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DetailMetric("我的进度", "${book.progress.toInt().coerceIn(0,100)}%", Modifier.weight(1f))
                     DetailMetric("篇幅", book.words.ifBlank { "未知" }, Modifier.weight(1f))
                     DetailMetric("章节", book.chapterCount.takeIf { it > 0 }?.toString() ?: "未知", Modifier.weight(1f))
@@ -185,16 +190,30 @@ fun BookDetailScreen(
             item("sections") { CollectionTabs(sections, section) { section = it } }
             when (section) {
                 "contents" -> {
-                    if (visibleNodes.isEmpty()) item("noToc") { CollectionEmpty("暂无目录", "可用底部的阅读按钮打开正文。") }
+                    if (visibleNodes.isEmpty()) item("noToc") {
+                        when {
+                            isLoadingChapters -> Row(Modifier.fillMaxWidth().collectionPanel().padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
+                                Text("正在读取目录…", color = c.text2, fontSize = 14.sp)
+                            }
+                            book.localFilePath == null && !privateBook && book.isRemoteBook -> CollectionEmpty(
+                                "尚未下载正文", "此书的封面和阅读进度可离线查看。联网后，点击下方阅读按钮即可下载正文和目录。"
+                            )
+                            documentUnavailable -> CollectionEmpty("正文不可用", "文件可能已移动或损坏。可回到书架重新导入源文件，或检查书籍是否已下载。")
+                            else -> CollectionEmpty("暂无目录", "可用底部的阅读按钮打开正文。")
+                        }
+                    }
                     items(visibleNodes, key = { "chapter:$it" }) { i ->
                         val ch = chaptersPreview[i]
                         val parent = i in parents
-                        val isCollapsed = collapsed[i] == true
-                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                            if (ch.isSectionOnly && parent) collapsed[i] = !isCollapsed else onStartRead(ch.chapterIndex.coerceAtLeast(0))
-                        }.heightIn(min = 49.dp).padding(start = (ch.depth.coerceIn(0,3) * 12).dp), verticalAlignment = Alignment.CenterVertically,
+                        val isCollapsed = i !in expanded
+                        Row(Modifier.fillMaxWidth().collectionPanel(16).clickable(enabled = !isPreparingBook || ch.isSectionOnly, role = Role.Button) {
+                            if (ch.isSectionOnly && parent) toggleParent(i) else onStartRead(ch.chapterIndex.coerceAtLeast(0))
+                        }.then(if (parent) Modifier.semantics { stateDescription = if (isCollapsed) "已收起" else "已展开" } else Modifier)
+                            .heightIn(min = 48.dp).padding(start = (8 + ch.depth.coerceIn(0,3) * 12).dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (parent) CollectionIconButton(if (isCollapsed) "展开：${ch.title}" else "收起：${ch.title}", { collapsed[i] = !isCollapsed }) {
+                            if (parent) CollectionIconButton(if (isCollapsed) "展开：${ch.title}" else "收起：${ch.title}", { toggleParent(i) }) {
                                 Text(if (isCollapsed) "▸" else "▾", color = c.text2, fontSize = 15.sp)
                             }
                             Text(ch.title, Modifier.weight(1f).padding(vertical = 8.dp), color = c.text,
@@ -202,14 +221,13 @@ fun BookDetailScreen(
                                 fontWeight = if (parent) FontWeight.Medium else FontWeight.Normal)
                             if (ch.noteCount > 0) Text("${ch.noteCount} 条批注", color = c.text2, fontSize = 12.sp)
                         }
-                        HorizontalDivider(color = c.divider, thickness = .5.dp)
                     }
                 }
                 "journal" -> item("journal") {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.fillMaxWidth().collectionPanel(24).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("本书阅读时长", color = c.text2, fontSize = 14.sp)
                         Text(formatBookDurationLong(bookStatSummary.bookLocalSeconds + bookStatSummary.bookWeReadSeconds),
-                            color = c.text, fontFamily = FontFamily.Serif, fontSize = 26.sp)
+                            color = c.text, fontFamily = VresoSans, fontSize = 26.sp)
                         Text("本机 ${formatBookDurationShort(bookStatSummary.bookLocalSeconds)} · 微信 ${formatBookDurationShort(bookStatSummary.bookWeReadSeconds)}",
                             color = c.text2, fontSize = 14.sp)
                         Text("我的划线 ${personalAnnotations.size} 条 · 其中 ${personalAnnotations.count { it.isFromWeRead }} 条来自微信读书",
@@ -223,7 +241,7 @@ fun BookDetailScreen(
                 }
                 "rounds" -> {
                     item("roundHeading") {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(Modifier.fillMaxWidth().collectionPanel().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             CollectionAction("发起一轮共读", onOpenStartCoRead, filled = true)
                             if (coReadAnnotations.isNotEmpty()) {
                                 val matches = remember(coReadAnnotations, personalAnnotations) {
@@ -240,7 +258,7 @@ fun BookDetailScreen(
                             val f = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
                             f.format(Date(round.startedAt)) + (round.finishedAt?.let { " 至 ${f.format(Date(it))}" } ?: " 发起")
                         }
-                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenRoundDetail(round.id) }.padding(vertical = 12.dp),
+                        Row(Modifier.fillMaxWidth().collectionPanel(20).clickable(role = Role.Button) { onOpenRoundDetail(round.id) }.padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             DengyeUserAvatar(initial = round.initiatorInitial, fallbackColor = c.friend, localPath = round.initiatorLocalAvatarPath,
                                 avatarUrl = round.initiatorAvatarUrl, size = 34.dp)
@@ -253,18 +271,44 @@ fun BookDetailScreen(
                             if (round.isActive && !round.hasMeJoined) CollectionAction("加入", { onJoinCoReadRound(round.id) }, filled = true)
                             else ChevronRightIcon(c.text2)
                         }
-                        HorizontalDivider(color = c.divider, thickness = .5.dp)
                     }
                 }
             }
         }
-        HorizontalDivider(color = c.divider, thickness = .5.dp)
-        Row(Modifier.fillMaxWidth().background(c.bgSolid).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 9.dp),
+        GlassPanel(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            radius = 32.dp, backdrop = backdrop, strong = true) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            CollectionIconButton("返回", onBack) { BackIcon(c.text, 21.dp) }
+            Text(if (privateBook) "本机藏书" else "书目详情", Modifier.weight(1f), color = c.text2,
+                fontSize = 14.sp, textAlign = TextAlign.Center)
+            Box {
+                CollectionIconButton("更多书目操作", { more = true }) { MoreDotsIcon(c.text, size = 22.dp) }
+                DropdownMenu(more, { more = false }, containerColor = c.bgSolid) {
+                    if (book.inShelf || isHiddenFromShelf) DropdownMenuItem(
+                        text = { Text(if (isHiddenFromShelf) "恢复在书架显示" else "隐藏这本书", color = c.text) },
+                        onClick = { more = false; onToggleHideBook() })
+                    DropdownMenuItem(text = { Text("在线查找书目信息…", color = c.text) },
+                        onClick = { more = false; if (privateBook) confirm = "metadata" else onOpenScraper() })
+                    if (privateBook || isAdmin) DropdownMenuItem(text = { Text(if (privateBook) "编辑本地书目" else "管理书目", color = c.text) },
+                        onClick = { more = false; onOpenAdminManage() })
+                }
+            }
+        }
+        }
+        GlassPanel(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            radius = 34.dp, backdrop = backdrop, strong = true) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CollectionAction(if (book.inShelf) "已在书架" else "加入书架",
                 { if (book.inShelf) confirm = "remove" else onToggleShelf() }, Modifier.weight(1f), filled = true)
-            CollectionAction(when { book.progress >= 100 -> "重读此书"; book.progress > 0 -> "继续阅读"; else -> "开始阅读" },
-                { onStartRead(null) }, Modifier.weight(1.25f), primary = true)
+            CollectionAction(when {
+                isPreparingBook -> "正在准备正文…"
+                book.progress >= 100 -> "重读此书"
+                book.progress > 0 -> "继续阅读"
+                else -> "开始阅读"
+            }, { onStartRead(if (book.progress >= 100f) 0 else null) }, Modifier.weight(1.25f),
+                primary = true, enabled = !isPreparingBook)
+        }
         }
     }
     val action = confirm
@@ -404,10 +448,10 @@ private fun VersionRow(title: String, byline: String, cover: String, summary: St
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.width(45.dp).aspectRatio(.69f).clip(RoundedCornerShape(3.dp)).background(c.chipBg), contentAlignment = Alignment.Center) {
             thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                ?: Text(title.take(1), color = c.text2, fontFamily = FontFamily.Serif, fontSize = 17.sp)
+                ?: Text(title.take(1), color = c.text2, fontFamily = VresoSans, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title.ifBlank { "未命名书目" }, color = c.text, fontFamily = FontFamily.Serif, fontSize = 16.sp, lineHeight = 21.sp,
+            Text(title.ifBlank { "未命名书目" }, color = c.text, fontFamily = VresoSans, fontSize = 16.sp, lineHeight = 21.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (byline.isNotBlank()) Text(byline, color = c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (summary.isNotBlank()) Text(summary, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -433,7 +477,7 @@ fun StartCoReadSheet(
     var title by rememberSaveable(visible, bookTitle, nextRoundNumber) { mutableStateOf("第 ${nextRoundNumber} 次共读") }
 
     GlassOverlaySheet(visible = visible, title = "发起共读", hazeState = hazeState, onDismiss = onDismiss) {
-        Text(bookTitle, color = colors.text, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
+        Text(bookTitle, color = colors.text, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
         Text("其他书友能看到这轮共读并加入。", color = colors.text2, fontSize = 14.sp, lineHeight = 21.sp)
         SheetField("共读名称", title, "输入本轮共读名称", { title = it })
         CollectionAction("发起共读", { onConfirm(title.trim()) }, Modifier.fillMaxWidth(), primary = true, enabled = title.isNotBlank())

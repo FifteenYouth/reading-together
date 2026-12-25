@@ -8,7 +8,9 @@ import androidx.compose.material3.lightColorScheme as lightMaterialColors
 import androidx.compose.runtime.remember
 import ui.feice.mochi.theme.darkColorScheme as darkMochiColors
 import ui.feice.mochi.theme.lightColorScheme as lightMochiColors
-import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.MochiHostTheme
+import ui.feice.mochi.theme.defaultShapes
+import ui.feice.mochi.theme.defaultTextStyles
 import ui.feice.mochi.theme.MochiMaterials
 import ui.feice.mochi.theme.MochiGlass
 import androidx.compose.runtime.Composable
@@ -230,8 +232,12 @@ fun DengyeTheme(
             surfaceContainer = colors.bgSolid, surfaceContainerHigh = colors.bgSolid,
             outlineVariant = colors.divider, surfaceTint = Color.Transparent)
     }
-    MochiTheme(colors = mochi, materials = remember { MochiMaterials(bar = MochiGlass(adaptive = false)) },
-        systemBarAppearance = false) {
+    // MainActivity owns the window, insets, refresh rate and system bars. The
+    // library's host theme retains its real materials/shaders without starting
+    // the optional HardwareRenderer/ImageReader warm-up on the reader's first frame.
+    MochiHostTheme(colors = mochi, textStyles = defaultTextStyles(), shapes = defaultShapes(),
+        materials = remember { MochiMaterials(bar = MochiGlass(adaptive = false)) },
+        textStyle = TextStyle(fontFamily = VresoSans, letterSpacing = 0.sp)) {
         MaterialTheme(colorScheme = palette, typography = VresoMaterialTypography) {
             CompositionLocalProvider(LocalDengyeColors provides colors,
                 LocalTextStyle provides TextStyle(fontFamily = VresoSans, letterSpacing = 0.sp), content = content)

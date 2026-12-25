@@ -9,7 +9,11 @@ import java.net.SocketException
 import kotlin.concurrent.thread
 
 /** A tiny loopback fixture for the client's GET / fixed-length JSON and multipart requests. */
-internal class LoopbackJsonServer(answer: (Call) -> Pair<Int, String>) : Closeable {
+internal class LoopbackJsonServer(
+    binaryAnswer: ((Call) -> BinaryResponse?)? = null,
+    answer: (Call) -> Pair<Int, String>
+) : Closeable {
+    data class BinaryResponse(val status: Int, val mime: String, val bytes: ByteArray, val declaredLength: Int = bytes.size)
     data class Call(val method: String, val path: String, val hasAuthorization: Boolean, val body: ByteArray)
 
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -43,13 +47,15 @@ internal class LoopbackJsonServer(answer: (Call) -> Pair<Int, String>) : Closeab
                 }
                 require(length in 0..1_048_576)
                 val body = ByteArray(length).also(input::readFully)
-                val (status, json) = answer(Call(first[0], first[1].substringBefore('?'), hasAuth, body))
-                val data = json.encodeToByteArray()
-                val reason = if (status == 200) "OK" else "Unavailable"
-                val head = "HTTP/1.1 $status $reason\r\nContent-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: ${data.size}\r\nConnection: close\r\n\r\n"
+                val call = Call(first[0], first[1].substringBefore('?'), hasAuth, body)
+                val response = binaryAnswer?.invoke(call) ?: answer(call).let { (status, json) ->
+                    BinaryResponse(status, "application/json; charset=utf-8", json.encodeToByteArray())
+                }
+                val reason = if (response.status == 200) "OK" else "Unavailable"
+                val head = "HTTP/1.1 ${response.status} $reason\r\nContent-Type: ${response.mime}\r\n" +
+                    "Content-Length: ${response.declaredLength}\r\nConnection: close\r\n\r\n"
                 client.getOutputStream().buffered().use { out ->
-                    out.write(head.encodeToByteArray()); out.write(data)
+                    out.write(head.encodeToByteArray()); out.write(response.bytes)
                 }
             }
         } catch (e: SocketException) {

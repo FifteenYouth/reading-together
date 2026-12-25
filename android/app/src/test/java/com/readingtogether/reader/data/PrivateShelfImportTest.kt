@@ -234,6 +234,94 @@ class PrivateShelfImportTest {
         }
     }
 
+    @Test fun completedRemoteBookValidatesDownloadBeforeReopeningAndCanRecoverLostCache() {
+        val fixture = File(app.cacheDir, "remote.epub").also { epub(it, "云端真实测试正文。") }.readBytes()
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val authenticated = AtomicBoolean(false)
+        val responseMode = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = LoopbackJsonServer(binaryAnswer = { request ->
+            if (request.path != "/api/books/bk_read/file") null else {
+                attempts.incrementAndGet()
+                authenticated.set(request.hasAuthorization)
+                when (responseMode.get()) {
+                    0 -> LoopbackJsonServer.BinaryResponse(200, "application/epub+zip", fixture.take(20).toByteArray())
+                    1 -> LoopbackJsonServer.BinaryResponse(200, "application/epub+zip", byteArrayOf())
+                    2 -> LoopbackJsonServer.BinaryResponse(200, "text/html", "<html>login</html>".toByteArray())
+                    3 -> LoopbackJsonServer.BinaryResponse(404, "application/json", "{\"message\":\"文件不存在\"}".toByteArray())
+                    4 -> LoopbackJsonServer.BinaryResponse(200, "application/epub+zip", fixture)
+                    else -> error("unexpected mode")
+                }
+            }
+        }) { request ->
+            200 to when (request.path) {
+                "/api/auth/me" -> """{"user":{"id":"u","username":"u"}}"""
+                "/api/books" -> """{"books":[{"id":"bk_read","title":"测试远程书","author":"某作者","format":"EPUB","progress":100,"chapterCount":70,"currentChapter":69,"currentCharOffset":900,"inShelf":true,"hasFile":true,"fileUrl":"/api/books/bk_read/file"}]}"""
+                "/api/members" -> """{"members":[]}"""
+                "/api/stats/profile" -> """{"stats":{}}"""
+                "/api/coread/rounds" -> """{"rounds":[]}"""
+                else -> "{}"
+            }
+        }
+        val prefs = signedOutPreferences()
+        val vm = ReaderViewModel(app)
+        try {
+            runBlocking { prefs.saveAuthSession("test-download-token", "u", "u", "", "", "", false, serverUrl = server.url) }
+            until { !vm.uiState.value.isSyncingCloud && vm.uiState.value.catalogBooks.any { it.id == "bk_read" } }
+            vm.openDetail("bk_read")
+            val directory = File(app.filesDir, "dengye_books/bk_read")
+            for (mode in 0..3) {
+                responseMode.set(mode)
+                vm.openReader("bk_read", 0)
+                until { vm.uiState.value.preparingReaderBookId == null && attempts.get() == mode + 1 }
+                assertNull(vm.uiState.value.activeReaderBook)
+                assertNull(vm.uiState.value.detailBook!!.localFilePath)
+                assertEquals(100f, vm.uiState.value.detailBook!!.progress, 0f)
+                assertEquals(69, vm.uiState.value.detailBook!!.currentChapter)
+                assertTrue(vm.uiState.value.toastMessage.orEmpty().contains("无法打开正文"))
+                assertTrue(directory.listFiles().orEmpty().none { it.name.startsWith("download_") || it.name == "book.epub" })
+            }
+            responseMode.set(4)
+            vm.openReader("bk_read", 0)
+            until { vm.uiState.value.preparingReaderBookId == null && vm.uiState.value.activeReaderBook != null }
+            assertTrue(authenticated.get())
+            assertEquals(0, vm.uiState.value.activeReaderChapterIndex)
+            val loaded = vm.uiState.value.activeReaderBook!!
+            assertTrue(loaded.isRemoteBook && !loaded.isPrivateImport)
+            assertEquals(1, loaded.chapterCount)
+            assertEquals(100f, loaded.progress, 0f) // only actual reading may change it
+            val parsed = runBlocking { vm.bookRepository.loadDocument(loaded) }
+            assertTrue(parsed.chapters.flatMap { it.blocks }.filterIsInstance<com.readingtogether.reader.reader.parser.ReaderBlock.Paragraph>()
+                .any { it.text.contains("云端真实测试正文") })
+            assertArrayEquals(fixture, File(loaded.localFilePath!!).readBytes())
+            vm.closeReader()
+            vm.openReader("bk_read")
+            until { vm.uiState.value.preparingReaderBookId == null && vm.uiState.value.activeReaderBook != null }
+            assertEquals(5, attempts.get()) // cached reopening does not download
+            vm.closeReader()
+            assertTrue(File(loaded.localFilePath!!).delete())
+            vm.openReader("bk_read", 0)
+            until { vm.uiState.value.preparingReaderBookId == null && vm.uiState.value.activeReaderBook != null && attempts.get() == 6 }
+            assertArrayEquals(fixture, File(vm.uiState.value.activeReaderBook!!.localFilePath!!).readBytes())
+            assertEquals(listOf("book.epub"), directory.listFiles().orEmpty().map { it.name })
+        } finally {
+            vm.viewModelScope.cancel()
+            server.close()
+        }
+    }
+
+    @Test fun defaultAddressIsConfiguredButExplicitlyOfflineAndCustomSettingsRemainIntact() {
+        assertEquals("http://124.222.81.154:8787", StoredPrefs().serverBaseUrl)
+        assertEquals(StoredPrefs.DEFAULT_SERVER_BASE_URL, ReaderUiState().serverBaseUrl)
+        val prefs = signedOutPreferences()
+        runBlocking {
+            assertEquals("", prefs.prefsFlow.first().serverBaseUrl)
+            assertTrue(prefs.setServerBaseUrl("http://127.0.0.1:55555"))
+            assertEquals("http://127.0.0.1:55555", prefs.prefsFlow.first().serverBaseUrl)
+            assertTrue(prefs.setServerBaseUrl(""))
+            assertEquals("", prefs.prefsFlow.first().serverBaseUrl)
+        }
+    }
+
     @Test fun signedInReadsAndSameTitleCloudSyncNeverPublishPrivateData() {
         val requests = CopyOnWriteArrayList<String>()
         val acceptUpload = AtomicBoolean(false)

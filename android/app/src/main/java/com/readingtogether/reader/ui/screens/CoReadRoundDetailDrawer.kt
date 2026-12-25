@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +31,7 @@ import com.readingtogether.reader.data.rangesOverlap
 import com.readingtogether.reader.ui.components.DengyeUserAvatar
 import com.readingtogether.reader.ui.components.LiteraryBookCover
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
+import com.readingtogether.reader.ui.theme.VresoSans
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +51,7 @@ fun CoReadRoundDetailDrawer(
         val round = allRounds.find { it.id == selectedRoundId } ?: allRounds.firstOrNull { it.isActive } ?: allRounds.firstOrNull()
         if (round == null) {
             AccountPage(onBack = onDismiss) {
-                Column(Modifier.padding(22.dp)) { AccountTitle("共读", "这本书还没有共读轮次。") }
+                Column(Modifier.padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 12.dp)) { AccountTitle("共读", "这本书还没有共读轮次。") }
             }
             return@AnimatedVisibility
         }
@@ -81,7 +81,7 @@ fun CoReadRoundDetailDrawer(
         AccountPage(onBack = onDismiss, navTitle = "共读", trailing = {
             TextButton(onClick = { read(b.currentChapter) }) { Text("去阅读", color = c.text) }
         }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp),
+            Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("第 ${round.roundNumber} 次 · $area", modifier = Modifier.weight(1f), color = c.text2,
@@ -140,7 +140,8 @@ fun CoReadRoundDetailDrawer(
                             item { AccountTitle("书友", "本轮共有 ${sorted.size} 位参与者，按阅读进度排列。") }
                             if (sorted.isEmpty()) item { AccountGroup { AccountRow("还没有参与者") } }
                             else items(sorted, key = { it.userId }) { p ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                                AccountGroup {
+                                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     DengyeUserAvatar(initial = p.initial, fallbackColor = Color(p.colorArgb), size = 38.dp,
                                         localPath = p.localAvatarPath, avatarUrl = p.avatarUrl)
@@ -156,6 +157,7 @@ fun CoReadRoundDetailDrawer(
                                                 .background(if (p.isMe) c.accent else c.text2))
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -184,7 +186,7 @@ fun CoReadRoundDetailDrawer(
                 }
             }
         }
-        if (chooseRound) AlertDialog(onDismissRequest = { chooseRound = false }, containerColor = c.bgSolid,
+        if (chooseRound) AlertDialog(onDismissRequest = { chooseRound = false }, containerColor = c.bgSolid, shape = RoundedCornerShape(28.dp),
             title = { Text("切换共读轮次", color = c.text) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 350.dp)) {
@@ -196,7 +198,7 @@ fun CoReadRoundDetailDrawer(
                     }
                 }
             }, confirmButton = { TextButton(onClick = { chooseRound = false }) { Text("关闭", color = c.text) } })
-        if (confirmFinish) AlertDialog(onDismissRequest = { confirmFinish = false }, containerColor = c.bgSolid,
+        if (confirmFinish) AlertDialog(onDismissRequest = { confirmFinish = false }, containerColor = c.bgSolid, shape = RoundedCornerShape(28.dp),
             title = { Text("结束本次共读？", color = c.text) },
             text = { AccountCaption("本轮将归档，已有的阅读记录与想法会保留。") },
             confirmButton = { TextButton(onClick = { confirmFinish = false; onFinishRound(round.id) }) { Text("结束并归档", color = c.text) } },
@@ -219,7 +221,7 @@ private fun RoundNote(note: CoReadAnnotation, overlaps: Boolean, stamp: String, 
                 }
             }
             if (revealed) {
-                if (note.quoteText.isNotBlank()) Text(note.quoteText, color = c.text2, fontFamily = FontFamily.Serif, fontSize = 15.sp, lineHeight = 23.sp)
+                if (note.quoteText.isNotBlank()) Text(note.quoteText, color = c.text2, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp)
                 if (note.thoughtText.isNotBlank()) Text(note.thoughtText, color = c.text, fontSize = 16.sp, lineHeight = 25.sp)
                 if (note.replies.isNotEmpty()) {
                     AccountCaption("${note.replies.size} 条回复")

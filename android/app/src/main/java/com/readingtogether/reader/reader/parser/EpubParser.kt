@@ -88,21 +88,9 @@ object EpubParser {
         ZipFile(file).use { zip ->
             val pkg = parsePackage(zip)
             val parsed = parseChaptersFromPackage(zip, pkg)
-            val safeChapters = if (parsed.chapters.isEmpty()) {
-                listOf(
-                    ParsedChapter(
-                        index = 0,
-                        title = pkg.title.ifBlank { file.nameWithoutExtension },
-                        blocks = listOf(ReaderBlock.Paragraph("未能从此 EPUB 文件中提取到正文内容，可能使用了 DRM 加密或特殊图片排版格式。")),
-                        totalChars = 38
-                    )
-                )
-            } else {
-                parsed.chapters
-            }
-            val safeToc = if (parsed.tocNodes.isNotEmpty() && parsed.chapters.isNotEmpty()) {
-                parsed.tocNodes
-            } else {
+            require(parsed.chapters.isNotEmpty()) { "未能从 EPUB 提取正文，文件可能已损坏或加密" }
+            val safeChapters = parsed.chapters
+            val safeToc = parsed.tocNodes.ifEmpty {
                 safeChapters.map { TocNode(title = it.title, chapterIndex = it.index, depth = it.depth) }
             }
             ReaderDocument(
@@ -432,17 +420,20 @@ object EpubParser {
     private fun parseChaptersFromPackage(zip: ZipFile, pkg: EpubPackage): ParsedEpubBody {
         // 先收集跨文件注释定义（如独立的 notes.xhtml / footnotes.xhtml），键为 `normalizedPath#id`
         val crossFileFootnotes = linkedMapOf<String, String>()
-        val spineDocs = pkg.spine.mapNotNull { item ->
-            val html = readEntryText(zip, item.resolvedPath) ?: return@mapNotNull null
+        // A large novel used to retain every chapter's Jsoup DOM at once. Make two bounded
+        // passes instead: gather cross-file footnotes, then retain only parsed reader blocks.
+        for (item in pkg.spine) {
+            val html = readEntryText(zip, item.resolvedPath) ?: continue
             val doc = Jsoup.parse(html, "", Parser.htmlParser())
             extractFootnoteDefinitions(doc, normalizeKey(item.resolvedPath), crossFileFootnotes)
-            item to doc
         }
 
         val tocByPath = pkg.tocEntries.filter { !it.isSectionOnly && it.pathKey.isNotEmpty() }.groupBy { it.pathKey }
         val entryToChapterIndex = mutableMapOf<String, Int>()
         val chapters = mutableListOf<ParsedChapter>()
-        for ((item, doc) in spineDocs) {
+        for (item in pkg.spine) {
+            val html = readEntryText(zip, item.resolvedPath) ?: continue
+            val doc = Jsoup.parse(html, "", Parser.htmlParser())
             val chapterPath = item.resolvedPath
             val chapterKey = normalizeKey(chapterPath)
             val baseDir = chapterPath.substringBeforeLast('/', "")

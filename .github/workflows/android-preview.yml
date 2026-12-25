@@ -73,3 +73,52 @@ jobs:
           path: android/app/build/outputs/apk/preview/app-preview.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Native Android 14 reader smoke (when KVM is available)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -c /dev/kvm && ( ! -r /dev/kvm || ! -w /dev/kvm ) ]]; then
+            # On the ephemeral hosted runner, grant access only to this job's UID.
+            if command -v setfacl >/dev/null 2>&1; then
+              sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm || true
+            fi
+          fi
+          if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo 'Android 14 native reader smoke: skipped (runner has no accessible KVM device).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          image='system-images;android-34;google_apis;x86_64'
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'emulator' "$image"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          if ! "$emulator" -accel-check; then
+            echo 'Android 14 native reader smoke: skipped (hardware acceleration unavailable).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          avd="$RUNNER_TEMP/reader-api34.avd"
+          printf 'no\n' > "$RUNNER_TEMP/reader-avd-answer"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
+            --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
+          # Match the actual 360 x 792 dp/480 dpi Android 14 review handset.
+          sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
+          printf 'hw.lcd.width=1080\nhw.lcd.height=2376\nhw.lcd.density=480\n' >> "$avd/config.ini"
+          export ANDROID_SERIAL=emulator-5554
+          "$emulator" -avd reader-api34 -port 5554 -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 \
+            > "$RUNNER_TEMP/reader-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" >/dev/null 2>&1 || true' EXIT
+          timeout 180 adb wait-for-device
+          for ((attempt=0; attempt<120; attempt++)); do
+            [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
+          bash gradlew --stacktrace -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest'
+          echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"

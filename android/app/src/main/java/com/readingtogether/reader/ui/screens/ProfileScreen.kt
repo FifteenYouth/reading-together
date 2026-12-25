@@ -14,7 +14,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,6 +21,7 @@ import com.readingtogether.reader.data.MemberItem
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.ui.components.*
 import com.readingtogether.reader.ui.theme.LocalDengyeColors
+import com.readingtogether.reader.ui.theme.VresoSans
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
 
@@ -39,26 +39,25 @@ fun ProfileScreen(
 ) {
     val c = LocalDengyeColors.current
     val stats = state.profileStats
-    Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    AccountViewport(chrome = {
+        Text("我的", modifier = Modifier.weight(1f).padding(start = 16.dp), fontFamily = VresoSans,
+            color = c.text, fontSize = 25.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold)
+        AccountIcon(if (c.isDark) "切换为浅色模式" else "切换为深色模式", onToggleDark) {
+            if (c.isDark) SunIcon(tint = c.text, size = 19.dp) else MoonIcon(tint = c.text, size = 19.dp)
+        }
+        AccountIcon("设置", onOpenSettings) { SettingsIcon(tint = c.text, size = 20.dp) }
+    }) {
         LazyColumn(
-            Modifier.widthIn(max = 640.dp).fillMaxSize().navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 108.dp),
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            item("heading") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    AccountTitle("我的", modifier = Modifier.weight(1f))
-                    AccountIcon(if (c.isDark) "切换为浅色模式" else "切换为深色模式", onToggleDark) {
-                        if (c.isDark) SunIcon(tint = c.text, size = 19.dp) else MoonIcon(tint = c.text, size = 19.dp)
-                    }
-                    AccountIcon("设置", onOpenSettings) { SettingsIcon(tint = c.text, size = 20.dp) }
-                }
-            }
             item("identity") {
+                AccountGroup {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(27.dp))
                         .clickable(role = Role.Button, onClickLabel = "编辑个人资料", onClick = onPickAvatar)
-                        .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+                        .padding(17.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     DengyeUserAvatar(initial = state.currentUserInitial, fallbackColor = c.accent,
@@ -71,6 +70,7 @@ fun ProfileScreen(
                         if (state.currentMotto.isNotBlank()) AccountCaption(state.currentMotto)
                     }
                     ChevronRightIcon(tint = c.text3, size = 15.dp)
+                }
                 }
             }
             item("reading") {
@@ -112,7 +112,7 @@ fun ProfileScreen(
             item("connections") {
                 AccountGroup("连接与同步") {
                     AccountRow(if (state.isCloudSignedIn) "云端书房" else "登录云端书房",
-                        if (state.isCloudSignedIn) state.serverBaseUrl else "登录或注册，以使用共享书库和共读。",
+                        if (state.isCloudSignedIn) "已登录 · 共享书库与共读记录" else "登录或注册，以使用共享书库和共读。",
                         if (!state.isCloudSignedIn) onOpenAuth else if (!state.isSyncingCloud) onSyncCloud else null,
                         trailing = if (state.isCloudSignedIn) { { AccountCaption(if (state.isSyncingCloud) "同步中…" else "同步") } } else null)
                     AccountRule()
@@ -142,7 +142,7 @@ private fun ProfileFigure(label: String, value: String, modifier: Modifier) {
     val c = LocalDengyeColors.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         AccountCaption(label)
-        Text(value, color = c.text, fontSize = 24.sp, lineHeight = 31.sp, fontFamily = FontFamily.Serif)
+        Text(value, color = c.text, fontSize = 24.sp, lineHeight = 31.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
     }
 }
 

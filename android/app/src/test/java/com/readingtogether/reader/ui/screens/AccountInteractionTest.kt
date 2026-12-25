@@ -61,6 +61,9 @@ class AccountInteractionTest {
             }
         }
         ui.onNodeWithText("云端书房").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("服务器地址").assertDoesNotExist()
+        ui.onNodeWithText("https://a.invalid").assertDoesNotExist()
+        ui.onNodeWithText("高级设置").performClick()
         ui.onNodeWithContentDescription("服务器地址").performTextReplacement("https://b.invalid")
         ui.onNodeWithText("保存地址").assertIsNotEnabled()
         ui.onNodeWithText("检测连接").performClick()
@@ -104,6 +107,24 @@ class AccountInteractionTest {
         assertEquals(4, openAt)
     }
 
+    @Test fun normalSignInUsesProvidedDefaultWithoutExposingTheAddress() {
+        var submitted: Triple<String, String, String>? = null
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                AuthScreen(initialServerUrl = "http://default.invalid:8787", isSubmitting = false, isTestingServer = false,
+                    serverHealthText = null, errorMessage = null, onTestServer = {},
+                    onLogin = { host, user, password -> submitted = Triple(host, user, password) },
+                    onRegister = { _, _, _, _, _ -> }, onDismiss = {})
+            }
+        }
+        ui.onNodeWithContentDescription("服务器地址").assertDoesNotExist()
+        ui.onNodeWithText("http://default.invalid:8787").assertDoesNotExist()
+        ui.onNodeWithContentDescription("账号").performTextInput("reader")
+        ui.onNodeWithContentDescription("密码").performTextInput("fixture-pass")
+        ui.onNodeWithText("登录书房").performScrollTo().performClick()
+        assertEquals(Triple("http://default.invalid:8787", "reader", "fixture-pass"), submitted)
+    }
+
     @Test fun existingServerStaysCollapsedAndDoesNotRequireCloudForOfflineReading() {
         var dismissed = 0
         var connections = 0
@@ -116,7 +137,8 @@ class AccountInteractionTest {
             }
         }
         ui.onNodeWithContentDescription("服务器地址").assertDoesNotExist()
-        ui.onNodeWithText("编辑").performScrollTo().performClick()
+        ui.onNodeWithText("https://example.invalid").assertDoesNotExist()
+        ui.onNodeWithText("高级设置").performScrollTo().performClick()
         ui.onNodeWithContentDescription("服务器地址").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("继续离线阅读").performScrollTo().performClick()
         assertEquals(1, dismissed)

@@ -34,11 +34,11 @@ fun AuthScreen(
     var invite by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
-    var showServer by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl.isBlank()) }
+    var showServer by remember { mutableStateOf(false) }
     val register = mode == 1
 
     AccountPage(onBack = onDismiss) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
             AccountTitle("云端书房", "共享书库、共读与跨设备记录。离线阅读无需账号。")
             AccountChoices(listOf("登录", "注册"), mode) { mode = it; localError = null }
@@ -59,7 +59,7 @@ fun AuthScreen(
                 }
             }
             AccountGroup {
-                AccountRow("服务器", server.ifBlank { "需要填写服务器地址" }, { showServer = !showServer }) {
+                AccountRow("高级设置", "手动配置服务器", { showServer = !showServer }) {
                     AccountCaption(if (showServer) "收起" else "编辑")
                 }
                 if (showServer) {
@@ -71,7 +71,7 @@ fun AuthScreen(
             }
             val error = localError ?: errorMessage
             if (!error.isNullOrBlank()) AccountError(error)
-            AccountAction(if (isSubmitting) "正在提交…" else if (register) "创建账号" else "登录", {
+            AccountAction(if (isSubmitting) "正在提交…" else if (register) "创建账号" else "登录书房", {
                 when {
                     server.isBlank() -> { showServer = true; localError = "请填写服务器地址" }
                     username.isBlank() || password.isBlank() -> localError = "请填写账号和密码"
@@ -81,8 +81,7 @@ fun AuthScreen(
                     else -> onLogin(server.trim(), username.trim(), password)
                 }
             }, Modifier.fillMaxWidth(), primary = true, enabled = !isSubmitting)
-            Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onDismiss).heightIn(min = 48.dp),
-                contentAlignment = Alignment.Center) { Text("继续离线阅读", color = c.text2, fontSize = 15.sp) }
+            AccountAction("继续离线阅读", onDismiss, Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
         }
     }

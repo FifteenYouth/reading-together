@@ -1,5 +1,6 @@
 package com.readingtogether.reader.ui.screens
 
+import com.readingtogether.reader.ui.theme.VresoSans
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,7 +26,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,15 +43,23 @@ import dev.chrisbanes.haze.hazeEffect
  */
 internal fun readerMaterial(paper: PaperTheme, panel: Boolean = true) = HazeStyle(
     backgroundColor = paper.bgColor,
-    tint = HazeTint(paper.popoverBgColor.copy(alpha = if (panel) .93f else .79f)),
-    blurRadius = if (panel) 22.dp else 16.dp,
+    tint = HazeTint(paper.popoverBgColor.copy(alpha = if (panel) .76f else .38f)),
+    blurRadius = if (panel) 28.dp else 16.dp,
     noiseFactor = 0f
 )
 
 internal fun Modifier.readerGlass(paper: PaperTheme, haze: HazeState, shape: Shape, panel: Boolean = true): Modifier =
-    clip(shape)
+    shadow(if (panel) 10.dp else 5.dp, shape, ambientColor = Color.Black.copy(alpha = if (paper.isDark) .25f else .07f),
+        spotColor = Color.Black.copy(alpha = if (paper.isDark) .35f else .09f))
+        .clip(shape)
         .hazeEffect(state = haze, style = readerMaterial(paper, panel))
-        .border(.6.dp, paper.popoverBorderColor, shape)
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (paper.isDark) .075f else .33f), Color.Transparent)))
+        .border(1.dp, Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (paper.isDark) .45f else .98f),
+            .28f to Color.White.copy(alpha = if (paper.isDark) .05f else .28f),
+            .72f to paper.popoverBorderColor,
+            1f to Color.White.copy(alpha = if (paper.isDark) .24f else .9f)
+        ), shape)
 
 /** Block taps from falling through to the page without creating a fake TalkBack button. */
 internal fun Modifier.readerSurfaceInput(): Modifier = pointerInput(Unit) { detectTapGestures { } }
@@ -84,7 +94,7 @@ internal fun ReaderTextAction(label: String, paper: PaperTheme, onClick: () -> U
 internal fun ReaderHeading(title: String, paper: PaperTheme, onDone: () -> Unit, doneLabel: String = "完成") {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, modifier = Modifier.weight(1f).semantics { heading() }, color = paper.textColor,
-            fontSize = 23.sp, lineHeight = 30.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
+            fontSize = 23.sp, lineHeight = 30.sp, fontFamily = VresoSans, fontWeight = FontWeight.SemiBold)
         ReaderTextAction(doneLabel, paper, onDone)
     }
 }
@@ -151,7 +161,7 @@ internal fun ReaderCitation(quote: String, source: String, paper: PaperTheme) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(paper.titleAccentColor.copy(alpha = .48f)))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(quote, color = paper.textColor, fontFamily = FontFamily.Serif, fontSize = 15.sp, lineHeight = 23.sp,
+            Text(quote, color = paper.textColor, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

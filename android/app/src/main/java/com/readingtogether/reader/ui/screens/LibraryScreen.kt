@@ -49,7 +49,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,7 +134,7 @@ fun LibraryScreen(
         } else items(filtered, key = { it.id }) { book ->
             val round = rounds[book.id]
             var menuOpen by remember(book.id) { mutableStateOf(false) }
-            Column {
+            Column(Modifier.fillMaxWidth().collectionPanel().padding(14.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
                     Box(Modifier.width(76.dp).aspectRatio(.69f).clickable(role = Role.Button, onClickLabel = "打开书籍详情") { onOpenDetail(book.id) }
                             .semantics { contentDescription = book.title }) {
@@ -145,7 +144,7 @@ fun LibraryScreen(
                     Column(Modifier.weight(1f)) {
                         Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onOpenDetail(book.id) },
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(book.title, color = c.text, fontFamily = FontFamily.Serif, fontSize = 20.sp, lineHeight = 26.sp,
+                            Text(book.title, color = c.text, fontFamily = VresoSans, fontSize = 20.sp, lineHeight = 26.sp,
                                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(listOf(book.author, book.translator.takeIf { it.isNotBlank() }?.let { "${it} 译" }.orEmpty())
                                     .filter(String::isNotBlank).joinToString("  /  "), color = c.text2, fontSize = 14.sp,
@@ -156,7 +155,7 @@ fun LibraryScreen(
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                             CollectionAction(if (book.inShelf) "已在书架" else "加入书架", { onToggleShelf(book.id) },
-                                description = if (book.inShelf) "从书架移除：${book.title}" else "加入书架：${book.title}")
+                                filled = true, description = if (book.inShelf) "从书架移除：${book.title}" else "加入书架：${book.title}")
                             if (admin || (round != null && !round.hasMeJoined)) {
                                 Box {
                                     CollectionIconButton("更多书目操作", { menuOpen = true }) { MoreDotsIcon(c.text2) }
@@ -170,7 +169,6 @@ fun LibraryScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = c.divider, thickness = 0.5.dp)
             }
         }
     }
@@ -229,9 +227,9 @@ fun UploadBookSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(25.dp))
                 .background(colors.chipBg)
-                .border(1.dp, colors.glassBorder, RoundedCornerShape(18.dp))
+                .border(1.dp, colors.glassBorder, RoundedCornerShape(25.dp))
                 .tapScale(onPickFile)
                 .padding(vertical = 18.dp, horizontal = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -327,7 +325,7 @@ internal fun SheetField(
             textStyle = TextStyle(color = colors.text, fontSize = 16.sp, lineHeight = 23.sp),
             cursorBrush = SolidColor(colors.accent), modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.chipBg)
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.chipBg)
                     .heightIn(min = if (singleLine) 48.dp else 70.dp).padding(horizontal = 14.dp, vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) Text(placeholder, color = colors.text3, fontSize = 15.sp)
                     inner()
@@ -500,9 +498,9 @@ fun AdminBookManageSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(Color(0x18D63E26))
-                        .border(0.75.dp, Color(0x55D63E26), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, Color(0x55D63E26), RoundedCornerShape(22.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

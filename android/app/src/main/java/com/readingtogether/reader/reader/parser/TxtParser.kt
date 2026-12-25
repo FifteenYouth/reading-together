@@ -24,13 +24,8 @@ object TxtParser {
 
     fun inspectMeta(file: File, fallbackTitle: String = file.nameWithoutExtension): Result<ImportedBookMeta> = runCatching {
         val text = decodeSmart(file.readBytes())
+        validateText(text)
         val sample = text.take(8192)
-        require(text.isNotBlank()) { "TXT 没有可阅读的文字" }
-        require(!sample.startsWith("%PDF-") && !sample.startsWith("PK\u0003\u0004") &&
-            sample.none { it == '\u0000' } &&
-            sample.count { it.isISOControl() && !it.isWhitespace() } <= sample.length / 100) {
-            "所选 TXT 不是可阅读的文本"
-        }
         val headings = sample.lineSequence().take(12).map { it.trim() }.toList()
         fun field(regex: Regex): String? = headings.firstNotNullOfOrNull { line ->
             regex.matchEntire(line)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
@@ -61,6 +56,7 @@ object TxtParser {
 
     fun parseDocument(bookId: String, title: String, file: File): Result<ReaderDocument> = runCatching {
         val text = decodeSmart(file.readBytes())
+        validateText(text)
         val chapters = splitChapters(text, title.ifBlank { file.nameWithoutExtension })
         ReaderDocument(
             bookId = bookId,
@@ -70,6 +66,16 @@ object TxtParser {
             epubFilePath = null,
             tocNodes = chapters.map { TocNode(title = it.title, chapterIndex = it.index, depth = it.depth) }
         )
+    }
+
+    private fun validateText(text: String) {
+        val sample = text.take(8192)
+        require(text.isNotBlank()) { "TXT 没有可阅读的文字" }
+        require(!sample.startsWith("%PDF-") && !sample.startsWith("PK\u0003\u0004") &&
+            sample.none { it == '\u0000' } &&
+            sample.count { it.isISOControl() && !it.isWhitespace() } <= sample.length / 100) {
+            "所选 TXT 不是可阅读的文本"
+        }
     }
 
     private fun decodeSmart(bytes: ByteArray): String {

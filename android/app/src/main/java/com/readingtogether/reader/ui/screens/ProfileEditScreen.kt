@@ -41,7 +41,7 @@ fun ProfileEditScreen(
 
         AccountPage(onBack = onDismiss) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(start = 22.dp, end = 22.dp, top = LocalAccountHeaderInset.current + 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp)) {
                 AccountTitle("个人资料", if (state.isCloudSignedIn) "@${state.currentUsername} · " +
                     if (state.isCurrentUserAdmin) "管理员" else "成员" else "本机档案")

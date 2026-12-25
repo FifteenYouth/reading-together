@@ -2,6 +2,12 @@ package com.readingtogether.reader
 
 
 import android.content.Intent
+import android.content.ClipboardManager
+import android.content.ClipData
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import android.animation.ValueAnimator
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,13 +35,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,8 +50,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ChapterPreview
 import com.readingtogether.reader.data.ReaderViewModel
+import com.readingtogether.reader.data.ReaderCrashReceipt
 import com.readingtogether.reader.ui.components.AmbientBackdrop
 import com.readingtogether.reader.ui.components.DengyeSplashOverlay
+import com.readingtogether.reader.ui.components.shouldPlayBrandLaunch
 import com.readingtogether.reader.ui.components.FloatingGlassTabBar
 import com.readingtogether.reader.ui.components.GlassToast
 import com.readingtogether.reader.ui.screens.AdminBookManageSheet
@@ -77,6 +84,7 @@ import com.readingtogether.reader.ui.theme.LocalDengyeColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 
@@ -85,8 +93,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ReaderCrashReceipt.install(applicationContext)
+        val previousError = ReaderCrashReceipt.read(applicationContext)
         requestHighRefreshRate()
         enableEdgeToEdge()
+        // Keep the branded motion for real cold launches only. Opening a book
+        // from a file manager or restoring an Activity does not show it again.
+        val animateLaunch = shouldPlayBrandLaunch(
+            restored = savedInstanceState != null,
+            externalOpen = intent?.action == Intent.ACTION_VIEW,
+            hasCrashReceipt = previousError != null,
+            motionEnabled = ValueAnimator.areAnimatorsEnabled()
+        )
         handleIncomingIntent(intent)
 
         setContent {
@@ -97,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 state.isDark
             }
 
-            SideEffect {
+            LaunchedEffect(effectiveDarkBars) {
                 val style = if (effectiveDarkBars) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
@@ -110,7 +128,32 @@ class MainActivity : ComponentActivity() {
             }
 
             DengyeTheme(isDark = state.isDark, accentLamp = state.accentLamp) {
-                DengyeApp(viewModel = viewModel)
+                DengyeApp(viewModel = viewModel, animateLaunch = animateLaunch)
+                var receipt by remember { mutableStateOf(previousError) }
+                if (receipt != null) {
+                    AlertDialog(
+                        onDismissRequest = { receipt = null },
+                        title = { Text("上次异常退出") },
+                        text = { Text("可复制一份仅保存在本机的技术报告，帮助排查闪退。报告不含书籍内容、文件路径、服务器地址或账号，不会自动上传。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val clipboard = getSystemService(ClipboardManager::class.java)
+                                val report = receipt
+                                if (clipboard != null && report != null) {
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Vreso 异常报告", report))
+                                    ReaderCrashReceipt.clear(applicationContext)
+                                    receipt = null
+                                }
+                            }) { Text("复制报告") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                ReaderCrashReceipt.clear(applicationContext)
+                                receipt = null
+                            }) { Text("忽略") }
+                        }
+                    )
+                }
             }
         }
     }
@@ -156,7 +199,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DengyeApp(viewModel: ReaderViewModel) {
+private fun DengyeApp(viewModel: ReaderViewModel, animateLaunch: Boolean) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalDengyeColors.current
     val tabs = AppTab.entries
@@ -209,11 +252,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
     // 全应用唯一 HazeState（0 嵌套模糊，极速丝滑 + 极透采样）
     val rootHazeState = remember { HazeState() }
-    val tabBackdrop = rememberMochiBackdrop(colors.bg)
-
-    // Android already supplies a launch screen. The long brand animation is opt-in from 我的.
-    var showSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    var splashExitProgress by remember { mutableFloatStateOf(0f) }
+    val browseState = rememberSaveableStateHolder()
+    var showSplash by remember { mutableStateOf(animateLaunch) }
 
     LaunchedEffect(pagerState.settledPage) {
         val tab = tabs[pagerState.settledPage]
@@ -274,18 +314,39 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
     var selectedCoReadRoundId by remember(state.detailBookId) { mutableStateOf<String?>(null) }
 
     // 动态读取详情页真实多级目录树与各章批注/共读数量
-    var detailChaptersRaw by remember(state.detailBookId) { mutableStateOf<List<ChapterPreview>>(emptyList()) }
-    LaunchedEffect(state.detailBookId) {
-        val book = state.detailBook ?: return@LaunchedEffect
-        val doc = viewModel.bookRepository.loadDocument(book)
-        detailChaptersRaw = doc.resolvedTocNodes().map { node ->
-            ChapterPreview(
-                title = node.title,
-                noteCount = 0,
-                depth = node.depth,
-                chapterIndex = node.chapterIndex,
-                isSectionOnly = node.isSectionOnly
-            )
+    val detailPath = state.detailBook?.localFilePath
+    var detailChaptersRaw by remember(state.detailBookId, detailPath) { mutableStateOf<List<ChapterPreview>>(emptyList()) }
+    var documentUnavailable by remember(state.detailBookId, detailPath) { mutableStateOf(false) }
+    var isLoadingChapters by remember(state.detailBookId, detailPath) { mutableStateOf(!detailPath.isNullOrBlank()) }
+    LaunchedEffect(state.detailBookId, detailPath, isReaderOpen) {
+        // Remote catalogue metadata is not a parsed book. Never open a placeholder
+        // document or parse a second copy behind the full-screen reader.
+        if (isReaderOpen) return@LaunchedEffect
+        val book = state.detailBook
+        detailChaptersRaw = emptyList()
+        documentUnavailable = false
+        if (book == null || detailPath.isNullOrBlank()) {
+            isLoadingChapters = false
+            return@LaunchedEffect
+        }
+        isLoadingChapters = true
+        try {
+            val doc = viewModel.bookRepository.loadDocument(book)
+            detailChaptersRaw = doc.resolvedTocNodes().map { node ->
+                ChapterPreview(
+                    title = node.title,
+                    noteCount = 0,
+                    depth = node.depth,
+                    chapterIndex = node.chapterIndex,
+                    isSectionOnly = node.isSectionOnly
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            documentUnavailable = true
+        } finally {
+            isLoadingChapters = false
         }
     }
     val detailChapters = remember(detailChaptersRaw, state.activeBookAnnotations, state.activeBookCoReadAnnotations, state.detailBookId) {
@@ -308,17 +369,11 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             accountId = state.currentUserId
         )
     ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                if (showSplash) {
-                    val s = 0.972f + 0.028f * splashExitProgress
-                    scaleX = s
-                    scaleY = s
-                }
-            }
-    ) {
+    Box(Modifier.fillMaxSize()) {
+        // Dispose the browse GPU capture layers and invisible pages while reading.
+        // Retain saveable UI (scroll, filters, expanded groups) but not page bitmaps.
+        if (!isReaderOpen) browseState.SaveableStateProvider("browse") {
+        val tabBackdrop = rememberMochiBackdrop(colors.bg)
         // ===== 唯一 Haze Source 层：环境底光 + 常驻 HorizontalPager =====
         Box(
             modifier = Modifier
@@ -331,7 +386,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
 
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 0,
                 userScrollEnabled = !isDetailOpen && !isReaderOpen && !state.isManagingShelf,
                 modifier = Modifier
                     .fillMaxSize()
@@ -388,7 +443,6 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                         onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
                         onToggleDark = viewModel::toggleDark,
                         onReplaySplash = {
-                            splashExitProgress = 0f
                             showSplash = true
                         }
                     )
@@ -430,6 +484,7 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                 selectedCount = state.selectedShelfBookIds.size,
                 isHiddenView = state.shelfFilter == "hidden",
                 hazeState = rootHazeState,
+                backdrop = tabBackdrop,
                 onMoveToGroup = viewModel::openMoveToGroupSheet,
                 onToggleHide = { viewModel.hideSelectedShelfBooks(hide = state.shelfFilter != "hidden") },
                 onRemoveFromShelf = viewModel::removeSelectedFromShelf,
@@ -455,6 +510,9 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                     introExpanded = state.detailIntroExpanded,
                     isSyncing = state.isSyncingDetail,
                     chaptersPreview = detailChapters,
+                    documentUnavailable = documentUnavailable,
+                    isLoadingChapters = isLoadingChapters,
+                    isPreparingBook = state.preparingReaderBookId == book.id,
                     coReadAnnotations = state.activeBookCoReadAnnotations.filter { it.bookId == book.id },
                     personalAnnotations = state.activeBookAnnotations.filter { it.bookId == book.id },
                     coReadRounds = state.allCoReadRounds.filter { it.bookId == book.id },
@@ -503,7 +561,6 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
                 onSelectAccent = viewModel::setAccent,
                 onToggleDefaultCoread = viewModel::toggleDefaultCoread,
                 onReplaySplash = {
-                    splashExitProgress = 0f
                     showSplash = true
                 },
                 onOpenRoles = { viewModel.setShowRolesSheet(true) },
@@ -758,6 +815,8 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
             )
         }
 
+        } // End saved browse surfaces; active reader gets its own independent capture.
+
         // ===== 原生 Canvas 正文阅读器 =====
         AnimatedVisibility(
             visible = isReaderOpen,
@@ -811,13 +870,11 @@ private fun DengyeApp(viewModel: ReaderViewModel) {
     }
 
     if (showSplash) {
+        BackHandler { showSplash = false }
         DengyeSplashOverlay(
             isDark = state.isDark,
-            onProgressChanged = { splashExitProgress = it },
-            onFinished = {
-                splashExitProgress = 1f
-                showSplash = false
-            }
+            onProgressChanged = {},
+            onFinished = { showSplash = false }
         )
     }
 }
