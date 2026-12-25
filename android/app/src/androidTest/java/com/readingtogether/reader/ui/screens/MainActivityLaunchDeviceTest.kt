@@ -71,7 +71,12 @@ class MainActivityLaunchDeviceTest {
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
             tab("书架").assertIsSelected().assertIsDisplayed()
             ui.onNodeWithContentDescription("导入本地书籍，仅保存在此设备").assertIsDisplayed()
-            assertTrue("Real shelf renders after the transition", ui.onRoot().captureToImage().width > 100)
+            // A transient Mochi popup may own a second full-window Compose
+            // root. Identify the real main screen by its unique live action.
+            fun mainScreenFrame(action: String) =
+                ui.onNode(isRoot() and hasAnyDescendant(hasContentDescription(action))).captureToImage()
+            assertTrue("Real shelf renders after the transition",
+                mainScreenFrame("导入本地书籍，仅保存在此设备").width > 100)
 
             // Leave the app untouched across the post-opening idle window, including
             // any asynchronous first-page capture/initialization.
@@ -93,7 +98,10 @@ class MainActivityLaunchDeviceTest {
             tab("书库").performClick()
             tab("书库").assertIsSelected()
             ui.onNodeWithContentDescription("搜索公共书名、作者或译者").assertIsDisplayed()
-            assertTrue(ui.onRoot().captureToImage().height > 100)
+            ui.onNodeWithText("按默认排序").assertDoesNotExist()
+            assertTrue("The actual library frame renders after closing the shelf popup",
+                mainScreenFrame("搜索公共书名、作者或译者").height > 100)
+            assertNull("No renderer crash after menu closure and navigation", ReaderCrashReceipt.read(context))
             tab("我的").performClick()
             tab("我的").assertIsSelected()
             ui.onNodeWithContentDescription("外观模式").assertIsDisplayed().performClick()
