@@ -24,7 +24,49 @@ jobs:
           java-version: '21'
           cache: gradle
       - name: Prepare Android SDK
-        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+        shell: bash
+        env:
+          # Command-line Tools 19.0 (Linux), pinned independently of the runner image.
+          SDK_TOOLS_BUILD: '13114758'
+          SDK_TOOLS_SHA256: '7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee'
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/dengye-android-sdk"
+          download="$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")"
+          trap 'rm -rf -- "$download"' EXIT
+          archive="$download/tools.zip"
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+            --connect-timeout 30 --max-time 300 \
+            "https://dl.google.com/android/repository/commandlinetools-linux-${SDK_TOOLS_BUILD}_latest.zip" \
+            --output "$archive"
+          printf '%s  %s\n' "$SDK_TOOLS_SHA256" "$archive" | sha256sum --check
+          unzip -q "$archive" -d "$download"
+          mkdir -p "$sdk/cmdline-tools"
+          mv "$download/cmdline-tools" "$sdk/cmdline-tools/latest"
+          export ANDROID_HOME="$sdk"
+          export ANDROID_SDK_ROOT="$sdk"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk" --version
+
+          # sdkmanager closes stdin on success, giving yes SIGPIPE (141).
+          # Check both pipeline exit codes without masking a failing sdkmanager.
+          set +e
+          yes | "$sdkmanager" --sdk_root="$sdk" --licenses
+          status=("${PIPESTATUS[@]}")
+          set -e
+          if (( status[1] != 0 || (status[0] != 0 && status[0] != 141) )); then
+            printf 'Android SDK license setup failed: yes=%s sdkmanager=%s\n' "${status[@]}" >&2
+            exit 1
+          fi
+          "$sdkmanager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools'
+          test -f "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt2"
+          test -x "$sdk/platform-tools/adb"
+          {
+            printf 'ANDROID_HOME=%s\n' "$sdk"
+            printf 'ANDROID_SDK_ROOT=%s\n' "$sdk"
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk/cmdline-tools/latest/bin" "$sdk/platform-tools" >> "$GITHUB_PATH"
       - name: Build preview and run local regression suites
         run: |
           # CI uses upstream. Both mirrors must yield the identical pinned distribution SHA.
