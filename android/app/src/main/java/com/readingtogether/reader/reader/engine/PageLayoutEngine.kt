@@ -1,0 +1,927 @@
+package com.readingtogether.reader.reader.engine
+
+import android.content.Context
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.TextPaint
+import android.util.LruCache
+import com.readingtogether.reader.reader.parser.FOOTNOTE_PLACEHOLDER_CHAR
+import com.readingtogether.reader.reader.parser.InlineFootnote
+import com.readingtogether.reader.reader.parser.ParsedChapter
+import com.readingtogether.reader.reader.parser.ReaderBlock
+import com.readingtogether.reader.reader.parser.canonicalPlainText
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+enum class LineKind {
+    CHAPTER_TITLE,
+    BODY,
+    QUOTE,
+    ATTRIBUTION
+}
+
+data class InlineBadgeRun(
+    val id: String,
+    val content: String,
+    val centerX: Float,
+    val centerY: Float,
+    val radius: Float,
+    val hitRect: RectF
+)
+
+data class LaidOutLine(
+    val kind: LineKind,
+    val text: String,
+    val charXs: FloatArray,
+    val charAdvances: FloatArray,
+    val baselineY: Float,
+    val topY: Float,
+    val bottomY: Float,
+    val fontSizePx: Float,
+    val badges: List<InlineBadgeRun> = emptyList(),
+    val showTitleAccentBar: Boolean = false,
+    val accentBarRect: RectF? = null,
+    val charStartOffset: Int = 0,
+    val charEndOffset: Int = 0
+)
+
+data class LaidOutImage(
+    val zipEntryPath: String,
+    val localFilePath: String?,
+    val destRect: RectF,
+    val caption: String
+)
+
+data class LaidOutDivider(
+    val y: Float,
+    val startX: Float,
+    val endX: Float
+)
+
+data class LaidOutPage(
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val pageIndexInChapter: Int,
+    val totalPagesInChapter: Int,
+    val startCharOffset: Int,
+    val endCharOffset: Int,
+    val lines: List<LaidOutLine>,
+    val images: List<LaidOutImage>,
+    val dividers: List<LaidOutDivider>,
+    val footnotes: List<InlineBadgeRun>,
+    val usedHeightPx: Float
+)
+
+data class HitCharResult(
+    val charOffset: Int,
+    val lineIndex: Int,
+    val charIndex: Int,
+    val rect: RectF
+)
+
+data class SelectionLineRect(
+    val rect: RectF,
+    val baselineY: Float,
+    val lineTop: Float,
+    val lineBottom: Float,
+    val fontSizePx: Float,
+    val isRangeEnd: Boolean
+)
+
+private data class PageCacheKey(
+    val bookId: String,
+    val chapterIndex: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontSizeTenths: Int,
+    val lineHeightHundredths: Int,
+    val fontKey: String,
+    val quoteFontKey: String
+)
+
+private data class GlyphMetric(
+    val advance: Float,
+    val visualLeft: Float,
+    val visualWidth: Float
+)
+
+/**
+ * 自研原生 Canvas 文学排版与分页引擎：
+ * - 中文标点光学对齐与连续标点挤压
+ * - 统一 `Locale.SIMPLIFIED_CHINESE` 与独立逐字测量
+ * - 精确逐字槽位记录（支持长按选字、水滴游标拖选、多色划线、波浪线与想法微气泡）
+ * - 中文避头尾禁则 / 中西文微距 / 两端对齐 / 正楷与朱雀仿宋独立引言 / LRU 分页缓存
+ */
+object PageLayoutEngine {
+
+    private const val NO_START_CHARS = "，。、；：？！》」』】）〕〉…—·.,;:?!)]}%\uFFFC’”"
+    private const val NO_END_CHARS = "《「『【（〔〈([{\"'“‘"
+    private const val OPEN_PUNCT = "“‘《「『（【〔〈"
+    private const val CLOSE_PUNCT = "，。、；：？！’”》」』）】〕〉"
+    private const val SENTENCE_BOUNDARY = "，。！？；：\n「」『』“”（）《》、"
+
+    private val pageCache = object : LruCache<PageCacheKey, List<LaidOutPage>>(24) {}
+
+    fun clearCache() {
+        pageCache.evictAll()
+    }
+
+    fun getCachedPages(
+        bookId: String,
+        chapterIndex: Int,
+        contentWidthPx: Float,
+        contentHeightPx: Float,
+        config: ReaderTypographyConfig
+    ): List<LaidOutPage>? {
+        val key = PageCacheKey(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            widthPx = contentWidthPx.coerceAtLeast(180f).roundToInt(),
+            heightPx = contentHeightPx.coerceAtLeast(240f).roundToInt(),
+            fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
+            lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
+            fontKey = config.font.key,
+            quoteFontKey = config.quoteFont.key
+        )
+        return pageCache.get(key)
+    }
+
+    fun paginateChapter(
+        bookId: String,
+        chapter: ParsedChapter,
+        contentWidthPx: Float,
+        contentHeightPx: Float,
+        density: Float,
+        scaledDensity: Float,
+        config: ReaderTypographyConfig,
+        context: Context,
+        horizontalPaddingPx: Float
+    ): List<LaidOutPage> {
+        val safeW = contentWidthPx.coerceAtLeast(180f)
+        val safeH = contentHeightPx.coerceAtLeast(240f)
+        val key = PageCacheKey(
+            bookId = bookId,
+            chapterIndex = chapter.index,
+            widthPx = safeW.roundToInt(),
+            heightPx = safeH.roundToInt(),
+            fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
+            lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
+            fontKey = config.font.key,
+            quoteFontKey = config.quoteFont.key
+        )
+        pageCache.get(key)?.let { return it }
+
+        val pages = doPaginate(
+            chapter = chapter,
+            contentWidthPx = safeW,
+            contentHeightPx = safeH,
+            density = density,
+            scaledDensity = scaledDensity,
+            config = config,
+            context = context,
+            leftEdgePx = horizontalPaddingPx
+        )
+        pageCache.put(key, pages)
+        return pages
+    }
+
+    /**
+     * 命中测试：把页面局部坐标 (x, y) 精确映射到最近的可选字符偏移
+     */
+    fun hitTestChar(page: LaidOutPage, x: Float, y: Float): HitCharResult? {
+        if (page.lines.isEmpty()) return null
+        var bestLineIdx = -1
+        var bestLineDist = Float.MAX_VALUE
+        for (i in page.lines.indices) {
+            val line = page.lines[i]
+            val dist = when {
+                y < line.topY -> line.topY - y
+                y > line.bottomY -> y - line.bottomY
+                else -> 0f
+            }
+            if (dist < bestLineDist) {
+                bestLineDist = dist
+                bestLineIdx = i
+            }
+        }
+        if (bestLineIdx < 0) return null
+        val line = page.lines[bestLineIdx]
+        val lineH = (line.bottomY - line.topY).coerceAtLeast(line.fontSizePx)
+        if (bestLineDist > lineH * 1.4f) return null
+        if (line.text.isEmpty()) return null
+
+        var bestCharIdx = -1
+        var bestCharDist = Float.MAX_VALUE
+        for (i in line.text.indices) {
+            if (line.text[i] == FOOTNOTE_PLACEHOLDER_CHAR) continue
+            val cx = line.charXs[i] + line.charAdvances[i] * 0.5f
+            val d = abs(x - cx)
+            if (d < bestCharDist) {
+                bestCharDist = d
+                bestCharIdx = i
+            }
+        }
+        if (bestCharIdx < 0) return null
+        val left = line.charXs[bestCharIdx]
+        val right = left + line.charAdvances[bestCharIdx]
+        val top = line.baselineY - line.fontSizePx * 0.92f
+        val bottom = line.baselineY + line.fontSizePx * 0.24f
+        return HitCharResult(
+            charOffset = line.charStartOffset + bestCharIdx,
+            lineIndex = bestLineIdx,
+            charIndex = bestCharIdx,
+            rect = RectF(left, top, right, bottom)
+        )
+    }
+
+    /**
+     * 长按智能扩选：自动选中当前字符所在的中文分句，避免只选中单字带来的繁琐调整
+     */
+    fun expandInitialSelection(chapter: ParsedChapter, hitOffset: Int): Pair<Int, Int> {
+        val text = chapter.canonicalPlainText()
+        if (text.isEmpty()) return 0 to 0
+        val idx = hitOffset.coerceIn(0, text.lastIndex)
+
+        var start = idx
+        while (start > 0 && text[start - 1] !in SENTENCE_BOUNDARY && text[start - 1] != FOOTNOTE_PLACEHOLDER_CHAR && (idx - start) < 12) {
+            start--
+        }
+        var end = idx + 1
+        while (end < text.length && text[end] !in SENTENCE_BOUNDARY && text[end] != FOOTNOTE_PLACEHOLDER_CHAR && (end - start) < 22) {
+            end++
+        }
+        if (end - start < 2) {
+            start = idx
+            end = (idx + 4).coerceAtMost(text.length)
+        }
+        return start to end
+    }
+
+    /**
+     * 计算字符区间 [startOffset, endOffset) 在指定页面上的所有行矩形（用于底纹、直线、波浪线与选区叠加）
+     */
+    fun computeRangeRects(
+        page: LaidOutPage,
+        startOffset: Int,
+        endOffset: Int
+    ): List<SelectionLineRect> {
+        if (endOffset <= startOffset) return emptyList()
+        val results = mutableListOf<SelectionLineRect>()
+        for (line in page.lines) {
+            if (line.charEndOffset <= startOffset || line.charStartOffset >= endOffset) continue
+            val localStart = (startOffset - line.charStartOffset).coerceIn(0, line.text.length)
+            val localEnd = (endOffset - line.charStartOffset).coerceIn(localStart, line.text.length)
+            if (localEnd <= localStart) continue
+
+            val firstIdx = localStart.coerceIn(0, line.charXs.lastIndex)
+            val lastIdx = (localEnd - 1).coerceIn(firstIdx, line.charXs.lastIndex)
+            val left = line.charXs[firstIdx]
+            val right = line.charXs[lastIdx] + line.charAdvances[lastIdx]
+            val top = line.baselineY - line.fontSizePx * 0.90f
+            val bottom = line.baselineY + line.fontSizePx * 0.24f
+            results.add(
+                SelectionLineRect(
+                    rect = RectF(left, top, right, bottom),
+                    baselineY = line.baselineY,
+                    lineTop = line.topY,
+                    lineBottom = line.bottomY,
+                    fontSizePx = line.fontSizePx,
+                    isRangeEnd = line.charEndOffset >= endOffset
+                )
+            )
+        }
+        return results
+    }
+
+    /**
+     * 计算选区左右水滴游标的精确锚点 (x, bottomY)
+     */
+    fun computeHandleAnchor(
+        page: LaidOutPage,
+        charOffset: Int,
+        isEnd: Boolean
+    ): Pair<Float, Float>? {
+        val target = if (isEnd) (charOffset - 1).coerceAtLeast(0) else charOffset
+        for (line in page.lines) {
+            if (target in line.charStartOffset until line.charEndOffset) {
+                val localIdx = (target - line.charStartOffset).coerceIn(0, line.charXs.lastIndex)
+                val x = if (isEnd) {
+                    line.charXs[localIdx] + line.charAdvances[localIdx]
+                } else {
+                    line.charXs[localIdx]
+                }
+                val bottom = line.baselineY + line.fontSizePx * 0.24f
+                return x to bottom
+            }
+        }
+        return null
+    }
+
+    private fun doPaginate(
+        chapter: ParsedChapter,
+        contentWidthPx: Float,
+        contentHeightPx: Float,
+        density: Float,
+        scaledDensity: Float,
+        config: ReaderTypographyConfig,
+        context: Context,
+        leftEdgePx: Float
+    ): List<LaidOutPage> {
+        val bodySizePx = config.fontSizeSp * scaledDensity
+        val titleSizePx = bodySizePx * 1.32f
+        val quoteSizePx = bodySizePx * 0.96f
+        val attrSizePx = bodySizePx * 0.93f
+
+        val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config.font)
+        val quoteTypeface = ReaderTypefaceProvider.quoteTypeface(context, config.quoteFont)
+        val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = bodySizePx
+            typeface = bodyTypeface
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = titleSizePx
+            typeface = serifBold
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = quoteSizePx
+            typeface = quoteTypeface
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+        val attrPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = attrSizePx
+            typeface = quoteTypeface
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+
+        val bodyMetricCache = HashMap<Char, GlyphMetric>(256)
+        val titleMetricCache = HashMap<Char, GlyphMetric>(64)
+        val quoteMetricCache = HashMap<Char, GlyphMetric>(128)
+        val attrMetricCache = HashMap<Char, GlyphMetric>(64)
+
+        val bodyLineHeight = bodySizePx * config.lineHeightMultiplier
+        val titleLineHeight = titleSizePx * 1.48f
+        val quoteLineHeight = quoteSizePx * (config.lineHeightMultiplier * 0.96f).coerceAtLeast(1.62f)
+        val attrLineHeight = attrSizePx * 1.62f
+
+        val paraGap = bodySizePx * 0.62f
+        val quoteGap = quoteSizePx * 0.45f
+        val quoteInsetLeft = 6f * density
+        val quoteInsetRight = 4f * density
+        val titleBarW = 3.5f * density
+        val titleBarGap = 10f * density
+        val rightEdgePx = leftEdgePx + contentWidthPx
+
+        val pages = mutableListOf<LaidOutPage>()
+        var curLines = mutableListOf<LaidOutLine>()
+        var curImages = mutableListOf<LaidOutImage>()
+        var curDividers = mutableListOf<LaidOutDivider>()
+        var curFootnotes = mutableListOf<InlineBadgeRun>()
+        var curY = 0f
+        var pageStartOffset = 0
+        var pageEndOffset = 0
+        var runningCharOffset = 0
+
+        fun flushPage() {
+            if (curLines.isEmpty() && curImages.isEmpty() && curDividers.isEmpty()) return
+            pages.add(
+                LaidOutPage(
+                    chapterIndex = chapter.index,
+                    chapterTitle = chapter.title,
+                    pageIndexInChapter = pages.size,
+                    totalPagesInChapter = 0,
+                    startCharOffset = pageStartOffset,
+                    endCharOffset = pageEndOffset.coerceAtLeast(pageStartOffset),
+                    lines = curLines,
+                    images = curImages,
+                    dividers = curDividers,
+                    footnotes = curFootnotes,
+                    usedHeightPx = curY
+                )
+            )
+            curLines = mutableListOf()
+            curImages = mutableListOf()
+            curDividers = mutableListOf()
+            curFootnotes = mutableListOf()
+            curY = 0f
+            pageStartOffset = runningCharOffset
+            pageEndOffset = runningCharOffset
+        }
+
+        fun ensureSpace(neededHeight: Float) {
+            if (curY > 0f && curY + neededHeight > contentHeightPx) {
+                flushPage()
+            }
+        }
+
+        var prevBlockWasQuote = false
+
+        for (block in chapter.blocks) {
+            when (block) {
+                is ReaderBlock.ChapterTitle -> {
+                    val topPad = if (curY == 0f) 18f * density else 24f * density
+                    curY += topPad
+                    val textStartX = leftEdgePx + titleBarW + titleBarGap
+                    val maxW = (contentWidthPx - titleBarW - titleBarGap).coerceAtLeast(100f)
+                    val fm = titlePaint.fontMetrics
+                    val wrapped = wrapTextToLines(
+                        text = block.title,
+                        paint = titlePaint,
+                        metricCache = titleMetricCache,
+                        maxWidthFirstLine = maxW,
+                        maxWidthNextLine = maxW
+                    )
+                    wrapped.forEachIndexed { idx, wLine ->
+                        ensureSpace(titleLineHeight)
+                        val baseline = curY + titleLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                        val charXs = buildCharXs(wLine, titlePaint, textStartX, maxW, justify = false)
+                        val showBar = idx == 0
+                        val barRect = if (showBar) {
+                            val barH = titleSizePx * 1.08f
+                            val barCenterY = baseline - titleSizePx * 0.34f
+                            RectF(leftEdgePx, barCenterY - barH / 2f, leftEdgePx + titleBarW, barCenterY + barH / 2f)
+                        } else null
+                        val lineStart = runningCharOffset + wLine.startIdx
+                        val lineEnd = runningCharOffset + wLine.endIdx
+                        curLines.add(
+                            LaidOutLine(
+                                kind = LineKind.CHAPTER_TITLE,
+                                text = wLine.text,
+                                charXs = charXs,
+                                charAdvances = wLine.widths,
+                                baselineY = baseline,
+                                topY = curY,
+                                bottomY = curY + titleLineHeight,
+                                fontSizePx = titleSizePx,
+                                showTitleAccentBar = showBar,
+                                accentBarRect = barRect,
+                                charStartOffset = lineStart,
+                                charEndOffset = lineEnd
+                            )
+                        )
+                        pageEndOffset = lineEnd
+                        curY += titleLineHeight
+                    }
+                    curY += 16f * density
+                    runningCharOffset += block.title.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.Paragraph -> {
+                    if (prevBlockWasQuote) {
+                        curY += 8f * density
+                    }
+                    val firstIndent = bodySizePx * 2f
+                    val fm = bodyPaint.fontMetrics
+                    val subParas = block.text.split('\n')
+                    var localBase = 0
+                    for (sub in subParas) {
+                        val trimmed = sub.trimEnd()
+                        if (trimmed.isEmpty()) {
+                            localBase += sub.length + 1
+                            continue
+                        }
+                        val subFns = shiftFootnotes(block.footnotes, localBase, trimmed.length)
+                        val wrapped = wrapTextToLines(
+                            text = trimmed,
+                            paint = bodyPaint,
+                            metricCache = bodyMetricCache,
+                            maxWidthFirstLine = (contentWidthPx - firstIndent).coerceAtLeast(80f),
+                            maxWidthNextLine = contentWidthPx,
+                            footnotes = subFns
+                        )
+                        for ((idx, wLine) in wrapped.withIndex()) {
+                            ensureSpace(bodyLineHeight)
+                            val lineStartX = if (idx == 0) leftEdgePx + firstIndent else leftEdgePx
+                            val lineMaxW = if (idx == 0) contentWidthPx - firstIndent else contentWidthPx
+                            val baseline = curY + bodyLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                            val isLast = idx == wrapped.lastIndex
+                            val charXs = buildCharXs(
+                                line = wLine,
+                                paint = bodyPaint,
+                                startX = lineStartX,
+                                maxWidth = lineMaxW,
+                                justify = !isLast && wLine.text.length >= 6
+                            )
+                            val badges = buildBadges(wLine, charXs, baseline, bodySizePx, density)
+                            curFootnotes.addAll(badges)
+                            val lineStart = runningCharOffset + localBase + wLine.startIdx
+                            val lineEnd = runningCharOffset + localBase + wLine.endIdx
+                            curLines.add(
+                                LaidOutLine(
+                                    kind = LineKind.BODY,
+                                    text = wLine.text,
+                                    charXs = charXs,
+                                    charAdvances = wLine.widths,
+                                    baselineY = baseline,
+                                    topY = curY,
+                                    bottomY = curY + bodyLineHeight,
+                                    fontSizePx = bodySizePx,
+                                    badges = badges,
+                                    charStartOffset = lineStart,
+                                    charEndOffset = lineEnd
+                                )
+                            )
+                            pageEndOffset = lineEnd
+                            curY += bodyLineHeight
+                        }
+                        curY += paraGap * 0.72f
+                        localBase += sub.length + 1
+                    }
+                    curY += paraGap * 0.28f
+                    runningCharOffset += block.text.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.QuoteBlock -> {
+                    if (!prevBlockWasQuote && curY > 0f) {
+                        curY += 6f * density
+                    }
+                    val fm = quotePaint.fontMetrics
+                    val qLeft = leftEdgePx + quoteInsetLeft
+                    val qWidth = (contentWidthPx - quoteInsetLeft - quoteInsetRight).coerceAtLeast(100f)
+                    val subParas = block.text.split('\n')
+                    var localBase = 0
+                    for (sub in subParas) {
+                        val leadShift = sub.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                        val trimmed = sub.trim()
+                        if (trimmed.isEmpty()) {
+                            localBase += sub.length + 1
+                            continue
+                        }
+                        val useIndent = trimmed.length > 18
+                        val firstIndent = if (useIndent) quoteSizePx * 2f else 0f
+                        val subFns = shiftFootnotes(block.footnotes, localBase + leadShift, trimmed.length)
+                        val wrapped = wrapTextToLines(
+                            text = trimmed,
+                            paint = quotePaint,
+                            metricCache = quoteMetricCache,
+                            maxWidthFirstLine = (qWidth - firstIndent).coerceAtLeast(80f),
+                            maxWidthNextLine = qWidth,
+                            footnotes = subFns
+                        )
+                        for ((idx, wLine) in wrapped.withIndex()) {
+                            ensureSpace(quoteLineHeight)
+                            val lineStartX = if (idx == 0) qLeft + firstIndent else qLeft
+                            val lineMaxW = if (idx == 0) qWidth - firstIndent else qWidth
+                            val baseline = curY + quoteLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                            val isLast = idx == wrapped.lastIndex
+                            val charXs = buildCharXs(
+                                line = wLine,
+                                paint = quotePaint,
+                                startX = lineStartX,
+                                maxWidth = lineMaxW,
+                                justify = !isLast && wLine.text.length >= 6
+                            )
+                            val badges = buildBadges(wLine, charXs, baseline, quoteSizePx, density)
+                            curFootnotes.addAll(badges)
+                            val lineStart = runningCharOffset + localBase + leadShift + wLine.startIdx
+                            val lineEnd = runningCharOffset + localBase + leadShift + wLine.endIdx
+                            curLines.add(
+                                LaidOutLine(
+                                    kind = LineKind.QUOTE,
+                                    text = wLine.text,
+                                    charXs = charXs,
+                                    charAdvances = wLine.widths,
+                                    baselineY = baseline,
+                                    topY = curY,
+                                    bottomY = curY + quoteLineHeight,
+                                    fontSizePx = quoteSizePx,
+                                    badges = badges,
+                                    charStartOffset = lineStart,
+                                    charEndOffset = lineEnd
+                                )
+                            )
+                            pageEndOffset = lineEnd
+                            curY += quoteLineHeight
+                        }
+                        curY += quoteGap
+                        localBase += sub.length + 1
+                    }
+                    runningCharOffset += block.text.length
+                    prevBlockWasQuote = true
+                }
+
+                is ReaderBlock.AttributionBlock -> {
+                    val fm = attrPaint.fontMetrics
+                    val qWidth = (contentWidthPx - quoteInsetLeft - quoteInsetRight).coerceAtLeast(100f)
+                    val rightLimit = rightEdgePx - quoteInsetRight
+                    val wrapped = wrapTextToLines(
+                        text = block.text,
+                        paint = attrPaint,
+                        metricCache = attrMetricCache,
+                        maxWidthFirstLine = qWidth,
+                        maxWidthNextLine = qWidth
+                    )
+                    for (wLine in wrapped) {
+                        ensureSpace(attrLineHeight)
+                        val totalLineW = wLine.totalWidth
+                        val lineStartX = (rightLimit - totalLineW).coerceAtLeast(leftEdgePx + quoteInsetLeft)
+                        val baseline = curY + attrLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                        val charXs = buildCharXs(wLine, attrPaint, lineStartX, qWidth, justify = false)
+                        val lineStart = runningCharOffset + wLine.startIdx
+                        val lineEnd = runningCharOffset + wLine.endIdx
+                        curLines.add(
+                            LaidOutLine(
+                                kind = LineKind.ATTRIBUTION,
+                                text = wLine.text,
+                                charXs = charXs,
+                                charAdvances = wLine.widths,
+                                baselineY = baseline,
+                                topY = curY,
+                                bottomY = curY + attrLineHeight,
+                                fontSizePx = attrSizePx,
+                                charStartOffset = lineStart,
+                                charEndOffset = lineEnd
+                            )
+                        )
+                        pageEndOffset = lineEnd
+                        curY += attrLineHeight
+                    }
+                    curY += 16f * density
+                    runningCharOffset += block.text.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.ImageBlock -> {
+                    val targetH = (contentWidthPx * 0.62f).coerceAtMost(contentHeightPx * 0.60f)
+                    ensureSpace(targetH + 20f * density)
+                    val rect = RectF(leftEdgePx, curY + 8f * density, rightEdgePx, curY + 8f * density + targetH)
+                    curImages.add(LaidOutImage(block.zipEntryPath, block.localFilePath, rect, block.caption))
+                    curY += targetH + 20f * density
+                    runningCharOffset += 1
+                    pageEndOffset = runningCharOffset
+                    prevBlockWasQuote = false
+                }
+
+                ReaderBlock.Divider -> {
+                    ensureSpace(28f * density)
+                    val midY = curY + 14f * density
+                    val inset = contentWidthPx * 0.28f
+                    curDividers.add(LaidOutDivider(midY, leftEdgePx + inset, rightEdgePx - inset))
+                    curY += 28f * density
+                    prevBlockWasQuote = false
+                }
+            }
+        }
+
+        flushPage()
+
+        if (pages.isEmpty()) {
+            pages.add(
+                LaidOutPage(
+                    chapterIndex = chapter.index,
+                    chapterTitle = chapter.title,
+                    pageIndexInChapter = 0,
+                    totalPagesInChapter = 1,
+                    startCharOffset = 0,
+                    endCharOffset = 0,
+                    lines = emptyList(),
+                    images = emptyList(),
+                    dividers = emptyList(),
+                    footnotes = emptyList(),
+                    usedHeightPx = 0f
+                )
+            )
+        }
+
+        val total = pages.size
+        return pages.mapIndexed { idx, p -> p.copy(pageIndexInChapter = idx, totalPagesInChapter = total) }
+    }
+
+    private data class WrappedLine(
+        val text: String,
+        val widths: FloatArray,
+        val drawOffsets: FloatArray,
+        val totalWidth: Float,
+        val startIdx: Int,
+        val endIdx: Int,
+        val badgesByLocalIdx: Map<Int, InlineFootnote>
+    )
+
+    private fun shiftFootnotes(
+        footnotes: List<InlineFootnote>,
+        subStart: Int,
+        subLen: Int
+    ): Map<Int, InlineFootnote> {
+        if (footnotes.isEmpty()) return emptyMap()
+        val map = mutableMapOf<Int, InlineFootnote>()
+        for (fn in footnotes) {
+            val local = fn.charOffset - subStart
+            if (local in 0 until subLen) {
+                map[local] = fn
+            }
+        }
+        return map
+    }
+
+    private fun measureGlyph(
+        ch: Char,
+        paint: TextPaint,
+        cache: HashMap<Char, GlyphMetric>,
+        boundsRect: Rect
+    ): GlyphMetric {
+        cache[ch]?.let { return it }
+        val s = ch.toString()
+        val adv = paint.measureText(s)
+        paint.getTextBounds(s, 0, 1, boundsRect)
+        val metric = GlyphMetric(
+            advance = adv,
+            visualLeft = boundsRect.left.toFloat(),
+            visualWidth = boundsRect.width().toFloat().coerceAtLeast(paint.textSize * 0.14f)
+        )
+        cache[ch] = metric
+        return metric
+    }
+
+    private fun wrapTextToLines(
+        text: String,
+        paint: TextPaint,
+        metricCache: HashMap<Char, GlyphMetric>,
+        maxWidthFirstLine: Float,
+        maxWidthNextLine: Float,
+        footnotes: Map<Int, InlineFootnote> = emptyMap()
+    ): List<WrappedLine> {
+        if (text.isEmpty()) return emptyList()
+
+        val n = text.length
+        val fontSize = paint.textSize
+        val badgeSlotWidth = fontSize * 1.12f
+        val cjkLatinGap = fontSize * 0.14f
+        val boundsRect = Rect()
+
+        val advances = FloatArray(n)
+        val drawOffsets = FloatArray(n)
+
+        for (i in 0 until n) {
+            val ch = text[i]
+            val next = if (i < n - 1) text[i + 1] else '\u0000'
+
+            if (ch == FOOTNOTE_PLACEHOLDER_CHAR) {
+                advances[i] = badgeSlotWidth
+                drawOffsets[i] = 0f
+                continue
+            }
+
+            val m = measureGlyph(ch, paint, metricCache, boundsRect)
+            var slotW: Float
+            var offsetX: Float
+
+            when {
+                ch in OPEN_PUNCT -> {
+                    slotW = (fontSize * 0.58f).coerceAtLeast(m.visualWidth + fontSize * 0.22f)
+                    offsetX = slotW - fontSize * 0.08f - (m.visualLeft + m.visualWidth)
+                }
+                ch in CLOSE_PUNCT -> {
+                    val nextIsPunct = next != '\u0000' && (next in OPEN_PUNCT || next in CLOSE_PUNCT)
+                    slotW = if (nextIsPunct) {
+                        (fontSize * 0.54f).coerceAtLeast(m.visualWidth + fontSize * 0.24f)
+                    } else {
+                        (fontSize * 0.86f).coerceAtLeast(m.visualWidth + fontSize * 0.30f)
+                    }
+                    offsetX = fontSize * 0.11f - m.visualLeft
+                }
+                else -> {
+                    slotW = m.advance
+                    offsetX = 0f
+                    if (next != '\u0000' && ((isCjk(ch) && isLatinOrDigit(next)) || (isLatinOrDigit(ch) && isCjk(next)))) {
+                        slotW += cjkLatinGap
+                    }
+                }
+            }
+            advances[i] = slotW
+            drawOffsets[i] = offsetX
+        }
+
+        val lines = mutableListOf<WrappedLine>()
+        var start = 0
+        while (start < n) {
+            val maxW = if (lines.isEmpty()) maxWidthFirstLine else maxWidthNextLine
+            var w = 0f
+            var end = start
+            while (end < n && w + advances[end] <= maxW) {
+                w += advances[end]
+                end++
+            }
+            if (end == start) {
+                end = (start + 1).coerceAtMost(n)
+                w = advances[start]
+            } else if (end < n) {
+                if (isLatinOrDigit(text[end - 1]) && isLatinOrDigit(text[end])) {
+                    var wordStart = end - 1
+                    while (wordStart > start && isLatinOrDigit(text[wordStart - 1])) {
+                        wordStart--
+                    }
+                    if (wordStart > start && (end - wordStart) <= 14) {
+                        end = wordStart
+                    }
+                }
+                if (end < n && text[end] in NO_START_CHARS && end - start > 2) {
+                    val nextCh = text[end]
+                    val slack = maxW - w
+                    if ((nextCh == '，' || nextCh == '。' || nextCh == '、') && slack >= -fontSize * 0.25f) {
+                        end++
+                    } else {
+                        end--
+                    }
+                }
+                while (end - start > 2 && text[end - 1] in NO_END_CHARS) {
+                    end--
+                }
+            }
+
+            val sliceLen = end - start
+            val sliceText = text.substring(start, end)
+            val sliceWidths = FloatArray(sliceLen)
+            val sliceOffsets = FloatArray(sliceLen)
+            var total = 0f
+            val lineBadges = mutableMapOf<Int, InlineFootnote>()
+            for (k in 0 until sliceLen) {
+                val adv = advances[start + k]
+                sliceWidths[k] = adv
+                sliceOffsets[k] = drawOffsets[start + k]
+                total += adv
+                footnotes[start + k]?.let { lineBadges[k] = it }
+            }
+            lines.add(
+                WrappedLine(
+                    text = sliceText,
+                    widths = sliceWidths,
+                    drawOffsets = sliceOffsets,
+                    totalWidth = total,
+                    startIdx = start,
+                    endIdx = end,
+                    badgesByLocalIdx = lineBadges
+                )
+            )
+            start = end
+        }
+        return lines
+    }
+
+    private fun buildCharXs(
+        line: WrappedLine,
+        paint: TextPaint,
+        startX: Float,
+        maxWidth: Float,
+        justify: Boolean
+    ): FloatArray {
+        val len = line.text.length
+        val xs = FloatArray(len)
+        val slack = maxWidth - line.totalWidth
+        val extraPerGap = if (justify && len > 1 && slack > 0f && slack < paint.textSize * 3.8f) {
+            slack / (len - 1)
+        } else {
+            0f
+        }
+        var x = startX
+        for (i in 0 until len) {
+            xs[i] = x + line.drawOffsets[i]
+            x += line.widths[i] + extraPerGap
+        }
+        return xs
+    }
+
+    private fun buildBadges(
+        line: WrappedLine,
+        charXs: FloatArray,
+        baselineY: Float,
+        fontSizePx: Float,
+        density: Float
+    ): List<InlineBadgeRun> {
+        if (line.badgesByLocalIdx.isEmpty()) return emptyList()
+        val radius = fontSizePx * 0.43f
+        val hitPad = 14f * density
+        val centerY = baselineY - fontSizePx * 0.34f
+        return line.badgesByLocalIdx.mapNotNull { (localIdx, fn) ->
+            if (localIdx !in charXs.indices) return@mapNotNull null
+            val cx = charXs[localIdx] + line.widths[localIdx] / 2f
+            InlineBadgeRun(
+                id = fn.id,
+                content = fn.content,
+                centerX = cx,
+                centerY = centerY,
+                radius = radius,
+                hitRect = RectF(cx - radius - hitPad, centerY - radius - hitPad, cx + radius + hitPad, centerY + radius + hitPad)
+            )
+        }
+    }
+
+    private fun isCjk(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x4E00..0x9FFF ||
+            code in 0x3400..0x4DBF ||
+            code in 0x3000..0x303F ||
+            code in 0xFF00..0xFFEF
+    }
+
+    private fun isLatinOrDigit(ch: Char): Boolean {
+        return (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9')
+    }
+}

@@ -1,0 +1,118 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 1. 书页底托微投影 -->
+    <path
+        android:fillColor="#4D08090C"
+        android:pathData="M29,73.5 C38,68.8 46.5,70.2 54,75.8 C61.5,70.2 70,68.8 79,73.5 L77.5,76.8 C69,72.4 61.5,73.8 54,78.6 C46.5,73.8 39,72.4 30.5,76.8 Z" />
+
+    <!-- 2. 底层叠页（呈现精装厚纸层次） -->
+    <path
+        android:fillColor="#9A8F7D"
+        android:fillAlpha="0.55"
+        android:pathData="M29,49.8 C38.5,45 47,47 54,53.2 C61,47 69.5,45 79,49.8 L79,73.2 C70,68.4 61.5,69.8 54,75.2 C46.5,69.8 38,68.4 29,73.2 Z" />
+
+    <!-- 3. 左页宣纸（靠近中缝受灯火照耀更暖亮） -->
+    <path
+        android:pathData="M30.5,47.5 C39.5,43.2 47.5,45.2 54,51.2 L54,73.2 C47.5,67.8 39.2,66.2 30.5,70.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="31"
+                android:startY="64"
+                android:endX="54"
+                android:endY="52">
+                <item android:offset="0" android:color="#FFDCD0BB" />
+                <item android:offset="0.55" android:color="#FFEDE3D1" />
+                <item android:offset="1" android:color="#FFFFF8EA" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 4. 右页宣纸（镜像渐变，温润通透） -->
+    <path
+        android:pathData="M77.5,47.5 C68.5,43.2 60.5,45.2 54,51.2 L54,73.2 C60.5,67.8 68.8,66.2 77.5,70.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="77"
+                android:startY="64"
+                android:endX="54"
+                android:endY="52">
+                <item android:offset="0" android:color="#FFD2C5AE" />
+                <item android:offset="0.55" android:color="#FFE8DCCA" />
+                <item android:offset="1" android:color="#FFFFF6E6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 5. 书页极细受光高光描边与中缝折痕 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30.5,47.5 C39.5,43.2 47.5,45.2 54,51.2 C60.5,45.2 68.5,43.2 77.5,47.5"
+        android:strokeWidth="0.9"
+        android:strokeColor="#BFFFFFF6"
+        android:strokeLineCap="round" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,51.2 L54,73.2"
+        android:strokeWidth="1.0"
+        android:strokeColor="#4D5F4E3A"
+        android:strokeLineCap="round" />
+
+    <!-- 6. 极克制的纸面文字细痕（强化阅读器气质） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,53.5 C41,51.8 45.8,52.2 49.5,54.4 M36,58.8 C41,57.1 45.8,57.5 49.5,59.7 M36,64.1 C39.8,62.8 43.2,62.9 46.2,64.2"
+        android:strokeWidth="0.85"
+        android:strokeColor="#386B5A45"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58.5,54.4 C62.2,52.2 67,51.8 72,53.5 M58.5,59.7 C62.2,57.5 67,57.1 72,58.8 M58.5,64.8 C61.8,63.3 65.4,62.8 69.2,63.6"
+        android:strokeWidth="0.85"
+        android:strokeColor="#386B5A45"
+        android:strokeLineCap="round" />
+
+    <!-- 7. 灯火外圈柔光 -->
+    <path android:pathData="M54,24 A15,15 0 1,1 53.99,24 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="38"
+                android:gradientRadius="14">
+                <item android:offset="0" android:color="#66F8D892" />
+                <item android:offset="0.55" android:color="#24E0745A" />
+                <item android:offset="1" android:color="#00E0745A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 8. 渐变水滴灯焰（暖金 → 枫红） -->
+    <path
+        android:pathData="M54,27.2 C54,27.2 60.4,34.8 60.4,39.2 C60.4,42.8 57.55,45.6 54,45.6 C50.45,45.6 47.6,42.8 47.6,39.2 C47.6,34.8 54,27.2 54,27.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="27.5"
+                android:endX="54"
+                android:endY="45.6">
+                <item android:offset="0" android:color="#FFFBE4A6" />
+                <item android:offset="0.52" android:color="#FFEBBE74" />
+                <item android:offset="1" android:color="#FFE06D52" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 9. 焰心高光微粒 -->
+    <path
+        android:fillColor="#E6FFFDF6"
+        android:pathData="M54,34.2 C54,34.2 56.6,37.8 56.6,39.8 C56.6,41.3 55.44,42.5 54,42.5 C52.56,42.5 51.4,41.3 51.4,39.8 C51.4,37.8 54,34.2 54,34.2 Z" />
+</vector>

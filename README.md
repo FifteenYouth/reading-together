@@ -1,42 +1,60 @@
-# Reading Together · 共读
+# 灯页 · Dengye
 
-一个只属于两个人的私密共读网站。每轮共读一本书，自动从微信读书 Agent API Gateway 同步双方的进度、时长、划线与想法，支持每日边注留言、回复、引用与历史轮次归档。
+一款追求极致文学排版与丝滑手感的 **纯原生 Android 电子书阅读器**，以 **macOS Liquid Glass** 通透毛玻璃美学构建，并在纯净独读之外提供可选的 **书友共读层** 与 **微信读书单向数据同步**。
 
-## 页面
+> 原有共读网站项目（Next.js + SQLite）已归档于 [`web/`](./web/) 目录（只读保留）。
 
-- `/login` — 登录页（与原型同款水墨夜色两盏灯风格，记住我 90 天）
-- `/rounds/[seq]` — 轮次页（竖排书名 Hero、两盏灯进度环、书页之河 SVG、日日边注时间线、底部落笔框、旧书架）
-- `/u/[username]` — 用户主页（灯火头像 Hero、统计条、26 周灯火日历、共读足迹、近来的边注、切换另一位读者）
-- `/rounds/new` — 开启新一轮（支持微信读书搜书与手动填写，支持不同版本 bookId）
-- `/settings` — 设置（个人资料、代表色互换、微信读书 API Key 加密连接/断开、一键删除导入数据、最近 20 次同步记录）
+---
 
-## 本地运行
+## 核心特性（已完成阶段 0–5）
 
-```bash
-cp .env.example .env
-# 生成 32 字节 base64 填入 APP_ENCRYPTION_KEY：
-# node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+- **纯原生技术栈**：Kotlin 2 + Jetpack Compose + 自研原生 Canvas 文学排版与分页引擎 + `haze` 液态毛玻璃 + 原生 SQLite（v3）+ DataStore。
+- **旗帜级中文排版与 120Hz 翻页**：
+  - 光学中文标点对齐、避头尾禁则、中西文微距、两端对齐；
+  - 独立正文 / 引言字体（宋体、朱雀仿宋、正楷、黑体），自动识别书信/引言/题词/落款；
+  - 微信读书风格行内圆形「注」徽标 + 一体成型毛玻璃锚定气泡；
+  - 真 3D 贝塞尔仿真卷页（含背面透墨反射、动态投影、1:1 跟手回翻），以及覆盖 / 平移 / 滚动共 4 种翻页模式。
+- **流畅选字、划线与想法**：
+  - 长按自由左右/上下划选、120Hz 液态连续延长高亮与柔光笔尖光标；
+  - 支持底纹 / 直线 / 波浪 3 种笔触与 5 色灯火色，点击已有划线整句选中修改；
+  - 活版印刷 × 水晶毛玻璃「想法 Note」弹窗，全书关键词搜索、书签与前台活跃读时心跳统计。
+- **微信读书单向同步 & TMDB 式图书刮削**：
+  - 兼容微信读书 Agent API Gateway，支持书架/单书进度、逐日时长、划线与想法同步；
+  - 双源时长严格分桶（本机 `reader_seconds` + 微信读书 `weread_seconds` 互不覆盖），真实驱动 12 周灯火热力图；
+  - 归一化 + Bigram 模糊锚定入书（跨译本未命中项进入边注抽屉，零丢失）；
+  - 进度领先时底部轻提示一键跳转；书城检索与高清封面/译者/出版社/简介一键刮削。
+- **克制可选的书内共读层**：
+  - 顶栏双灯按钮一键开关共读层 / 纯净独读；
+  - 书友虚线下划线、双人重合「心有灵犀」琥珀金底晕、防剧透毛玻璃遮罩、同源水晶卡片实时回复与持久化；
+  - 四合一左侧抽屉：`目录 | 划线 | 共读 | 书签`。
 
-npm install
-npm run seed:demo   # 创建两个账号并写入 7 轮演示数据（npm run seed 仅创建账号）
-npm run dev
+---
+
+## 目录结构
+
+```text
+reading together/
+├─ AGENT.md                        # 项目协作边界与硬盘红线约束
+├─ AGENTS.md                       # AI 入口索引
+├─ reader-prototype.html           # 高保真 HTML 交互与视觉基准原型
+├─ docs/
+│  └─ reader-evolution-notes.md    # 演进调研、iPad 方案与磁盘记录
+├─ android/                        # 纯原生 Android 阅读器工程（当前唯一主线）
+└─ web/                            # 原共读网站归档（只读冻结）
 ```
 
-默认演示账号（可通过 `.env` 修改）：
+---
 
-- `reader-a` / `change-me`（读者甲 · 枫红）
-- `reader-b` / `change-me`（读者乙 · 灯黄）
+## 本地构建与真机安装
 
-## 常用命令
+本机采用 E 盘便携工具链（`E:\AndroidDev`），避免占用 C 盘空间：
 
-- `npm run typecheck` — TypeScript 类型检查
-- `npm test` — 运行 Vitest 单元测试
-- `npm run build` — Next.js 生产构建（`output: "standalone"`）
-- `npm run user:create -- <username> <password> [displayName] [initial] [maple|lamp]` — 创建或重置账号密码
+- 编译高性能 `preview` 包：`.\android\run-android.ps1 -Task assemblePreview`
+- 一键推送安装到真机：双击 `android\双击安装到手机.bat`
+- 一键编译并安装：双击 `android\双击编译并安装.bat`
 
-## 同步与安全
+---
 
-- 定时同步默认每天 `04:00`、`12:00`、`18:00`、`22:30`（`Asia/Shanghai`），可通过 `SYNC_CRON` 调整。
-- 微信读书 API Key 使用 AES-256-GCM 加密存储，界面仅显示末 4 位，日志自动脱敏。
-- 全站设置 `noindex, nofollow, noarchive` 与 `robots.txt` 禁止搜索引擎收录。
-- 写操作校验 `Origin`，登录失败 5 次锁定 15 分钟，会话 Cookie 为 `HttpOnly` + `SameSite=Lax`。
+## 下一步规划（阶段 6）
+
+- 接入真实云端后端与对象存储（用户注册/登录、管理员权限与共享 EPUB 书库、跨用户实时共读划线/回复同步、个人阅读数据云备份）。

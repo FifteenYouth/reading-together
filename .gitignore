@@ -1,7 +1,8 @@
 node_modules/
 .next/
 out/
-data/
+/data/
+/web/data/
 *.db
 *.db-*
 .env
@@ -10,3 +11,11 @@ data/
 next-env.d.ts
 *.tsbuildinfo
 test-results/
+
+# Android
+*.apk
+*.aab
+.gradle/
+local.properties
+android/.idea/
+android/**/build/

@@ -1,0 +1,218 @@
+package com.readingtogether.reader.reader.parser
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+
+/**
+ * 纯 Kotlin TXT 智能解析器
+ * - 自动识别 UTF-8 / GB18030（兼容 GBK / GB2312）
+ * - 自动分章（中文章节正则 + 无章节大文件切片兜底）
+ * - 自动识别 `【注：...】`/`〔注：...〕` 行内注释与章首引言+`——`落款（文楷）
+ */
+object TxtParser {
+
+    private val CHAPTER_HEADING_REGEX = Regex(
+        "^\\s*(?:第[零一二三四五六七八九十百千万两0-9]{1,8}[章节回卷部篇集](?:\\s+.*|[:：·、].*|$)|Chapter\\s+\\d+(?:[\\s.:：-].*|$)|序[言章幕]?|楔子|引子|尾声|后记|番外.*)\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_NOTE_REGEX = Regex("[【\\[]\\s*注\\s*[:：]\\s*([^】\\]]{1,400})[】\\]]|〔\\s*注\\s*[:：]\\s*([^〕]{1,400})〕")
+    private val ATTR_PREFIX_REGEX = Regex("^\\s*(?:——|──|—{1,2}|--)")
+
+    private const val FALLBACK_CHUNK_CHARS = 7500
+
+    fun inspectMeta(file: File): Result<ImportedBookMeta> = runCatching {
+        val text = decodeSmart(file.readBytes())
+        val chapters = splitChapters(text, file.nameWithoutExtension)
+        val totalChars = chapters.sumOf { it.totalChars }
+        val firstPara = chapters.firstOrNull()?.blocks
+            ?.filterIsInstance<ReaderBlock.Paragraph>()
+            ?.firstOrNull()?.text.orEmpty()
+        ImportedBookMeta(
+            title = file.nameWithoutExtension,
+            author = "本地文档",
+            publisher = "TXT 导入",
+            intro = firstPara.take(96).ifBlank { "从本地导入的纯文本文档，已智能分为 ${chapters.size} 节。" },
+            wordCountText = EpubParser.formatWordCount(totalChars),
+            chapterCount = chapters.size.coerceAtLeast(1),
+            format = "TXT",
+            coverBytes = null
+        )
+    }
+
+    fun parseDocument(bookId: String, title: String, file: File): Result<ReaderDocument> = runCatching {
+        val text = decodeSmart(file.readBytes())
+        val chapters = splitChapters(text, title.ifBlank { file.nameWithoutExtension })
+        ReaderDocument(
+            bookId = bookId,
+            title = title.ifBlank { file.nameWithoutExtension },
+            author = "本地文档",
+            chapters = chapters,
+            epubFilePath = null
+        )
+    }
+
+    private fun decodeSmart(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        // UTF-8 BOM
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        // UTF-16 BOM
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        // Try strict UTF-8
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Exception) {
+            runCatching {
+                String(bytes, Charset.forName("GB18030"))
+            }.getOrElse {
+                String(bytes, Charsets.UTF_8)
+            }
+        }
+    }
+
+    private fun splitChapters(rawText: String, fallbackTitle: String): List<ParsedChapter> {
+        val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n')
+
+        val rawChapters = mutableListOf<Pair<String, MutableList<String>>>()
+        var currentTitle: String? = null
+        var currentLines = mutableListOf<String>()
+
+        for (line in lines) {
+            val trimmed = line.trim().replace("\u3000", " ").trim()
+            if (trimmed.isNotEmpty() && trimmed.length <= 42 && CHAPTER_HEADING_REGEX.matches(trimmed)) {
+                if (currentTitle != null || currentLines.any { it.isNotBlank() }) {
+                    rawChapters.add((currentTitle ?: "卷首") to currentLines)
+                }
+                currentTitle = trimmed
+                currentLines = mutableListOf()
+            } else {
+                currentLines.add(line)
+            }
+        }
+        if (currentTitle != null || currentLines.any { it.isNotBlank() }) {
+            rawChapters.add((currentTitle ?: fallbackTitle) to currentLines)
+        }
+
+        // 若未检测到任何章节标题，按字数均匀切片
+        val finalRaw = if (rawChapters.size <= 1 && normalized.length > FALLBACK_CHUNK_CHARS * 1.4) {
+            val chunks = mutableListOf<Pair<String, List<String>>>()
+            val buf = mutableListOf<String>()
+            var acc = 0
+            for (line in lines) {
+                buf.add(line)
+                acc += line.length
+                if (acc >= FALLBACK_CHUNK_CHARS && line.isBlank()) {
+                    chunks.add("第 ${chunks.size + 1} 节" to buf.toList())
+                    buf.clear()
+                    acc = 0
+                }
+            }
+            if (buf.isNotEmpty()) {
+                chunks.add("第 ${chunks.size + 1} 节" to buf.toList())
+            }
+            chunks
+        } else {
+            rawChapters
+        }
+
+        return finalRaw.mapIndexed { idx, (title, bodyLines) ->
+            val blocks = buildBlocks(title, bodyLines)
+            val totalChars = blocks.sumOf { b ->
+                when (b) {
+                    is ReaderBlock.ChapterTitle -> b.title.length
+                    is ReaderBlock.Paragraph -> b.text.length
+                    is ReaderBlock.QuoteBlock -> b.text.length
+                    is ReaderBlock.AttributionBlock -> b.text.length
+                    else -> 0
+                }
+            }
+            ParsedChapter(index = idx, title = title, blocks = blocks, totalChars = totalChars)
+        }.filter { it.totalChars > 0 || it.blocks.size > 1 }
+            .ifEmpty {
+                listOf(
+                    ParsedChapter(
+                        index = 0,
+                        title = fallbackTitle,
+                        blocks = listOf(
+                            ReaderBlock.ChapterTitle(fallbackTitle),
+                            ReaderBlock.Paragraph("文档内容为空。")
+                        ),
+                        totalChars = 7
+                    )
+                )
+            }
+    }
+
+    private fun buildBlocks(title: String, lines: List<String>): List<ReaderBlock> {
+        val raw = mutableListOf<ReaderBlock>()
+        raw.add(ReaderBlock.ChapterTitle(title))
+
+        var fnCounter = 0
+        for (line in lines) {
+            val trimmed = line.replace('\u3000', ' ').trim()
+            if (trimmed.isEmpty()) continue
+            val (text, fns) = extractInlineNotes(trimmed) { fnCounter++ }
+            if (text.isNotEmpty()) {
+                if (ATTR_PREFIX_REGEX.containsMatchIn(text) && text.length <= 64) {
+                    raw.add(ReaderBlock.AttributionBlock(text))
+                } else {
+                    raw.add(ReaderBlock.Paragraph(text, fns))
+                }
+            }
+        }
+
+        // 章首引言 heuristic：标题后 1~2 短段 + 落款自动升格为文楷 QuoteBlock
+        val attrIdx = (1..minOf(raw.lastIndex, 4)).firstOrNull { raw[it] is ReaderBlock.AttributionBlock }
+        if (attrIdx != null && attrIdx > 1) {
+            val ok = (1 until attrIdx).all {
+                val b = raw[it]
+                b is ReaderBlock.Paragraph && b.text.length <= 200
+            }
+            if (ok) {
+                for (i in 1 until attrIdx) {
+                    val b = raw[i] as ReaderBlock.Paragraph
+                    raw[i] = ReaderBlock.QuoteBlock(b.text, b.footnotes)
+                }
+            }
+        }
+        return raw
+    }
+
+    private fun extractInlineNotes(
+        input: String,
+        nextId: () -> Int
+    ): Pair<String, List<InlineFootnote>> {
+        val matches = INLINE_NOTE_REGEX.findAll(input).toList()
+        if (matches.isEmpty()) return input to emptyList()
+        val sb = StringBuilder()
+        val fns = mutableListOf<InlineFootnote>()
+        var cursor = 0
+        for (m in matches) {
+            sb.append(input.substring(cursor, m.range.first))
+            val content = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+            fns.add(
+                InlineFootnote(
+                    id = "txtfn_${nextId()}",
+                    charOffset = sb.length,
+                    content = content
+                )
+            )
+            sb.append(FOOTNOTE_PLACEHOLDER_CHAR)
+            cursor = m.range.last + 1
+        }
+        sb.append(input.substring(cursor))
+        return sb.toString() to fns
+    }
+}

@@ -1,0 +1,51 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 深松烟墨夜底色（中心略暖微亮） -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="46"
+                android:gradientRadius="74">
+                <item android:offset="0" android:color="#FF252A36" />
+                <item android:offset="0.58" android:color="#FF171A22" />
+                <item android:offset="1" android:color="#FF101218" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 上方暖琥珀灯火漫射光晕 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="39"
+                android:gradientRadius="42">
+                <item android:offset="0" android:color="#52EBBE74" />
+                <item android:offset="0.45" android:color="#24E0745A" />
+                <item android:offset="1" android:color="#00E0745A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 极柔和底部书页反射微光 -->
+    <path android:pathData="M14,54 L94,54 L94,96 L14,96 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="72"
+                android:gradientRadius="34">
+                <item android:offset="0" android:color="#1FF6E8D0" />
+                <item android:offset="1" android:color="#00F6E8D0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
