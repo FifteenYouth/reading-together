@@ -12,6 +12,7 @@ import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.ui.components.FloatingGlassTabBar
 import com.readingtogether.reader.ui.components.LocalLiquidInkCompositionProbe
 import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
@@ -88,6 +89,70 @@ abstract class CollectionInteractionCases {
         val during = inkCompositions.get() - before
         assertTrue("Sub-detent motion should not recompose the label row per frame (actual: $during)", during <= 2)
         screen.onNodeWithText("书架").assertIsSelected()
+    }
+
+    @Test fun capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls() {
+        var capture by mutableStateOf(false)
+        var current by mutableStateOf(AppTab.SHELF)
+        val observations = mutableListOf<Pair<String, MochiBackdrop?>>()
+        screen.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                val shelf = rememberMochiBackdrop(Color.White)
+                val library = rememberMochiBackdrop(Color.White)
+                CompositionLocalProvider(LocalCollectionControlBackdropProbe provides { label, source ->
+                    observations += label to source
+                }) {
+                    Box(Modifier.fillMaxSize()) {
+                        if (current == AppTab.SHELF) {
+                            ShelfScreen(ReaderUiState(books = listOf(local, shared)), {}, {}, {}, {}, {}, {}, {}, {}, {},
+                                sharedBackdrop = shelf, captureBackdrop = capture)
+                        } else {
+                            LibraryScreen(ReaderUiState(books = listOf(local, shared), activeTab = AppTab.LIBRARY,
+                                serverBaseUrl = "https://example.invalid", authToken = "fixture", isAdmin = true),
+                                onQueryChange = {}, onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {},
+                                sharedBackdrop = library, captureBackdrop = capture)
+                        }
+                        FloatingGlassTabBar(current, { current.ordinal.toFloat() },
+                            if (current == AppTab.SHELF) shelf else library,
+                            onSelect = { current = it }, modifier = Modifier.align(Alignment.BottomCenter))
+                    }
+                }
+            }
+        }
+        // Activate the same capture gate used by the real launch reveal.
+        // An uncaptured search is safe; the page's own source must remain
+        // inaccessible to controls even after recording becomes active.
+        screen.waitForIdle()
+        screen.runOnIdle {
+            assertTrue(observations.any { it.first == "搜索书架中的书名、作者" })
+            capture = true
+        }
+        screen.waitForIdle()
+        screen.runOnIdle {
+            assertTrue("Actual shelf search must be composed", observations.any {
+                it.first == "搜索书架中的书名、作者"
+            })
+            assertTrue("Captured shelf controls must never sample their own source: $observations",
+                observations.all { it.second == null })
+        }
+        screen.onNodeWithContentDescription("排序与书架显示").performClick()
+        screen.onNodeWithText("按书名排序").performClick()
+        screen.runOnIdle { observations.clear(); current = AppTab.LIBRARY }
+        screen.waitForIdle()
+        screen.runOnIdle {
+            assertTrue(observations.any { it.first == "搜索公共书名、作者或译者" })
+            assertTrue(observations.any { it.first == "更多书目操作" })
+            assertTrue("Captured catalog controls must never sample their own source: $observations",
+                observations.all { it.second == null })
+        }
+        screen.onNodeWithContentDescription("更多书目操作").performClick()
+        screen.onNodeWithText("管理书目").performClick()
+        // The capture can tear down while another screen covers the page.
+        screen.runOnIdle { capture = false }
+        screen.waitForIdle()
+        screen.runOnIdle { capture = true }
+        screen.waitForIdle()
+        screen.onNodeWithContentDescription(shared.title).assertIsDisplayed()
     }
 
     @Test fun shelfImportOffersRetryThenShowsTheRightBookWithoutPublishingOrEnteringReader() {

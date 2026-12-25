@@ -4,15 +4,20 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import com.readingtogether.reader.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,53 +69,78 @@ internal fun idleUpdateAction(idleAllowed: Boolean, enabled: Boolean, explicitIn
     return IdleUpdateAction.NONE
 }
 
+/** Test seam exercises the same signed-channel gate and asynchronous recovery with a public
+ * pinned identity and fault-injected storage. Production always uses the real package manager. */
+internal data class PreviewUpdaterStartup(
+    val channelEnabled: Boolean = BuildConfig.PREVIEW_UPDATE_CHANNEL,
+    val identity: (Context) -> ApkIdentity = { PreviewUpdateVerifier(it).installed() },
+    val preferences: (Context) -> SharedPreferences = { it.getSharedPreferences("preview_update_state", Context.MODE_PRIVATE) },
+    val staging: (Context) -> PreviewStage = { PreviewStage(it) }
+)
+
 /**
  * Preview-only, one public repository, no account/WeRead/server credentials. MainActivity owns the
  * foreground/route/write-idle barrier; never commit from a worker or broadcast receiver.
  */
-class PreviewUpdater private constructor(private val app: Context) {
+class PreviewUpdater private constructor(private val app: Context, private val startup: PreviewUpdaterStartup = PreviewUpdaterStartup()) {
     companion object {
         @Volatile private var singleton: PreviewUpdater? = null
         fun get(context: Context): PreviewUpdater = singleton ?: synchronized(this) {
             singleton ?: PreviewUpdater(context.applicationContext).also { singleton = it }
         }
+        internal fun createForTest(context: Context, startup: PreviewUpdaterStartup): PreviewUpdater =
+            PreviewUpdater(context.applicationContext, startup)
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val verifier = PreviewUpdateVerifier(app)
-    private val installed = runCatching { verifier.installed() }.getOrElse {
+    // Dispatch the optional controller after Activity construction, never reenter startup on Main.immediate.
+    // A root coroutine failure in a SupervisorJob is otherwise forwarded to Android's fatal handler.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            // Root coroutine failures can be reported from a worker dispatcher. Close the
+            // volatile commit gate immediately; mutate coordinator fields only on Main.
+            faulted = true
+            if (Looper.myLooper() == Looper.getMainLooper()) failClosed()
+            else Handler(Looper.getMainLooper()).post { failClosed() }
+        }
+    })
+    private val verifier by lazy { PreviewUpdateVerifier(app) }
+    private val installed = runCatching { startup.identity(app) }.getOrElse {
         ApkIdentity(app.packageName, 0L, "", emptySet(), false, true)
     }
-    private val eligible = eligiblePreview(BuildConfig.PREVIEW_UPDATE_CHANNEL, installed)
-    private val prefs by lazy { app.getSharedPreferences("preview_update_state", Context.MODE_PRIVATE) }
-    private val stage by lazy { PreviewStage(app) }
+    private val eligible = eligiblePreview(startup.channelEnabled, installed)
+    private val prefs by lazy { startup.preferences(app) }
+    private val stage by lazy { startup.staging(app) }
     private val github = GithubPreviewRelease()
     private val installer: PackageInstaller get() = app.packageManager.packageInstaller
     private val _state = MutableStateFlow(PreviewUpdateState(eligible = eligible,
-        enabled = eligible && prefs.getBoolean("enabled", true), phase = if (eligible) UpdatePhase.IDLE else UpdatePhase.UNAVAILABLE,
+        enabled = false, phase = if (eligible) UpdatePhase.IDLE else UpdatePhase.UNAVAILABLE,
         currentVersionName = installed.versionName, currentVersionCode = installed.versionCode,
-        message = if (eligible) null else "此构建未启用签名预览自动更新频道", canRequestInstalls = eligible && permissionGranted()))
+        message = if (eligible) "正在准备更新组件" else "此构建未启用签名预览自动更新频道", canRequestInstalls = false))
     val state: StateFlow<PreviewUpdateState> = _state.asStateFlow()
 
     private var foreground = false
     private var idle = false
     private var commitGuard: (() -> Boolean)? = null
     private var initialized = false
+    private var recovering = false
+    @Volatile private var faulted = false
+    private var retryAfterFault = false
+    private val queuedStatuses = ArrayDeque<Intent>()
     private var candidate: PreviewRelease? = null
     private var ready: PreviewRelease? = null
     private var operation: Job? = null
     private var operationAuto = false
     private var userCancelled = false
     private var explicitInstall = false
-    private var suppressedVersion = if (eligible) prefs.getLong("suppressed_version", -1L) else -1L
-    private var receipt: InstallReceipt? = if (eligible) loadReceipt() else null
+    private var suppressedVersion = -1L
+    private var receipt: InstallReceipt? = null
     private var approvalIntent: Intent? = null
     private var generation = 0L
     private var lastSessionPoll = 0L
 
     init {
-        if (eligible) {
-            scope.launch { recover() }
+        if (eligible) contain {
+            beginRecovery()
             scope.launch {
                 while (isActive) {
                     delay(60_000L)
@@ -118,6 +148,58 @@ class PreviewUpdater private constructor(private val app: Context) {
                 }
             }
         }
+    }
+
+    private data class StartupState(val enabled: Boolean, val suppressed: Long, val receipt: InstallReceipt?)
+
+    private fun beginRecovery() {
+        if (!eligible || recovering || operation != null) return
+        retryAfterFault = false
+        faulted = false
+        initialized = false
+        recovering = true
+        setPhase(UpdatePhase.IDLE, "正在准备更新组件")
+        scope.launch {
+            try {
+                // Typed preference reads and file creation can fail on real devices. They are
+                // deliberately outside Activity construction and inside the same failure boundary.
+                val stored = withContext(Dispatchers.IO) {
+                    StartupState(prefs.getBoolean("enabled", true), prefs.getLong("suppressed_version", -1L), loadReceipt())
+                }
+                suppressedVersion = stored.suppressed
+                receipt = stored.receipt
+                _state.update { it.copy(enabled = stored.enabled, canRequestInstalls = permissionGranted()) }
+                recover()
+                _state.update { if (it.phase == UpdatePhase.IDLE && it.message == "正在准备更新组件") it.copy(message = null) else it }
+                initialized = true
+                while (queuedStatuses.isNotEmpty()) handleInstallStatus(queuedStatuses.removeFirst())
+                if (!faulted) pump()
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failClosed() }
+            catch (_: LinkageError) { failClosed() }
+            catch (_: OutOfMemoryError) { failClosed() }
+            finally { recovering = false }
+        }
+    }
+
+    /** Optional updater failures must not stop the library/reader or implicitly enable a retry. */
+    private fun failClosed() {
+        faulted = true
+        initialized = false
+        idle = false
+        explicitInstall = false
+        // Retain a committed OS receipt; its callback remains verifiable. No new install can start.
+        if (receipt?.committed != true) operation?.cancel()
+        _state.update { it.copy(enabled = false, phase = UpdatePhase.ERROR,
+            message = "更新组件暂时不可用，已暂停更新。阅读不受影响，可在设置中重试。") }
+    }
+
+    private inline fun contain(action: () -> Unit) {
+        try { action() }
+        catch (_: CancellationException) { /* closed route or app lifecycle */ }
+        catch (_: Exception) { failClosed() }
+        catch (_: LinkageError) { failClosed() }
+        catch (_: OutOfMemoryError) { failClosed() }
     }
 
     /** Set/clear synchronously from MainActivity; null is a closed gate, never permission. */
@@ -139,8 +221,9 @@ class PreviewUpdater private constructor(private val app: Context) {
         pump()
     }
 
-    fun setEnabled(enabled: Boolean) {
-        if (!eligible) return
+    fun setEnabled(enabled: Boolean) { contain { setEnabledInternal(enabled) } }
+    private fun setEnabledInternal(enabled: Boolean) {
+        if (!eligible || !initialized || faulted) return
         prefs.edit().putBoolean("enabled", enabled).apply()
         _state.update { it.copy(enabled = enabled) }
         if (!enabled) {
@@ -149,14 +232,17 @@ class PreviewUpdater private constructor(private val app: Context) {
         } else pump()
     }
 
-    fun checkNow() { if (mayAct()) startCheck(auto = false) }
-    fun downloadNow() {
+    fun checkNow() { contain { checkNowInternal() } }
+    private fun checkNowInternal() { if (mayAct()) startCheck(auto = false) }
+    fun downloadNow() { contain { downloadNowInternal() } }
+    private fun downloadNowInternal() {
         if (!mayAct()) return
         val offered = candidate ?: run { startCheck(auto = false); return }
         if (ready != offered) startDownload(offered, auto = false)
         else setPhase(UpdatePhase.READY, "更新文件已通过校验")
     }
-    fun installNow() {
+    fun installNow() { contain { installNowInternal() } }
+    private fun installNowInternal() {
         if (!eligible || !initialized || receipt != null) return
         explicitInstall = true
         suppress(-1L)
@@ -166,13 +252,23 @@ class PreviewUpdater private constructor(private val app: Context) {
         else if (!canCommit()) setPhase(UpdatePhase.WAITING_IDLE, "等待退出阅读或其他正在进行的操作后安装")
         else pump()
     }
-    fun retry() {
-        if (!eligible || receipt != null || operation != null) return
+    fun retry() { contain { retryInternal() } }
+    private fun retryInternal() {
+        if (!eligible) return
+        if (faulted) {
+            // Let a cancelled network/session coroutine finish its private cleanup before
+            // reading or replacing its stage again. The user's explicit retry is not lost.
+            if (_state.value.phase != UpdatePhase.ERROR) return
+            if (operation != null) retryAfterFault = true else beginRecovery()
+            return
+        }
+        if (receipt != null || operation != null) return
         if (ready != null || candidate != null) installNow() else checkNow()
     }
 
-    fun cancel() {
-        if (!eligible) return
+    fun cancel() { contain { cancelInternal() } }
+    private fun cancelInternal() {
+        if (!eligible || !initialized || faulted) return
         explicitInstall = false
         userCancelled = true
         (candidate?.versionCode ?: receipt?.versionCode)?.let { suppress(it) }
@@ -188,14 +284,16 @@ class PreviewUpdater private constructor(private val app: Context) {
     }
 
     /** The two external system screens are launched ONLY by a deliberate user tap. */
-    fun openUnknownSourcesSettings(activity: Activity) {
+    fun openUnknownSourcesSettings(activity: Activity) { contain { openUnknownSourcesSettingsInternal(activity) } }
+    private fun openUnknownSourcesSettingsInternal(activity: Activity) {
         if (!canExplicitlyLaunch(activity)) return
         try {
             activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")))
         } catch (_: Exception) { setPhase(UpdatePhase.PERMISSION_REQUIRED, "此设备限制了安装来源设置，请在系统应用权限中检查") }
     }
 
-    fun confirmInstall(activity: Activity) {
+    fun confirmInstall(activity: Activity) { contain { confirmInstallInternal(activity) } }
+    private fun confirmInstallInternal(activity: Activity) {
         if (!canExplicitlyLaunch(activity)) return
         val active = receipt ?: return
         val approval = approvalIntent
@@ -225,9 +323,9 @@ class PreviewUpdater private constructor(private val app: Context) {
     }
 
     private fun permissionGranted(): Boolean = runCatching { app.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
-    private fun mayAct(): Boolean = eligible && initialized && operation == null && receipt == null
-    private fun canCommit(): Boolean = installGate(eligible, foreground, idle, commitGuard)
-    private fun canExplicitlyLaunch(activity: Activity): Boolean = eligible && foreground && !activity.isFinishing &&
+    private fun mayAct(): Boolean = eligible && initialized && !faulted && operation == null && receipt == null
+    private fun canCommit(): Boolean = initialized && !faulted && installGate(eligible, foreground, idle, commitGuard)
+    private fun canExplicitlyLaunch(activity: Activity): Boolean = eligible && initialized && !faulted && foreground && !activity.isFinishing &&
         !activity.isDestroyed && runCatching { commitGuard?.invoke() == true }.getOrDefault(false)
     private fun restingPhase(): UpdatePhase = if (ready != null) UpdatePhase.READY else if (candidate != null) UpdatePhase.AVAILABLE else UpdatePhase.IDLE
     private fun setPhase(phase: UpdatePhase, message: String? = null) = _state.update { it.copy(phase = phase, message = message) }
@@ -274,12 +372,11 @@ class PreviewUpdater private constructor(private val app: Context) {
         // interrupted before their private receipt could be written. Never touch other packages.
         runCatching { installer.mySessions.filter { it.appPackageName == CHANNEL_PACKAGE && it.sessionId != receipt?.id && !it.isSealed }
             .forEach { installer.abandonSession(it.sessionId) } }
-        initialized = true
-        pump()
     }
 
-    private fun pump() {
-        if (!eligible || !initialized || operation != null) return
+    private fun pump() { contain { pumpInternal() } }
+    private fun pumpInternal() {
+        if (!eligible || !initialized || faulted || operation != null) return
         if (receipt != null) { pollSession(); return }
         val offered = candidate
         when (idleUpdateAction(canCommit(), _state.value.enabled, explicitInstall, offered?.versionCode,
@@ -307,7 +404,7 @@ class PreviewUpdater private constructor(private val app: Context) {
             if ((current?.versionCode ?: 0) >= active.versionCode) {
                 clearReceipt(active); candidate = null; ready = null; explicitInstall = false
                 prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
-                scope.launch(Dispatchers.IO) { stage.clear() }
+                scope.launch(Dispatchers.IO) { runCatching { stage.clear() } }
                 _state.update { it.copy(currentVersionName = current!!.versionName, currentVersionCode = current.versionCode,
                     phase = UpdatePhase.INSTALLED, message = "更新已安装，重新打开应用即可使用") }
             } else if (info == null || abandon(active)) {
@@ -329,26 +426,38 @@ class PreviewUpdater private constructor(private val app: Context) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try { task() }
             catch (cancel: CancellationException) {
-                if (receipt == null) {
+                if (!faulted && receipt == null) {
                     if (candidate == null && auto && !userCancelled && _state.value.enabled) prefs.edit().remove("last_check").apply()
                     setPhase(restingPhase(), "更新已暂停")
                 }
                 throw cancel
             } catch (memory: OutOfMemoryError) {
-                explicitInstall = false
-                candidate?.let { suppress(it.versionCode) }
-                setPhase(UpdatePhase.ERROR, "设备可用内存不足，未安装更新")
+                if (!faulted) {
+                    explicitInstall = false
+                    candidate?.let { suppress(it.versionCode) }
+                    setPhase(UpdatePhase.ERROR, "设备可用内存不足，未安装更新")
+                }
             } catch (err: Exception) {
-                explicitInstall = false
-                candidate?.let { suppress(it.versionCode) }
-                setPhase(UpdatePhase.ERROR, (err as? UpdateRejected)?.message ?: "更新失败，请检查网络、存储空间或稍后重试")
-            } finally {
-                operation = null
-                operationAuto = false
-                if (isActive) pump()
+                if (!faulted) {
+                    explicitInstall = false
+                    candidate?.let { suppress(it.versionCode) }
+                    setPhase(UpdatePhase.ERROR, (err as? UpdateRejected)?.message ?: "更新失败，请检查网络、存储空间或稍后重试")
+                }
             }
         }
         operation = job
+        // Also runs when cancellation wins before the lazy job's body ever starts. Post
+        // cleanup to Main after all IO/finally blocks complete; don't let a stale job clear a new one.
+        job.invokeOnCompletion {
+            scope.launch {
+                if (operation === job) {
+                    operation = null
+                    operationAuto = false
+                    if (faulted && retryAfterFault) beginRecovery()
+                    else if (!job.isCancelled && !faulted) pump()
+                }
+            }
+        }
         job.start()
     }
 
@@ -358,7 +467,7 @@ class PreviewUpdater private constructor(private val app: Context) {
         setPhase(UpdatePhase.CHECKING, "正在检查 GitHub 正式发布")
         val offered = try { withContext(Dispatchers.IO) { github.latest() } }
         catch (cancel: CancellationException) {
-            if (!userCancelled) prefs.edit().putLong("last_check", previousCheck).apply()
+            if (!faulted && !userCancelled) prefs.edit().putLong("last_check", previousCheck).apply()
             throw cancel
         }
         if (!isNewerVersion(offered, installed.versionCode, installed.versionName)) {
@@ -457,8 +566,15 @@ class PreviewUpdater private constructor(private val app: Context) {
         }
     }
 
-    internal fun handleInstallStatus(intent: Intent) {
+    internal fun handleInstallStatus(intent: Intent) { contain { handleInstallStatusInternal(intent) } }
+    private fun handleInstallStatusInternal(intent: Intent) {
         if (!eligible) return
+        if (recovering && !initialized) {
+            // The receiver may be the first entry point after process death. Do not lose a real
+            // status while the persisted nonce/session is being read, or trust it before that read.
+            if (intent.action == INSTALL_STATUS_ACTION && queuedStatuses.size < 4) queuedStatuses.addLast(Intent(intent))
+            return
+        }
         val active = receipt ?: return
         if (!active.committed || !active.matches(intent)) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
@@ -473,7 +589,7 @@ class PreviewUpdater private constructor(private val app: Context) {
             PackageInstaller.STATUS_SUCCESS -> {
                 clearReceipt(active); approvalIntent = null; candidate = null; ready = null; explicitInstall = false
                 prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
-                scope.launch(Dispatchers.IO) { stage.clear() }
+                scope.launch(Dispatchers.IO) { runCatching { stage.clear() } }
                 setPhase(UpdatePhase.INSTALLED, "更新已安装，重新打开应用即可使用")
             }
             else -> {
@@ -488,6 +604,8 @@ class PreviewUpdater private constructor(private val app: Context) {
             }
         }
     }
+
+    internal fun closeForTest() { scope.cancel() }
 
     private fun loadReceipt(): InstallReceipt? {
         val id = prefs.getInt("session_id", -1)

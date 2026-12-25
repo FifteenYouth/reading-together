@@ -165,7 +165,13 @@ fun ShelfScreen(
         val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
         val captured = if (captureBackdrop) backdrop else null
         val listState = rememberLazyListState()
-        CompositionLocalProvider(LocalMochiBackdrop provides captured,
+        // The recorded content must not be given its own source: MochiSearchBar
+        // resolves its control glass from LocalMochiBackdrop and would sample
+        // the very layer currently recording it. On native HWUI this creates a
+        // recursive graphics dependency when launch reveal enables capture.
+        // Header and bottom navigation receive the source explicitly as siblings;
+        // page menus capture their own page only while the menu is open.
+        CompositionLocalProvider(LocalMochiBackdrop provides null,
             LocalCollectionMotion provides (movingInPager || listState.isScrollInProgress)) {
         LazyColumn(Modifier.fillMaxSize().vresoBackdropCapture(captured).vresoPaperGround(), state = listState,
             contentPadding = PaddingValues(start = gutter, end = gutter, top = headerHeight + 11.dp, bottom = 115.dp),

@@ -4,16 +4,21 @@
 
 ## 下载与持续测试
 
-**当前测试发布：0.2.4（build 6）** · Android 8.0（API 26）及以上
+**当前测试发布：0.2.5（build 7）** · Android 8.0（API 26）及以上
 
 [前往 GitHub 最新测试发布](https://github.com/FifteenYouth/reading-together/releases/latest)，下载 `Vreso-preview.apk`。
 
-- 首次使用自动更新的版本，需要手动安装一次 APK。如果已经安装 V5 的 **Vreso 预览3**，直接覆盖安装即可，保留本机书架和阅读数据，无需卸载。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
+- 首次使用自动更新需要手动安装一次 APK。已安装 V5 或 0.2.4 的 **Vreso 预览3**，直接覆盖安装 0.2.5 即可，保留本机书架和阅读数据，无需卸载。0.2.4 启动后闪退的用户，请通过上方发布页手动安装修复包。它与正式版及其他隔离预览包并存（测试包名 `com.readingtogether.reader.preview3`）。
 - 打开 **我的 → 设置 → 应用更新** 可查看当前版、最新版、下载进度，开关自动更新，或者手动检查、取消和重试。测试频道默认开启自动更新，前台空闲时检查 GitHub 正式发布（六小时周期），下载可在阅读时继续，但仅在退出阅读、编辑及导入等操作且本机写入完成后提交安装。
 - 第一次更新时，Android 可能要求允许灯页作为安装来源。请在「应用更新」内主动打开系统安装权限页面。Android 12 及以上会请求原生无交互自更新；设备安全策略不允许时仍需用户在系统安装界面确认。无交互安装并非所有系统或厂商都保证支持，系统完成更新可能重启应用。
 - 更新只接受指定 GitHub 仓库、严格递增版本、实际 APK 大小与 SHA-256，以及与已有测试版一致的包名和签名证书。不覆盖正式 app，不依赖 root、辅助功能或设备管理权限。
 
 发布资产固定为 `Vreso-preview.apk`、`Vreso-preview.json`（版本、校验和与文件大小）、`Vreso-preview.apk.sha256`（手动核验）。普通开发预览包不是公共更新频道。完整[更新协议、签名约束与发布流程](./docs/android-preview-updates.md)见开发文档。
+
+## 0.2.5：启动稳定性修复
+
+- 修复开场结束后浏览内容与玻璃控制件使用同一自身采样源的循环依赖，保持独立的真实玻璃页头和底栏；补齐实际应用冷启动和动效结束后的回归测试。
+- 增强可选更新控制器的故障隔离、启动和恢复验证，即使网络、权限或更新状态异常，应用仍可正常打开和阅读。
 
 ## 0.2.4：界面动效与阅读体验优化
 
@@ -70,7 +75,7 @@ reading together/
 
 ```bash
 ./gradlew -PisolatedPreview=true -PpreviewSuffix=.preview3 -PpreviewUpdateChannel=true :app:assemblePreview
-python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.4 --out /path/outside/repo/v0.2.4
+python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk --tag v0.2.5 --out /path/outside/repo/v0.2.5
 ```
 
 Windows 使用 `gradlew.bat`、对应的 Python 与仓库外目录。脚本使用实际 APK 的包名、版本、签名、ZIP 完整性和 SHA-256 生成三个发布文件，不自动发版。后续每次测试发布须提升 `versionCode`、设置对应的 `versionName` 与 tag，保持资产名称及原有签名。全部回归和校验通过后才发布为 GitHub 最新正式 Release。[详细发布规范](./docs/android-preview-updates.md)。
