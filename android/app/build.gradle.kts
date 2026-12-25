@@ -17,9 +17,25 @@ val previewUpdateChannel = providers.gradleProperty("previewUpdateChannel").orNu
 // this option to package or publish an APK; runtime certificate verification
 // remains unchanged.
 val previewChannelTestsOnly = providers.gradleProperty("previewChannelTestsOnly").orNull?.toBoolean() == true
-require(!previewChannelTestsOnly || (previewUpdateChannel &&
-    gradle.startParameter.taskNames == listOf(":app:testPreviewUnitTest"))) {
-    "previewChannelTestsOnly is restricted to the explicit :app:testPreviewUnitTest task"
+// Gradle preserves task-specific --tests arguments in taskNames. Permit only
+// this task and the known startup regression filters, never a second task.
+val startupTestTaskArgs = gradle.startParameter.taskNames
+val startupFilters = setOf("*PreviewChannelStartupTest", "*PreviewUpdaterStartupTest")
+val onlyStartupTestTask = startupTestTaskArgs.firstOrNull() == ":app:testPreviewUnitTest" &&
+    startupTestTaskArgs.drop(1).chunked(2).all { args ->
+        args.size == 2 && args[0] == "--tests" && args[1] in startupFilters
+    }
+require(!previewChannelTestsOnly || (previewUpdateChannel && onlyStartupTestTask)) {
+    "previewChannelTestsOnly is restricted to the explicit :app:testPreviewUnitTest task and startup test filters"
+}
+if (previewChannelTestsOnly) {
+    gradle.taskGraph.whenReady {
+        require(allTasks.none { task -> task.path in setOf(
+            ":app:assemblePreview", ":app:packagePreview", ":app:bundlePreview", ":app:installPreview",
+            ":app:signPreviewBundle") }) {
+            "Test-only preview channel cannot generate an installable application package"
+        }
+    }
 }
 val robolectricSdkDir = providers.gradleProperty("robolectricSdkDir").orNull
 require(!previewUpdateChannel || (isolatedPreview && previewSuffix == ".preview3")) {
