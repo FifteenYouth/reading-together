@@ -2,7 +2,6 @@ package com.readingtogether.reader.ui.screens
 
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +37,7 @@ import java.time.LocalDate
 /** Real rendered screen and platform graphics capability, same production fixtures
  * as software review. Run deliberately on an Android phone/emulator, not JVM.
  * PNGs contain only synthetic data, are saved to the app-private files directory,
- * and never contact a cloud server or send any information off the device. */
+ * and optionally exported to the AGP test-artifact directory in CI. */
 @RunWith(AndroidJUnit4::class)
 class EditorialRenderDeviceTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
@@ -60,21 +59,28 @@ class EditorialRenderDeviceTest {
         for (y in 0 until bitmap.height step 8) for (x in 0 until bitmap.width step 8) samples += bitmap.getPixel(x, y)
         assertTrue("Actual screen color samples ${samples.size}", samples.size > 12)
         val dir = File(ui.activity.filesDir, "review-renders").apply { mkdirs() }
-        File(dir, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        // CI's connected test task uninstalls the target app when it finishes.
-        // Opt-in synthetic captures travel through a shell-owned temporary file
-        // that survives that uninstall; the normal app/private test never exports.
-        if (InstrumentationRegistry.getArguments().getString("collectVresoReviewRenders") == "true") {
+        val png = File(dir, "$name.png")
+        png.outputStream().use {
+            assertTrue("Encode actual native capture", bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        assertTrue("Native capture contains PNG data", png.length() > 1000)
+        // UTP copies the additionalTestOutputDir before uninstalling the
+        // application. Write the already encoded PNG through normal file I/O,
+        // not a shell pipe (UiAutomation executes argv, not shell redirections).
+        val args = InstrumentationRegistry.getArguments()
+        if (args.getString("collectVresoReviewRenders") == "true") {
             require(Regex("[a-z0-9-]+").matches(name))
-            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-            val descriptors = automation.executeShellCommandRw(
-                "cat > /data/local/tmp/vreso-review-renders/$name.png && echo VRESO_RENDER_OK"
-            )
-            ParcelFileDescriptor.AutoCloseOutputStream(descriptors[1]).use {
-                assertTrue("Encode actual native screen into CI artifact", bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            val output = requireNotNull(args.getString("additionalTestOutputDir")?.takeIf { it.isNotBlank() }) {
+                "AGP did not supply its additional test output directory"
             }
-            val result = ParcelFileDescriptor.AutoCloseInputStream(descriptors[0]).bufferedReader().use { it.readText().trim() }
-            assertEquals("Write the named synthetic capture", "VRESO_RENDER_OK", result)
+            val outputDir = File(output)
+            assertTrue("AGP output directory exists", outputDir.isDirectory || outputDir.mkdirs())
+            val exported = png.copyTo(File(outputDir, "$name.png"), overwrite = true)
+            val encoded = png.readBytes()
+            assertTrue("Native capture has PNG signature",
+                encoded.copyOfRange(0, 8).contentEquals(byteArrayOf(
+                    0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)))
+            assertArrayEquals("Export the exact native capture bytes", encoded, exported.readBytes())
         }
         bitmap.recycle()
     }

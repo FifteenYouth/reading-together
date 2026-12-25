@@ -178,14 +178,19 @@ jobs:
             timeout 10 adb logcat -b crash -d -v threadtime > "$diagnostics/crashes.txt" 2>&1 || true
             timeout 15 adb shell dumpsys activity activities > "$diagnostics/activity-state.txt" 2>&1 || true
             timeout 15 adb shell dumpsys window > "$diagnostics/window-state.txt" 2>&1 || true
-            # Export only the named synthetic review fixtures, including actual
-            # High-graphics liquid menus. No user documents or arbitrary app data.
+            # AGP pulls the standard additional test output directory before
+            # uninstalling the app. Preserve only named synthetic PNGs and fail
+            # an otherwise successful smoke test if any capture was lost.
             mkdir -p "$diagnostics/menu-renders"
+            additional="$PWD/app/build/outputs/connected_android_test_additional_output"
             for frame in 01-shelf 32-shelf-liquid-menu 02-library 03-library-menu 04-detail 33-detail-liquid-menu 31-profile-refined-light 32-profile-refined-dark 33-reading-history-light 34-reading-history-dark 35-reading-history-older-days; do
               png="$diagnostics/menu-renders/$frame.png"
-              if ! timeout 15 adb exec-out cat "/data/local/tmp/vreso-review-renders/$frame.png" > "$png" 2>/dev/null ||
-                 ! python3 -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); sys.exit(0 if p.stat().st_size > 1000 and p.open("rb").read(8)==bytes.fromhex("89504e470d0a1a0a") else 1)' "$png"; then
+              source="$(find "$additional" -type f -name "$frame.png" -print -quit 2>/dev/null || true)"
+              if [[ -z "$source" ]] || ! cp -- "$source" "$png" ||
+                 ! python3 -c 'from pathlib import Path; import struct,sys; d=Path(sys.argv[1]).read_bytes(); sys.exit(0 if len(d)>1000 and d[:8]==bytes.fromhex("89504e470d0a1a0a") and d[12:16]==b"IHDR" and struct.unpack(">II",d[16:24])[0]>=360 and struct.unpack(">II",d[16:24])[1]>=760 and d[-12:]==bytes.fromhex("0000000049454e44ae426082") else 1)' "$png"; then
                 rm -f "$png"
+                echo "Missing or invalid native render: $frame.png" >&2
+                result=1
               fi
             done
             if (( result != 0 )); then
@@ -193,6 +198,8 @@ jobs:
               tail -n 240 "$log" 2>/dev/null || true
               timeout 15 adb devices -l || true
               timeout 15 adb logcat -d -t 240 || true
+            else
+              echo "Android 14 native reader smoke: passed; all synthetic PNGs verified." >> "$GITHUB_STEP_SUMMARY"
             fi
             if [[ -n "$emulator_pid" ]]; then
               timeout 15 adb emu kill >/dev/null 2>&1 || true
@@ -238,13 +245,10 @@ jobs:
           adb shell settings put global animator_duration_scale 0
           echo 'Android 14 native reader smoke: running on API 34 emulator (KVM).' >> "$GITHUB_STEP_SUMMARY"
           adb logcat -c
-          # Only synthetic, explicitly named review captures live here, outside
-          # the target package that AGP uninstalls at the end of connected tests.
-          adb shell mkdir -p /data/local/tmp/vreso-review-renders
+          # Opt in to AGP-managed additional output for synthetic captures.
           bash gradlew --stacktrace --info -Pdengye.upstreamOnly -PisolatedPreview=true :app:connectedDebugAndroidTest \
             '-Pandroid.testInstrumentationRunnerArguments.collectVresoReviewRenders=true' \
             '-Pandroid.testInstrumentationRunnerArguments.class=com.readingtogether.reader.ui.screens.MainActivityLaunchDeviceTest,com.readingtogether.reader.ui.screens.CollectionInteractionTest#capturedCollectionsNeverExposeTheirSourceToRecordedSearchAndMenuControls,com.readingtogether.reader.ui.screens.ReaderOpenDeviceTest,com.readingtogether.reader.ui.screens.MainActivityReaderDeviceTest,com.readingtogether.reader.ui.screens.EditorialRenderDeviceTest'
-          echo 'Android 14 native reader smoke: passed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve native smoke diagnostics and result XML
         if: always()
         uses: actions/upload-artifact@v4
