@@ -217,13 +217,13 @@ class EditorialRenderTest {
     }
 
     @Test fun actualCatalogueAndGlassyAdminMenu() {
-        val fixture = editorialBooks(ui.activity)
+        val fixture = editorialBooks(ui.activity).map { it.copy(uploadedBy = "fixture-admin") }
         var selected: String? = null
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 EditorialBrowsePreview(AppTab.LIBRARY) {
                     LibraryScreen(ReaderUiState(books = fixture, authToken = "fixture-no-network",
-                        serverBaseUrl = "https://example.invalid", isAdmin = true, activeTab = AppTab.LIBRARY),
+                        serverBaseUrl = "https://example.invalid", isAdmin = true, currentUserId = "fixture-admin", activeTab = AppTab.LIBRARY),
                         onQueryChange = {}, onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {},
                         onManageBook = { selected = it })
                 }

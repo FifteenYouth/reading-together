@@ -15,6 +15,7 @@ import type { RouteContext, UserRow } from "../http.ts";
 import {
   detectImageType,
   encryptSecret,
+  decryptSecret,
   hashPassword,
   isSafeFilename,
   randomId,
@@ -160,6 +161,12 @@ export async function handleGetAvatar(ctx: RouteContext): Promise<void> {
   });
 }
 
+export function handleGetWeReadConfig(ctx: RouteContext): void {
+ const {user}=requireAuth(ctx); ctx.res.setHeader("Cache-Control","private, no-store");
+ const apiKey=user.weread_key_enc ? decryptSecret(user.weread_key_enc,ctx.config.encryptionKey):null;
+ if(user.weread_key_enc && !apiKey) throw new HttpError(503,"key_unavailable","暂时无法恢复微信读书配置");
+ sendJson(ctx.res,200,{apiKey,gatewayUrl:user.weread_gateway_url,userName:user.weread_user_name},ctx.config);
+}
 export async function handleSaveWeReadConfig(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const body = await readJsonBody(ctx.req);

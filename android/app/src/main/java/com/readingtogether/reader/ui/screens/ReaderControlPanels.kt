@@ -167,7 +167,7 @@ fun ReaderAppearancePanel(
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .selectable(selected = active, role = Role.RadioButton) {
-                                onChange(config.withPaperPreference(pt).copy(customBgImagePath = null))
+                                onChange(config.withCurrentAppearancePaper(pt).copy(customBgImagePath = null))
                             }
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -305,13 +305,15 @@ fun ReaderAppearancePanel(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ReaderSizeStep("A−", "缩小字号", paper) {
-                        change(draft - .5f); finish()
+                        val target = (draft - .5f).coerceIn(12f, 32f)
+                        change(target); onChange(config.copy(fontSizeSp = target))
                     }
                     ReaderMochiSlider(draft, change, 12f..32f, paper,
                         modifier = Modifier.weight(1f).semantics { contentDescription = "正文字号" },
                         keyboardStep = .5f, onValueChangeFinished = finish)
                     ReaderSizeStep("A+", "增大字号", paper) {
-                        change(draft + .5f); finish()
+                        val target = (draft + .5f).coerceIn(12f, 32f)
+                        change(target); onChange(config.copy(fontSizeSp = target))
                     }
                 }
             }

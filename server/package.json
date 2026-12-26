@@ -9,6 +9,6 @@
   },
   "scripts": {
     "start": "node src/index.ts",
-    "test": "node --test test/api.test.ts test/reviews.test.ts test/profile-reading.test.ts test/reading-history.test.ts"
+    "test": "node --test test/api.test.ts test/reviews.test.ts test/profile-reading.test.ts test/reading-history.test.ts test/permissions-and-sync.test.ts"
   }
 }

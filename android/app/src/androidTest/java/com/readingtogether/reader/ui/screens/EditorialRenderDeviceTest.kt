@@ -137,11 +137,12 @@ class EditorialRenderDeviceTest {
         ui.runOnIdle { assertEquals("title", sort) }
     }
     @Test fun libraryMenu() {
-        val books = editorialBooks(ui.activity)
+        val books = editorialBooks(ui.activity).map { it.copy(uploadedBy = "fixture-admin") }
         var selected: String? = null
         ui.setContent { DengyeTheme(false, AccentLamp.MAPLE) {
             EditorialBrowsePreview(AppTab.LIBRARY) {
                 LibraryScreen(ReaderUiState(books = books, authToken = "review-no-network", isAdmin = true,
+                    currentUserId = "fixture-admin",
                     serverBaseUrl = "https://example.invalid", activeTab = AppTab.LIBRARY), onQueryChange = {},
                     onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {}, onManageBook = { selected = it })
             }

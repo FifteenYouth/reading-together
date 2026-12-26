@@ -29,7 +29,8 @@ data class SavedBookProgress(
     val chapterIndex: Int,
     val charOffset: Int,
     val progressPercent: Float,
-    val lastReadText: String
+    val lastReadText: String,
+    val updatedAt: Long = 0L
 )
 
 data class BookMetaOverride(
@@ -58,7 +59,8 @@ data class LoadedRepoState(
  * Pending explicit shelf changes remain visible and retry after reconnect. */
 internal data class CloudShelfSnapshot(
     val books: List<BookItem> = emptyList(),
-    val pending: Map<String, Boolean> = emptyMap()
+    val pending: Map<String, Boolean> = emptyMap(),
+    val dirtyProgress: Map<String, SavedBookProgress> = emptyMap()
 )
 
 private data class CoverPalette(
@@ -116,7 +118,8 @@ class LocalBookRepository(private val context: Context) {
                     chapterIndex = p.optInt("chapterIndex", 0),
                     charOffset = p.optInt("charOffset", 0),
                     progressPercent = p.optDouble("percent", 0.0).toFloat(),
-                    lastReadText = p.optString("lastRead", "刚刚")
+                    lastReadText = p.optString("lastRead", "刚刚"),
+                    updatedAt = p.optLong("updatedAt", 0L).coerceAtLeast(0L)
                 )
             }
 
@@ -180,6 +183,8 @@ class LocalBookRepository(private val context: Context) {
             format = obj.optString("format", "EPUB"),
             chapterCount = obj.optInt("chapterCount", 1),
             currentCharOffset = obj.optInt("currentCharOffset", 0),
+            progressUpdatedAt = obj.optLong("progressUpdatedAt", 0L).coerceAtLeast(0L),
+            uploadedBy = obj.optString("uploadedBy").takeIf { it.isNotBlank() },
             wereadBookId = obj.optString("wereadBookId").takeIf { it.isNotBlank() },
             wereadChapterTitle = obj.optString("wereadChapterTitle").takeIf { it.isNotBlank() },
             isRemoteBook = obj.optBoolean("isRemoteBook", false),
@@ -217,6 +222,8 @@ class LocalBookRepository(private val context: Context) {
             put("format", b.format)
             put("chapterCount", b.chapterCount)
             put("currentCharOffset", b.currentCharOffset)
+            put("progressUpdatedAt", b.progressUpdatedAt)
+            put("uploadedBy", b.uploadedBy)
             put("isRemoteBook", b.isRemoteBook)
             put("isPrivateImport", b.isPrivateImport)
             b.contentSha256?.let { put("contentSha256", it) }
@@ -242,7 +249,20 @@ class LocalBookRepository(private val context: Context) {
             val ids = books.mapTo(hashSetOf()) { it.id }
             val pending = pendingObject.keys().asSequence().filter { it in ids }
                 .associateWith { pendingObject.getBoolean(it) }
-            CloudShelfSnapshot(books, pending)
+            val dirtyObject = json.optJSONObject("dirtyProgress") ?: JSONObject()
+            val dirty = buildMap {
+                dirtyObject.keys().forEach { key ->
+                    val p = dirtyObject.optJSONObject(key) ?: return@forEach
+                    put(key, SavedBookProgress(
+                        chapterIndex = p.optInt("chapterIndex", 0),
+                        charOffset = p.optInt("charOffset", 0),
+                        progressPercent = p.optDouble("percent", 0.0).toFloat(),
+                        lastReadText = p.optString("lastRead", "刚刚"),
+                        updatedAt = p.optLong("updatedAt", 0L).coerceAtLeast(0L)
+                    ))
+                }
+            }
+            CloudShelfSnapshot(books, pending, dirty)
         }.getOrDefault(CloudShelfSnapshot())
     }
 
@@ -254,7 +274,17 @@ class LocalBookRepository(private val context: Context) {
         val pending = JSONObject()
         val ids = books.mapTo(hashSetOf()) { it.id }
         snapshot.pending.filterKeys { it in ids }.forEach { (id, value) -> pending.put(id, value) }
-        val json = JSONObject().put("owner", ownerKey).put("books", array).put("pending", pending)
+        val dirty = JSONObject()
+        snapshot.dirtyProgress.filterKeys { it in ids }.forEach { (id, p) ->
+            dirty.put(id, JSONObject().apply {
+                put("chapterIndex", p.chapterIndex)
+                put("charOffset", p.charOffset)
+                put("percent", p.progressPercent.toDouble())
+                put("lastRead", p.lastReadText)
+                put("updatedAt", p.updatedAt)
+            })
+        }
+        val json = JSONObject().put("owner", ownerKey).put("books", array).put("pending", pending).put("dirtyProgress", dirty)
         val stream = file.startWrite()
         try {
             stream.write(json.toString().toByteArray(Charsets.UTF_8))
@@ -285,6 +315,7 @@ class LocalBookRepository(private val context: Context) {
                     put("charOffset", p.charOffset)
                     put("percent", p.progressPercent.toDouble())
                     put("lastRead", p.lastReadText)
+                    put("updatedAt", p.updatedAt)
                 }
             )
         }

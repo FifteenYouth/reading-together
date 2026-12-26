@@ -65,10 +65,15 @@ data class ReaderUiState(
     val libQuery: String = "",
     val defaultCoreadOn: Boolean = true,
     val isAdmin: Boolean = false,
+    val isSuperAdmin: Boolean = false,
     val books: List<BookItem> = emptyList(),
     val cloudShelfOwnerKey: String? = null,
     val pendingCloudShelfChanges: Map<String, Boolean> = emptyMap(),
     val members: List<MemberItem> = emptyList(),
+    val directMessagePeerId: String? = null,
+    val directMessages: List<DirectMessageDto> = emptyList(),
+    val directMessageDraft: String = "",
+    val isLoadingDirectMessages: Boolean = false,
     val detailIntroExpanded: Boolean = false,
     val showUploadSheet: Boolean = false,
     val showRolesSheet: Boolean = false,
@@ -173,6 +178,11 @@ data class ReaderUiState(
 
     val isCurrentUserAdmin: Boolean
         get() = isAdmin || (members.firstOrNull { it.isMe }?.isAdmin == true)
+    val isCurrentUserSuperAdmin: Boolean
+        get() = isSuperAdmin || members.firstOrNull { it.isMe }?.isSuperAdmin == true
+
+    fun canManageBook(book: BookItem): Boolean = book.isRemoteBook && !book.isPrivateImport &&
+        (isCurrentUserSuperAdmin || (isCurrentUserAdmin && book.uploadedBy != null && book.uploadedBy == currentUserId))
 
     val isWeReadConnected: Boolean
         get() = wereadApiKey.isNotBlank()
@@ -296,6 +306,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val diskWrites = Mutex()
     private val cloudShelfRestore = Mutex()
     private val cloudShelfWrites = Mutex()
+    private val cloudSyncMutex = Mutex()
+    private val readingUploadMutex = Mutex()
     private val shelfVersions = mutableMapOf<String, Long>()
     private var shelfVersion = 0L
     // Preserve legacy unscoped downloaded metadata on disk, but do not show
@@ -423,6 +435,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         bookShelfGroupMap = stored.bookShelfGroupMap,
                         defaultCoreadOn = stored.defaultCoreadOn,
                         isAdmin = stored.isAdmin,
+                        isSuperAdmin = stored.isSuperAdmin,
                         // All reader-typography writes go through this VM. Once
                         // user edits begin, old/intermediate DataStore emissions
                         // must not roll back the optimistic current layout.
@@ -436,7 +449,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                                     username = stored.currentUsername,
                                     avatarUrl = stored.currentAvatarUrl.takeIf { it.isNotBlank() },
                                     localAvatarPath = stored.localAvatarPath.takeIf { it.isNotBlank() },
-                                    isAdmin = stored.isAdmin
+                                    isAdmin = stored.isAdmin,
+                                    isSuperAdmin = stored.isSuperAdmin
                                 )
                             } else m
                         },
@@ -522,7 +536,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         if (apiErr.statusCode == 401) {
             viewModelScope.launch {
                 prefs.clearAuthSession()
-                _uiState.update { it.copy(authToken = "", currentUserId = "") }
+                prefs.setAdmin(false)
+                prefs.setSuperAdmin(false)
+                _uiState.update { it.copy(authToken = "", currentUserId = "",
+                    isAdmin = false, isSuperAdmin = false) }
                 showToast("云端登录已过期，请重新登录")
             }
             return true
@@ -664,6 +681,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val origin = _uiState.value
         val book = origin.books.firstOrNull { it.id == bookId } ?: return
         val owner = origin.statsOwnerForBook(book)
+        val scopedOwner = owner?.takeIf { it != UNASSIGNED_REMOTE_STATS_OWNER }
         val cloud = cloudForBook(bookId)
         fun currentScope(state: ReaderUiState): Boolean = state.books.firstOrNull { it.id == bookId }?.let {
             state.statsOwnerForBook(it) == owner && (state.activeReaderBookId == bookId || state.detailBookId == bookId)
@@ -671,7 +689,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val anns = annotationRepo.getAnnotationsForBook(bookId, owner)
-                val bms = annotationRepo.getBookmarksForBook(bookId)
+                val bms = annotationRepo.getBookmarksForBook(bookId, scopedOwner)
                 val localCoRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
                 _uiState.update {
                     if (currentScope(it)) {
@@ -687,13 +705,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     // even when this device only has a cached reading-time row.
                     // Never turn a malformed/empty remote reply into deletion.
                     try {
-                        val remoteNotes = cloud.fetchAnnotations(bookId)
-                        annotationRepo.cacheVerifiedCloudAnnotations(owner, bookId, remoteNotes)
+                        reconcileCloudAnnotations(bookId, owner, cloud)
                         val own = annotationRepo.getAnnotationsForBook(bookId, owner)
                         _uiState.update { state -> if (currentScope(state)) state.copy(activeBookAnnotations = own) else state }
                         refreshProfileStats()
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Keep locally verified personal notes. */ }
+                    try {
+                        val mergedBms = reconcileCloudBookmarks(bookId, owner, cloud)
+                        _uiState.update { state -> if (currentScope(state)) state.copy(activeBookBookmarks = mergedBms) else state }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { /* Keep local bookmarks. */ }
 
                     runCatching { cloud.fetchCoRead(bookId) }
                         .onSuccess { remoteItems ->
@@ -815,6 +837,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
             cloudForBook(bookId)?.let { client ->
                 runCatching { client.createCoReadReply(annotationId, clean) }
+                    .onFailure {
+                        handleCloudAuthErrorIf401(it)
+                        showToast("回复未能发送到云端：${it.message ?: "请检查网络"}")
+                        return@launchPreviewSensitiveWrite
+                    }
             }
             showToast("已回复书友")
         }
@@ -913,19 +940,27 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun persistStateWhileLocked(state: ReaderUiState) {
         val local = state.books.filter { !it.isRemoteBook || it.isPrivateImport }
+        val localIds = local.mapTo(hashSetOf()) { it.id }
         // Unattributed historical cached rows are archived in the existing index
         // until a verified source can re-import them. Never overwrite owner A's
         // scoped catalogue with owner B's books or with signed-out state.
-        bookRepository.saveState(local + legacyCloudBooks, progressMap.toMap(), metaOverrides.toMap())
+        bookRepository.saveState(local + legacyCloudBooks, progressMap.filterKeys { it in localIds }, metaOverrides.toMap())
         state.cloudShelfOwnerKey?.takeIf { it == state.readingOwnerKey }?.let { owner ->
+            val dirtyProgress = progressMap.filter { (id, p) ->
+                val book = state.books.firstOrNull { it.id == id }
+                p.updatedAt > 0L && book != null && book.isRemoteBook && !book.isPrivateImport &&
+                    book.progressUpdatedAt <= p.updatedAt
+            }
             bookRepository.saveCloudShelfSnapshot(owner, CloudShelfSnapshot(
-                state.books.filter { it.isRemoteBook && !it.isPrivateImport }, state.pendingCloudShelfChanges))
+                state.books.filter { it.isRemoteBook && !it.isPrivateImport }, state.pendingCloudShelfChanges, dirtyProgress))
         }
     }
 
     private suspend fun restoreCloudShelf(owner: String?) = cloudShelfRestore.withLock {
         if (_uiState.value.readingOwnerKey != owner) return@withLock
         if (_uiState.value.cloudShelfOwnerKey == owner) return@withLock
+        val previousRemoteIds = _uiState.value.books.filter { it.isRemoteBook && !it.isPrivateImport }.map { it.id }
+        progressMap.keys.retainAll { it !in previousRemoteIds }
         _uiState.update { state ->
             if (state.readingOwnerKey != owner) state else state.copy(
                 books = state.books.filter { !it.isRemoteBook || it.isPrivateImport },
@@ -933,14 +968,122 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (owner == null) return@withLock
         val cached = bookRepository.loadCloudShelfSnapshot(owner)
+        progressMap.putAll(cached.dirtyProgress)
         _uiState.update { state ->
             if (state.readingOwnerKey != owner || state.cloudShelfOwnerKey == owner) state else {
                 val local = state.books.filter { !it.isRemoteBook || it.isPrivateImport }
                 val localIds = local.mapTo(hashSetOf()) { it.id }
-                state.copy(books = local + cached.books.filterNot { it.id in localIds },
+                val restored = cached.books.filterNot { it.id in localIds }.map { book ->
+                    val dirty = cached.dirtyProgress[book.id]
+                    if (dirty != null) book.copy(currentChapter = dirty.chapterIndex,
+                        currentCharOffset = dirty.charOffset, progress = dirty.progressPercent,
+                        lastRead = dirty.lastReadText, progressUpdatedAt = dirty.updatedAt) else book
+                }
+                state.copy(books = local + restored,
                     cloudShelfOwnerKey = owner, pendingCloudShelfChanges = cached.pending)
             }
         }
+    }
+
+    private suspend fun pushDirtyProgress(owner: String, client: DengyeApiClient) {
+        val candidates = progressMap.toMap().filter { (id, p) ->
+            val book = _uiState.value.books.firstOrNull { it.id == id }
+            book != null && book.isRemoteBook && !book.isPrivateImport && p.updatedAt > 0L &&
+                p.updatedAt > book.progressUpdatedAt
+        }
+        for ((id, p) in candidates) {
+            if (_uiState.value.readingOwnerKey != owner) return
+            val book = _uiState.value.books.firstOrNull { it.id == id } ?: continue
+            try {
+                client.updateProgress(id, p.chapterIndex, p.charOffset, p.progressPercent, updatedAt = p.updatedAt)
+                _uiState.update { s -> s.copy(books = s.books.map { b ->
+                    if (b.id == id && progressMap[id]?.updatedAt == p.updatedAt)
+                        b.copy(progressUpdatedAt = p.updatedAt) else b
+                }) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Kept in the owner-scoped shelf snapshot. */ }
+        }
+    }
+
+    private suspend fun flushPendingReadingUploads(owner: String, client: DengyeApiClient) {
+        if (owner.isBlank() || owner == UNASSIGNED_REMOTE_STATS_OWNER) return
+        readingUploadMutex.withLock {
+            while (_uiState.value.readingOwnerKey == owner && _uiState.value.authToken.isNotBlank()) {
+                val batch = annotationRepo.pendingReadingUploads(owner, 200)
+                if (batch.isEmpty()) break
+                val acked = mutableListOf<String>()
+                var shouldStop = false
+                for (item in batch) {
+                    if (_uiState.value.readingOwnerKey != owner) { shouldStop = true; break }
+                    try {
+                        client.recordReadingStats(
+                            bookId = item.bookId,
+                            readerDeltaSeconds = item.seconds,
+                            dateKey = item.dateKey,
+                            operationId = item.operationId
+                        )
+                        acked.add(item.operationId)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (err: Exception) {
+                        handleCloudAuthErrorIf401(err)
+                        // 404 (book removed) or 4xx (invalid) must not stall later
+                        // batches forever. Only network/5xx leave the row queued.
+                        val status = (err as? DengyeApiException)?.statusCode
+                        if (status != null && status in 400..499) acked.add(item.operationId)
+                        else { shouldStop = true; break }
+                    }
+                }
+                annotationRepo.acknowledgeReadingUploads(acked)
+                if (shouldStop || acked.size < batch.size) break
+            }
+        }
+    }
+
+    /** Bidirectional owner-scoped merge. Local edits newer than the server are
+     * pushed, tombstones are deleted remotely, and verified server rows are
+     * cached locally. Never passes replaceWeRead=true here. */
+    private suspend fun reconcileCloudAnnotations(
+        bookId: String,
+        owner: String,
+        cloud: DengyeApiClient
+    ) {
+        val remote = cloud.fetchAnnotations(bookId)
+        val remoteById = remote.associateBy { it.id }
+        annotationRepo.cacheVerifiedCloudAnnotations(owner, bookId, remote)
+        val merged = annotationRepo.getAnnotationsForBook(bookId, owner).associateBy { it.id }
+        val tombstones = annotationRepo.annotationTombstones(owner, bookId)
+        val deletedSynced = mutableListOf<String>()
+        for (id in tombstones) {
+            try {
+                cloud.deleteAnnotation(bookId, id)
+                deletedSynced.add(id)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Keep tombstone for the next sync. */ }
+        }
+        annotationRepo.clearAnnotationTombstones(owner, bookId, deletedSynced)
+        val toPush = merged.values.filter { local ->
+            val r = remoteById[local.id]
+            local.id !in tombstones && (r == null || local.updatedAt > r.updatedAt)
+        }
+        if (toPush.isNotEmpty()) {
+            cloud.upsertAnnotations(bookId, toPush, replaceWeRead = false)
+            annotationRepo.cacheVerifiedCloudAnnotations(owner, bookId, cloud.fetchAnnotations(bookId))
+        }
+        updateOwnAnnotationsIfCurrent(bookId, owner, annotationRepo.getAnnotationsForBook(bookId, owner))
+    }
+
+    private suspend fun reconcileCloudBookmarks(
+        bookId: String,
+        owner: String,
+        cloud: DengyeApiClient
+    ): List<BookBookmark> {
+        val remote = cloud.fetchBookmarks(bookId)
+        val (missingRemote, _) = annotationRepo.reconcileCloudBookmarks(bookId, owner, remote)
+        for (bm in missingRemote) {
+            try { cloud.createBookmark(bm) } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Kept locally for the next sync. */ }
+        }
+        return annotationRepo.getBookmarksForBook(bookId, owner)
     }
 
     private fun updateShelfMembership(changes: Map<String, Boolean>) {
@@ -991,7 +1134,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             updateOwnAnnotationsIfCurrent(book.id, owner, anns)
             refreshProfileStats()
             if (owner == _uiState.value.readingOwnerKey && owner == _uiState.value.cloudShelfOwnerKey)
-                cloud?.let { runCatching { it.upsertAnnotations(book.id, listOf(annotation)) } }
+            cloud?.let { c -> runCatching { c.upsertAnnotations(book.id, listOf(annotation)) } }
         }
     }
 
@@ -1007,6 +1150,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             refreshProfileStats()
             if (owner == _uiState.value.readingOwnerKey && owner == _uiState.value.cloudShelfOwnerKey)
                 cloud?.let { runCatching { it.deleteAnnotation(bookId, id) } }
+            // Non-acknowledged remote rows remain on server and are cleaned up
+            // by the tombstone reconciler on the next successful sync.
             showToast("已删除划线")
         }
     }
@@ -1031,10 +1176,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val existing = _uiState.value.activeBookBookmarks.firstOrNull {
                 it.chapterIndex == chapterIndex && kotlin.math.abs(it.charOffset - charOffset) <= 180
             }
+            val owner = _uiState.value.books.firstOrNull { it.id == bookId }
+                ?.let { _uiState.value.statsOwnerForBook(it) }?.takeIf { it != UNASSIGNED_REMOTE_STATS_OWNER }
             if (existing != null) {
-                annotationRepo.deleteBookmark(existing.id)
+                annotationRepo.deleteBookmark(existing.id, owner, bookId)
                 cloudForBook(bookId)?.let { client ->
-                    runCatching { client.deleteBookmark(bookId, existing.id) }
+                    runCatching { client.deleteBookmark(bookId, existing.id) }.onFailure {
+                        handleCloudAuthErrorIf401(it)
+                    }
                 }
                 showToast("已移除本章此页书签")
             } else {
@@ -1046,24 +1195,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     charOffset = charOffset,
                     excerpt = excerpt.ifBlank { chapterTitle }
                 )
-                annotationRepo.addBookmark(bm)
+                annotationRepo.addBookmark(bm, owner)
                 cloudForBook(bookId)?.let { client ->
-                    runCatching { client.createBookmark(bm) }
+                    runCatching { client.createBookmark(bm) }.onFailure { handleCloudAuthErrorIf401(it) }
                 }
                 showToast("已添加书签")
             }
-            val bms = annotationRepo.getBookmarksForBook(bookId)
+            val bms = annotationRepo.getBookmarksForBook(bookId, owner)
             _uiState.update { it.copy(activeBookBookmarks = bms) }
         }
     }
 
     fun deleteBookmark(bookId: String, id: String) {
         launchPreviewSensitiveWrite {
-            annotationRepo.deleteBookmark(id)
-            val bms = annotationRepo.getBookmarksForBook(bookId)
+            val owner = _uiState.value.books.firstOrNull { it.id == bookId }
+                ?.let { _uiState.value.statsOwnerForBook(it) }?.takeIf { it != UNASSIGNED_REMOTE_STATS_OWNER }
+            annotationRepo.deleteBookmark(id, owner, bookId)
+            val bms = annotationRepo.getBookmarksForBook(bookId, owner)
             _uiState.update { it.copy(activeBookBookmarks = bms) }
             cloudForBook(bookId)?.let { client ->
-                runCatching { client.deleteBookmark(bookId, id) }
+                runCatching { client.deleteBookmark(bookId, id) }.onFailure { handleCloudAuthErrorIf401(it) }
             }
             showToast("已删除书签")
         }
@@ -1109,8 +1260,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                if (_uiState.value.readingOwnerKey == owner && _uiState.value.cloudShelfOwnerKey == owner)
-                    client?.let { runCatching { it.recordReadingStats(bookId = bookId, readerDeltaSeconds = seconds, dateKey = dateKey) } }
+                if (owner != null && _uiState.value.readingOwnerKey == owner && _uiState.value.cloudShelfOwnerKey == owner)
+                    client?.let { flushPendingReadingUploads(owner, it) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -1252,6 +1403,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         lastStoredReaderTypography = saved
                     }
                 }
+                // Keep cloud backup roughly in step with local edits so a new
+                // phone or re-login restores the same reader appearance.
+                delay(1200L)
+                val cloud = getCloudClient()
+                if (cloud != null && revision == readerTypographyRevision) {
+                    runCatching { cloud.updateProfile(readerPrefs = saved.toJson()) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1303,14 +1461,22 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun createCoReadRound(bookId: String, title: String) {
         val book = _uiState.value.books.firstOrNull { it.id == bookId } ?: return
+        val isRemote = book.isRemoteBook && !book.isPrivateImport
         val meName = _uiState.value.currentDisplayName
         val meInitial = _uiState.value.currentUserInitial
         viewModelScope.launch {
             val cloud = cloudForBook(bookId)
-            val round = if (cloud != null) {
-                runCatching { cloud.createCoReadRound(bookId, title) }.getOrNull()?.let { sr ->
-                    mapServerRound(sr)
+            val round: CoReadRound? = if (cloud != null) {
+                try {
+                    mapServerRound(cloud.createCoReadRound(bookId, title))
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (err: Exception) {
+                    if (!handleCloudAuthErrorIf401(err)) showToast("发起共读失败：${err.message ?: "请检查网络"}")
+                    return@launch
                 }
+            } else if (isRemote) {
+                showToast("发起共读需要先登录云端书房")
+                return@launch
             } else null
 
             val createdRound = round ?: annotationRepo.createCoReadRound(
@@ -1346,9 +1512,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val cloud = cloudForRound(roundId)
             if (cloud != null) {
-                runCatching { cloud.joinCoReadRound(roundId) }
-                    .onSuccess { syncRoundsFromCloud(cloud) }
-                    .onFailure { if (!handleCloudAuthErrorIf401(it)) showToast(it.message ?: "加入失败") }
+                try {
+                    cloud.joinCoReadRound(roundId)
+                    syncRoundsFromCloud(cloud)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (err: Exception) {
+                    if (!handleCloudAuthErrorIf401(err)) showToast("加入失败：${err.message ?: "请检查网络"}")
+                    return@launch
+                }
+            } else if (book?.isRemoteBook == true && !book.isPrivateImport) {
+                showToast("加入共读需要先登录云端书房")
+                return@launch
             } else {
                 annotationRepo.joinCoReadRound(
                     roundId = roundId,
@@ -1374,9 +1548,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun leaveCoReadRound(roundId: String) {
         viewModelScope.launch {
             val cloud = cloudForRound(roundId)
+            val book = _uiState.value.allCoReadRounds.firstOrNull { it.id == roundId }
+                ?.let { r -> _uiState.value.books.firstOrNull { it.id == r.bookId } }
             if (cloud != null) {
-                runCatching { cloud.leaveCoReadRound(roundId) }
-                    .onSuccess { syncRoundsFromCloud(cloud) }
+                try {
+                    cloud.leaveCoReadRound(roundId)
+                    syncRoundsFromCloud(cloud)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (err: Exception) {
+                    if (!handleCloudAuthErrorIf401(err)) showToast("退出失败：${err.message ?: "请检查网络"}")
+                    return@launch
+                }
+            } else if (book?.isRemoteBook == true && !book.isPrivateImport) {
+                showToast("退出共读需要先登录云端书房")
+                return@launch
             } else {
                 annotationRepo.leaveCoReadRound(roundId)
                 refreshCoReadRounds()
@@ -1388,10 +1573,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun finishCoReadRound(roundId: String) {
         viewModelScope.launch {
             val cloud = cloudForRound(roundId)
+            val book = _uiState.value.allCoReadRounds.firstOrNull { it.id == roundId }
+                ?.let { r -> _uiState.value.books.firstOrNull { it.id == r.bookId } }
             if (cloud != null) {
-                runCatching { cloud.finishCoReadRound(roundId) }
-                    .onSuccess { syncRoundsFromCloud(cloud) }
-                    .onFailure { if (!handleCloudAuthErrorIf401(it)) showToast(it.message ?: "操作失败") }
+                try {
+                    cloud.finishCoReadRound(roundId)
+                    syncRoundsFromCloud(cloud)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (err: Exception) {
+                    if (!handleCloudAuthErrorIf401(err)) showToast("结营失败：${err.message ?: "请检查网络"}")
+                    return@launch
+                }
+            } else if (book?.isRemoteBook == true && !book.isPrivateImport) {
+                showToast("结营需要先登录云端书房")
+                return@launch
             } else {
                 annotationRepo.finishCoReadRound(roundId)
                 refreshCoReadRounds()
@@ -1608,15 +1803,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val selected = _uiState.value.selectedShelfBookIds.toList()
         if (selected.isEmpty()) return
         val targets = _uiState.value.books.filter { it.id in selected }
-        val isAdmin = _uiState.value.isCurrentUserAdmin
         viewModelScope.launch {
             val cloud = getCloudClient()
             val actuallyRemovedIds = mutableSetOf<String>()
             val removedFromShelfOnly = mutableSetOf<String>()
 
             for (book in targets) {
-                if (book.isRemoteBook && cloud != null && isAdmin) {
-                    runCatching { cloud.deleteBook(book.id) }
+                if (book.isRemoteBook && cloud != null && _uiState.value.canManageBook(book)) {
+                    if (!runCatching { cloud.deleteBook(book.id) }.isSuccess) { removedFromShelfOnly.add(book.id); continue }
                     bookRepository.deleteLocalBookFiles(book.id)
                     annotationRepo.deleteAllDataForBook(book.id)
                     progressMap.remove(book.id)
@@ -1672,7 +1866,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         if (!percent.isFinite() || chapterIndex < 0 || charOffset < 0 ||
             _uiState.value.books.none { it.id == bookId }) return
         val label = bookRepository.formatNowLabel()
-        progressMap[bookId] = SavedBookProgress(chapterIndex, charOffset, percent, label)
+        val now = System.currentTimeMillis()
+        progressMap[bookId] = SavedBookProgress(chapterIndex, charOffset, percent, label, now)
         _uiState.update { state ->
             state.copy(
                 books = state.books.map { b ->
@@ -1681,7 +1876,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             currentChapter = chapterIndex,
                             currentCharOffset = charOffset,
                             progress = percent,
-                            lastRead = label
+                            lastRead = label,
+                            progressUpdatedAt = now
                         )
                     } else b
                 }
@@ -1699,7 +1895,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             cloudForBook(bookId)?.let { client ->
-                runCatching { client.updateProgress(bookId, chapterIndex, charOffset, percent) }
+                runCatching {
+                    val ts = progressMap[bookId]?.updatedAt ?: now
+                    client.updateProgress(bookId, chapterIndex, charOffset, percent, updatedAt = ts)
+                    if (progressMap[bookId]?.updatedAt == ts) {
+                        _uiState.update { s -> s.copy(books = s.books.map { b ->
+                            if (b.id == bookId) b.copy(progressUpdatedAt = ts) else b
+                        }) }
+                    }
+                }.onFailure { handleCloudAuthErrorIf401(it) }
             }
         }
     }
@@ -1927,13 +2131,111 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showRolesSheet = show) }
     }
 
+    fun openFriendMessages(peerId: String? = null) {
+        if (!_uiState.value.isCloudSignedIn) return openAuthScreen()
+        refreshMembers()
+        _uiState.update { it.copy(directMessagePeerId = peerId ?: "", directMessages = emptyList(), directMessageDraft = "") }
+        if (!peerId.isNullOrBlank()) loadFriendMessages(peerId)
+    }
+    fun closeFriendMessages() { _uiState.update { it.copy(directMessagePeerId = null) } }
+    fun setDirectMessageDraft(value: String) { _uiState.update { it.copy(directMessageDraft = value.take(2000)) } }
+    fun loadFriendMessages(peerId: String) {
+        if (peerId.isBlank()) {
+            _uiState.update { it.copy(directMessagePeerId = "", directMessages = emptyList(), isLoadingDirectMessages = false) }
+            refreshMembers()
+            return
+        }
+        val cloud = getCloudClient() ?: return
+        _uiState.update { it.copy(directMessagePeerId = peerId, isLoadingDirectMessages = true) }
+        viewModelScope.launch { runCatching { cloud.fetchConversation(peerId) }.onSuccess { rows ->
+            if (_uiState.value.directMessagePeerId == peerId)
+                _uiState.update { it.copy(directMessages = rows, isLoadingDirectMessages = false) }
+            refreshMembers()
+        }.onFailure { e -> _uiState.update { it.copy(isLoadingDirectMessages = false) }; showToast(e.message ?: "无法读取私信") } }
+    }
+
+    private var directMessagePollJob: Job? = null
+    fun setFriendMessagesPolling(active: Boolean) {
+        directMessagePollJob?.cancel()
+        directMessagePollJob = null
+        if (!active) return
+        directMessagePollJob = viewModelScope.launch {
+            while (true) {
+                delay(4000L)
+                val s = _uiState.value
+                if (!s.isCloudSignedIn) break
+                val peer = s.directMessagePeerId
+                val cloud = getCloudClient() ?: break
+                if (!peer.isNullOrBlank()) {
+                    runCatching { cloud.fetchConversation(peer) }.onSuccess { rows ->
+                        if (_uiState.value.directMessagePeerId == peer) {
+                            _uiState.update { it.copy(directMessages = rows) }
+                        }
+                    }
+                }
+                refreshMembers()
+            }
+        }
+    }
+
+    fun refreshMembers() {
+        val cloud = getCloudClient() ?: return
+        viewModelScope.launch {
+            runCatching { cloud.fetchMembers() }.onSuccess { list ->
+                _uiState.update { state -> state.copy(members = list.map { m -> MemberItem(
+                    id = m.id, name = m.displayName, initial = m.initial,
+                    color = Color(accentKeyToArgb(m.accentLamp)), motto = m.motto,
+                    isAdmin = m.isAdmin, isSuperAdmin = m.isSuperAdmin,
+                    isFriend = m.isFriend, blocked = m.blocked, unread = m.unread, isMe = m.isMe,
+                    username = m.username, avatarUrl = m.avatarUrl,
+                    localAvatarPath = if (m.isMe) state.localAvatarPath.takeIf { it.isNotBlank() }
+                        else state.members.firstOrNull { it.id == m.id }?.localAvatarPath
+                ) }) }
+            }
+        }
+    }
+
+    fun setFriendBlocked(peerId: String, blocked: Boolean) {
+        val cloud = getCloudClient() ?: return
+        viewModelScope.launch {
+            runCatching { cloud.setFriendBlocked(peerId, blocked) }.onSuccess {
+                refreshMembers()
+                showToast(if (blocked) "已屏蔽该书友，不再互相展示共读与私信" else "已解除屏蔽")
+            }.onFailure { showToast(it.message ?: "操作失败") }
+        }
+    }
+
+    fun sendFriendMessage() {
+        val s = _uiState.value; val peer = s.directMessagePeerId ?: return
+        if (peer.isBlank()) return
+        val content = s.directMessageDraft.trim(); if (content.isEmpty()) return
+        val cloud = getCloudClient() ?: return
+        viewModelScope.launch { runCatching { cloud.sendDirectMessage(peer, content) }.onSuccess {
+            _uiState.update { it.copy(directMessageDraft = "") }; loadFriendMessages(peer)
+        }.onFailure { e -> showToast(e.message ?: "发送失败") } }
+    }
+    fun deleteMember(memberId: String) {
+        if (!_uiState.value.isCurrentUserSuperAdmin) return
+        val cloud = getCloudClient() ?: return
+        viewModelScope.launch { runCatching { cloud.deleteMember(memberId) }.onSuccess {
+            _uiState.update { it.copy(members = it.members.filterNot { member -> member.id == memberId }) }; showToast("成员已删除")
+        }.onFailure { e -> showToast(e.message ?: "删除成员失败") } }
+    }
+
     fun toggleMemberAdmin(memberId: String) {
         val target = _uiState.value.members.firstOrNull { it.id == memberId } ?: return
-        val next = !target.isAdmin
+        // Never pass isAdmin=false with isSuperAdmin=true (server rejects it).
+        setMemberRole(memberId, isAdmin = !target.isAdmin, isSuperAdmin = false)
+    }
+
+    fun setMemberRole(memberId: String, isAdmin: Boolean, isSuperAdmin: Boolean) {
+        if (!_uiState.value.isCurrentUserSuperAdmin) return
+        if (isSuperAdmin && !isAdmin) return
+        val target = _uiState.value.members.firstOrNull { it.id == memberId } ?: return
         viewModelScope.launch {
             val cloud = getCloudClient()
             if (cloud != null) {
-                runCatching { cloud.updateMemberRole(memberId, next) }
+                runCatching { cloud.updateMemberRole(memberId, isAdmin, isSuperAdmin) }
                     .onFailure { err ->
                         if (!handleCloudAuthErrorIf401(err)) showToast(err.message ?: "权限修改失败")
                         return@launch
@@ -1942,12 +2244,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 state.copy(
                     members = state.members.map { m ->
-                        if (m.id == memberId) m.copy(isAdmin = next) else m
+                        if (m.id == memberId) m.copy(isAdmin = isAdmin || isSuperAdmin, isSuperAdmin = isSuperAdmin) else m
                     }
                 )
             }
-            if (target.isMe) prefs.setAdmin(next)
-            showToast("${target.name} 已${if (next) "设为管理员" else "取消管理员权限"}")
+            if (target.isMe) { prefs.setAdmin(isAdmin || isSuperAdmin); prefs.setSuperAdmin(isSuperAdmin) }
+            val label = when {
+                isSuperAdmin -> "超级管理员"
+                isAdmin -> "管理员"
+                else -> "普通成员"
+            }
+            showToast("${target.name} 已设为$label")
         }
     }
 
@@ -2644,6 +2951,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== 管理员书库管理（编辑 / 换封面 / 删除） ====================
 
     fun openAdminBookManage(bookId: String) {
+        val target = _uiState.value.books.firstOrNull { it.id == bookId } ?: return
+        if (!_uiState.value.canManageBook(target)) { showToast("只能管理自己上传的书"); return }
         _uiState.update {
             it.copy(
                 manageTargetBookId = bookId,
@@ -2690,6 +2999,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         coread: Boolean
     ) {
         val target = _uiState.value.books.firstOrNull { it.id == bookId } ?: return
+        if (!_uiState.value.canManageBook(target)) { showToast("只能管理自己上传的书"); return }
         val cleanTitle = title.trim().ifBlank { target.title }
         val cleanAuthor = author.trim().ifBlank { target.author }
         val cleanTranslator = translator.trim()
@@ -2759,6 +3069,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteBookAsAdmin(bookId: String) {
         val target = _uiState.value.books.firstOrNull { it.id == bookId } ?: return
+        if (!_uiState.value.canManageBook(target)) { showToast("只能删除自己上传的书"); return }
         _uiState.update { it.copy(isManagingBook = true) }
         viewModelScope.launch {
             val cloud = cloudForBook(bookId)
@@ -2925,7 +3236,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 persistAll()
                 val cloud = getCloudClient()
-                if (cloud != null && target?.isRemoteBook == true && _uiState.value.isCurrentUserAdmin) {
+                if (cloud != null && target != null && _uiState.value.canManageBook(target)) {
                     val fields = linkedMapOf<String, String>()
                     if (options.applyTitle && !nextTitle.isNullOrBlank()) fields["title"] = nextTitle
                     if (options.applyAuthor && !nextAuthor.isNullOrBlank()) {
@@ -3154,7 +3465,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _uiState.update { it.copy(isAuthSubmitting = false, showAuthScreen = false, authError = null) }
                 showToast(
-                    if (result.user.isAdmin) "注册成功，你已作为首位成员成为管理员"
+                    if (result.user.isSuperAdmin) "注册成功，你已成为超级管理员"
+                    else if (result.user.isAdmin) "注册成功，你已作为首位成员成为管理员"
                     else "注册成功，欢迎来到 Verso"
                 )
                 syncWithCloudServer(silent = true)
@@ -3166,6 +3478,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun applyAuthSession(serverUrl: String, result: ServerAuthResult, registering: Boolean = false): Boolean {
+        val previousUserId = _uiState.value.currentUserId
+        if (previousUserId.isNotBlank() && previousUserId != result.user.id) {
+            // WeRead credentials are restored from the selected cloud account.
+            // Clear the previous account's local copy before switching identities.
+            prefs.clearWeReadConfig()
+            cachedClient = null
+        }
         val saved = prefs.saveAuthSession(
             serverUrl = serverUrl,
             token = result.token,
@@ -3174,7 +3493,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             displayName = result.user.displayName,
             motto = result.user.motto,
             avatarUrl = result.user.avatarUrl.orEmpty(),
-            isAdmin = result.user.isAdmin
+            isAdmin = result.user.isAdmin,
+            isSuperAdmin = result.user.isSuperAdmin
         )
         if (!saved) return false
         prefs.setAccent(AccentLamp.fromKey(result.user.accentLamp))
@@ -3194,7 +3514,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentAvatarUrl = result.user.avatarUrl.orEmpty(),
                 accentLamp = AccentLamp.fromKey(result.user.accentLamp),
                 defaultCoreadOn = result.user.defaultCoreadOn,
-                isAdmin = result.user.isAdmin
+                isAdmin = result.user.isAdmin,
+                isSuperAdmin = result.user.isSuperAdmin
             )
         }
         val newSession = _uiState.value
@@ -3206,9 +3527,24 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun logoutFromServer() {
         viewModelScope.launch {
-            getCloudClient()?.logout()
+            val current = _uiState.value
+            val owner = current.readingOwnerKey
+            val cloud = getCloudClient()
+            if (cloud != null && owner != null) {
+                // Flush while the bearer token is still valid so a manual
+                // logout/login cycle never drops the last reading session.
+                runCatching { flushPendingReadingUploads(owner, cloud) }
+                runCatching { pushDirtyProgress(owner, cloud) }
+                runCatching {
+                    val key = current.wereadApiKey.trim()
+                    if (key.isNotBlank()) cloud.saveWeReadConfig(key, current.wereadGatewayUrl, current.wereadUserName)
+                }
+            }
+            cloud?.logout()
             prefs.clearAuthSession()
             prefs.setAdmin(false)
+            prefs.setSuperAdmin(false)
+            cachedClient = null
             _uiState.update { state ->
                 state.copy(
                     authToken = "",
@@ -3218,12 +3554,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     currentMotto = "",
                     currentAvatarUrl = "",
                     isAdmin = false,
+                    isSuperAdmin = false,
+                    cloudShelfOwnerKey = null,
                     adminInviteCode = "",
                     members = emptyList(),
                     allCoReadRounds = emptyList(),
                     books = state.books.filter { it.localFilePath != null && !it.isRemoteBook }
                 )
             }
+            restoreCloudShelf(null)
             persistAll()
             showToast("已退出云端账号，切换回本地离线书架")
         }
@@ -3313,14 +3652,24 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             if (!silent) openAuthScreen()
             return
         }
-        if (_uiState.value.isSyncingCloud) return
         val session = _uiState.value
-        _uiState.update { it.copy(isSyncingCloud = true) }
         viewModelScope.launch {
+          cloudSyncMutex.withLock {
+            if (_uiState.value.authToken != session.authToken ||
+                _uiState.value.currentUserId != session.currentUserId) {
+                _uiState.update { it.copy(isSyncingCloud = false) }
+                return@withLock
+            }
+            _uiState.update { it.copy(isSyncingCloud = true) }
+            try {
             runCatching {
                 localRestore.join()
                 restoreCloudShelf(session.readingOwnerKey)
                 flushPendingShelfChanges()
+                session.readingOwnerKey?.let { owner ->
+                    pushDirtyProgress(owner, cloud)
+                    flushPendingReadingUploads(owner, cloud)
+                }
                 val versionsAtRequest = shelfVersions.toMap()
                 val me = cloud.fetchMe()
                 var avatarLocal = _uiState.value.localAvatarPath
@@ -3342,13 +3691,35 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     displayName = me.displayName,
                     motto = me.motto,
                     avatarUrl = me.avatarUrl.orEmpty(),
-                    isAdmin = me.isAdmin
+                    isAdmin = me.isAdmin,
+                    isSuperAdmin = me.isSuperAdmin
                 )
                 if (!sameSession) {
                     _uiState.update { it.copy(isSyncingCloud = false) }
                     return@runCatching
                 }
                 prefs.updateCachedProfile(localAvatarPath = avatarLocal)
+
+                // Push local WeRead credentials to an account that has none, or
+                // pull the account's saved key onto a fresh phone/re-login.
+                val localKey = _uiState.value.wereadApiKey.trim()
+                val remoteWeRead = runCatching { cloud.fetchWeReadConfig() }.getOrNull()
+                val effectiveWeRead = when {
+                    remoteWeRead != null && !remoteWeRead.first.isBlank() -> remoteWeRead
+                    localKey.isNotBlank() && (remoteWeRead == null || remoteWeRead.first.isBlank()) -> {
+                        runCatching { cloud.saveWeReadConfig(localKey, _uiState.value.wereadGatewayUrl,
+                            _uiState.value.wereadUserName) }
+                        Triple(localKey, _uiState.value.wereadGatewayUrl, _uiState.value.wereadUserName)
+                    }
+                    else -> remoteWeRead
+                }
+                if (effectiveWeRead != null &&
+                    _uiState.value.authToken == session.authToken && _uiState.value.currentUserId == me.id) {
+                    prefs.setWeReadConfig(effectiveWeRead.first, effectiveWeRead.second, effectiveWeRead.third)
+                    cachedClient = null
+                    _uiState.update { it.copy(wereadApiKey = effectiveWeRead.first,
+                        wereadGatewayUrl = effectiveWeRead.second, wereadUserName = effectiveWeRead.third) }
+                }
 
                 val remoteBooks = cloud.fetchBooks()
                 val remoteMembers = cloud.fetchMembers()
@@ -3359,6 +3730,30 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
                 val existingList = _uiState.value.books
                 val existingMap = existingList.filterNot { it.isPrivateImport }.associateBy { it.id }
+                // Reconcile local preferences that may be newer on this device
+                // (or absent on a fresh phone restoring a cloud account).
+                val accountTheme = AppThemeMode.fromWireKey(me.themeMode)
+                if (accountTheme != null && accountTheme != _uiState.value.themeMode &&
+                    _uiState.value.authToken == session.authToken) {
+                    themeWrites.withLock {
+                        prefs.setThemeMode(accountTheme)
+                        _uiState.update { it.copy(themeMode = accountTheme) }
+                    }
+                }
+                val currentTypography = _uiState.value.readerTypography
+                val cloudTypography = runCatching {
+                    prefs.restoreCloudReaderTypography(me.readerPrefs.takeIf { it.length() > 0 }, currentTypography)
+                }.getOrNull()
+                val typographyForPush = when {
+                    cloudTypography != null -> cloudTypography
+                    else -> currentTypography
+                }
+                if (cloudTypography != null) {
+                    lastStoredReaderTypography = cloudTypography
+                    _uiState.update { it.copy(readerTypography = cloudTypography) }
+                } else if (_uiState.value.authToken == session.authToken) {
+                    runCatching { cloud.updateProfile(readerPrefs = typographyForPush.toJson()) }
+                }
                 val dupKey = { title: String, author: String ->
                     title.trim().lowercase(Locale.ROOT) + "||" + author.trim().lowercase(Locale.ROOT)
                 }
@@ -3395,7 +3790,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         migFile ?: dupLocal.localFilePath
                     } else prev?.localFilePath
 
-                    val mergedProgress = if (rb.progress > 0f) rb.progress else (prev?.progress ?: 0f)
+                    val localProgressEntry = progressMap[rb.id] ?: dupLocal?.let { progressMap[it.id] }
+                    val localProgressTs = localProgressEntry?.updatedAt ?: prev?.progressUpdatedAt ?: 0L
+                    val lp = localProgressEntry
+                    val preferLocalProgress = lp != null && localProgressTs > rb.progressUpdatedAt
+                    val mergedProgress = when {
+                        preferLocalProgress -> lp.progressPercent
+                        rb.progress > 0f || rb.progressUpdatedAt > 0L -> rb.progress
+                        else -> prev?.progress ?: 0f
+                    }
+                    val mergedChapter = when {
+                        preferLocalProgress -> lp.chapterIndex
+                        rb.progress > 0f || rb.progressUpdatedAt > 0L -> rb.currentChapter
+                        else -> prev?.currentChapter ?: rb.currentChapter
+                    }
+                    val mergedOffset = when {
+                        preferLocalProgress -> lp.charOffset
+                        rb.progress > 0f || rb.progressUpdatedAt > 0L -> rb.currentCharOffset
+                        else -> prev?.currentCharOffset ?: rb.currentCharOffset
+                    }
+                    val mergedProgressTs = maxOf(rb.progressUpdatedAt, if (preferLocalProgress) localProgressTs else 0L)
                     mergedBooks.add(
                         BookItem(
                             id = rb.id,
@@ -3413,9 +3827,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             motif = prev?.motif ?: CoverMotif.entries[idx % CoverMotif.entries.size],
                             inShelf = rb.inShelf || (dupLocal?.inShelf == true),
                             progress = mergedProgress,
-                            lastRead = if (mergedProgress > 0f) "已读 ${mergedProgress.toInt()}%" else "未读",
-                            currentChapter = if (rb.progress > 0f) rb.currentChapter else (prev?.currentChapter ?: rb.currentChapter),
-                            currentCharOffset = if (rb.progress > 0f) rb.currentCharOffset else (prev?.currentCharOffset ?: rb.currentCharOffset),
+                            lastRead = localProgressEntry?.lastReadText
+                                ?.takeIf { preferLocalProgress && it.isNotBlank() }
+                                ?: if (mergedProgress > 0f) "已读 ${mergedProgress.toInt()}%" else "未读",
+                            currentChapter = mergedChapter,
+                            currentCharOffset = mergedOffset,
+                            progressUpdatedAt = mergedProgressTs,
                             coread = rb.coreadFeatured,
                             wereadProgress = maxOf(rb.wereadProgress, prev?.wereadProgress ?: 0f),
                             wereadSyncAt = rb.wereadSyncAt ?: prev?.wereadSyncAt ?: "未同步",
@@ -3430,9 +3847,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             coverImagePath = coverPath,
                             remoteCoverUrl = rb.coverUrl,
                             remoteFileUrl = rb.fileUrl,
-                            isRemoteBook = true
+                            isRemoteBook = true,
+                            uploadedBy = rb.uploadedBy
                         )
                     )
+                    if (preferLocalProgress && lp != null && _uiState.value.authToken == session.authToken) {
+                        runCatching {
+                            cloud.updateProgress(rb.id, lp.chapterIndex,
+                                lp.charOffset, lp.progressPercent,
+                                updatedAt = localProgressTs)
+                        }
+                    }
                 }
                 val remoteById = remoteBooks.associateBy { it.id }
                 val remoteIds = remoteById.keys
@@ -3459,26 +3884,37 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     // The existing authorized cloud sync can hydrate exact
                     // shelf editions without querying WeRead again or scanning
                     // the entire public catalogue on startup.
-                    val privateIds = _uiState.value.books.filter { it.isPrivateImport }.mapTo(hashSetOf()) { it.id }
-                    val active = _uiState.value.activeReaderBookId ?: _uiState.value.detailBookId
-                    val selfShelf = remoteBooks.filter { it.inShelf && it.id !in privateIds }.distinctBy { it.id }
-                    val prioritized = selfShelf.sortedWith(compareByDescending<ServerBookDto> { it.id == active }
-                        .thenByDescending { (verifiedTimes[it.id]?.wereadSeconds ?: 0L) > 0L })
-                    val targets = if (silent) prioritized.filter { it.id == active ||
-                        (verifiedTimes[it.id]?.wereadSeconds ?: 0L) > 0L }.take(12) else prioritized.take(48)
+                    flushPendingReadingUploads(remoteOwner, cloud)
+                    // Restore all shelf notes, bookmarks and local progress on
+                    // login/re-login so a fresh device does not silently miss
+                    // books without imported WeRead time.
+                    val targets = remoteBooks.distinctBy { it.id }
+                    val localWereadBooks = targets.mapNotNull { target ->
+                        val days = runCatching { annotationRepo.loadLocalWereadDailyMap(remoteOwner, target.id) }
+                            .getOrDefault(emptyMap())
+                        if (days.isEmpty()) null else Triple(target, days, days.values.fold(0L) { a, b -> a + b })
+                    }
+                    for ((target, days, totalDays) in localWereadBooks) {
+                        if (_uiState.value.authToken != session.authToken) break
+                        runCatching {
+                            cloud.recordReadingStats(
+                                target.id,
+                                totalWeReadSeconds = totalDays,
+                                wereadDailyMap = days,
+                                wereadBookId = _uiState.value.books.firstOrNull { it.id == target.id }?.wereadBookId
+                            )
+                        }
+                    }
                     for (target in targets) {
                         if (_uiState.value.authToken != session.authToken ||
                             _uiState.value.serverBaseUrl != session.serverBaseUrl ||
                             (_uiState.value.currentUserId.isNotBlank() && _uiState.value.currentUserId != me.id)) break
                         try {
-                            val verified = cloud.fetchAnnotations(target.id)
-                            annotationRepo.cacheVerifiedCloudAnnotations(remoteOwner, target.id, verified)
-                            updateOwnAnnotationsIfCurrent(target.id, remoteOwner,
-                                annotationRepo.getAnnotationsForBook(target.id, remoteOwner))
+                            reconcileCloudAnnotations(target.id, remoteOwner, cloud)
+                            reconcileCloudBookmarks(target.id, remoteOwner, cloud)
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { annotationHydrationIncomplete = true }
                     }
-                    if (!silent && targets.size < prioritized.size) annotationHydrationIncomplete = true
                 }
 
                 val avatarCache = mutableMapOf<String, String>()
@@ -3513,6 +3949,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         color = Color(accentKeyToArgb(m.accentLamp)),
                         motto = m.motto,
                         isAdmin = m.isAdmin,
+                        isSuperAdmin = m.isSuperAdmin,
+                        isFriend = m.isFriend,
+                        blocked = m.blocked,
+                        unread = m.unread,
                         isMe = m.isMe,
                         username = m.username,
                         avatarUrl = m.avatarUrl,
@@ -3557,6 +3997,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         currentAvatarUrl = me.avatarUrl.orEmpty(),
                         localAvatarPath = avatarLocal,
                         isAdmin = me.isAdmin,
+                        isSuperAdmin = me.isSuperAdmin,
                         // The HTTP work above suspends. Preserve editions imported/removed
                         // (and local progress changes) while the catalog was in flight.
                         books = mergedBooks.filterNot { it.id in privateIds }.map { merged ->
@@ -3576,9 +4017,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                                 next = next.copy(localFilePath = latest.localFilePath, chapterCount = latest.chapterCount)
                             }
                             if (latest != null && previous != null &&
-                                (latest.currentChapter != previous.currentChapter || latest.currentCharOffset != previous.currentCharOffset || latest.progress != previous.progress)) {
+                                (latest.progressUpdatedAt > merged.progressUpdatedAt ||
+                                    latest.currentChapter != previous.currentChapter ||
+                                    latest.currentCharOffset != previous.currentCharOffset ||
+                                    latest.progress != previous.progress)) {
                                 next = next.copy(currentChapter = latest.currentChapter, currentCharOffset = latest.currentCharOffset,
-                                    progress = latest.progress, lastRead = latest.lastRead)
+                                    progress = latest.progress, lastRead = latest.lastRead,
+                                    progressUpdatedAt = maxOf(latest.progressUpdatedAt, merged.progressUpdatedAt))
                             }
                             next
                         } + state.books.filter { it.isPrivateImport ||
@@ -3588,19 +4033,25 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 persistAll()
+                remoteOwner?.let { owner ->
+                    if (_uiState.value.readingOwnerKey == owner) pushDirtyProgress(owner, cloud)
+                }
                 refreshProfileStats()
             }.onSuccess {
                 if (!silent) showToast("已与云端书房完成同步")
             }.onFailure { err ->
                 val current = _uiState.value
                 if (current.authToken == session.authToken && current.serverBaseUrl == session.serverBaseUrl) {
-                    _uiState.update { it.copy(isSyncingCloud = false) }
                     if (!handleCloudAuthErrorIf401(err) && !silent) {
                         showToast((err as? DengyeApiException)?.friendlyMessage ?: "云端同步失败")
                     }
                 }
             }
+            } finally {
+                _uiState.update { it.copy(isSyncingCloud = false) }
+            }
         }
+          }
     }
 
     private suspend fun syncRoundsFromCloud(cloud: DengyeApiClient) {

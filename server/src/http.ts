@@ -47,6 +47,7 @@ export interface UserDto {
   defaultCoreadOn: boolean;
   readerPrefs: Record<string, unknown>;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
   wereadConnected: boolean;
   wereadGatewayUrl: string;
   wereadUserName: string;
@@ -93,6 +94,7 @@ export function serializeUser(row: UserRow): UserDto {
     defaultCoreadOn: row.default_coread_on !== 0,
     readerPrefs,
     isAdmin: row.is_admin !== 0,
+    isSuperAdmin: row.is_admin === 2,
     wereadConnected: Boolean(row.weread_key_enc),
     wereadGatewayUrl: row.weread_gateway_url,
     wereadUserName: row.weread_user_name,

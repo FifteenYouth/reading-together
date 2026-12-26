@@ -109,4 +109,41 @@ class ReaderTypographyPreferenceTest {
             }
         } finally { stop(scope) }
     }
+
+    @Test fun cloudTypographyRoundTripsAndWithCurrentAppearancePaperKeepsSlots() = runBlocking {
+        val base = ReaderTypographyConfig().withCurrentAppearancePaper(PaperTheme.SAGE)
+            .copy(fontSizeSp = 19.5f, letterSpacingEm = .15f, lineHeightMultiplier = 1.9f)
+        val darkBase = base.copy(appAppearanceDark = true).withCurrentAppearancePaper(PaperTheme.STARLIGHT)
+        assertEquals(PaperTheme.SAGE, darkBase.lightPaper)
+        assertEquals(PaperTheme.STARLIGHT, darkBase.darkPaper)
+        val restored = configFromJson(darkBase.copy(customBgImagePath = null).toJson(), ReaderTypographyConfig())
+        assertEquals(PaperTheme.SAGE, restored.lightPaper)
+        assertEquals(PaperTheme.STARLIGHT, restored.darkPaper)
+        assertEquals(19.5f, restored.fontSizeSp, .001f)
+        assertEquals(.15f, restored.letterSpacingEm, .001f)
+
+        val file = File(temp.newFolder(), "reader.preferences_pb")
+        val (scope, store) = open(file)
+        try {
+            val prefs = AppPreferences(store)
+            assertNotNull(prefs.restoreCloudReaderTypography(darkBase.toJson(), ReaderTypographyConfig()))
+            assertEquals(19.5f, prefs.prefsFlow.first().toReaderTypographyConfig().fontSizeSp, .001f)
+        } finally { stop(scope) }
+    }
+
+    @Test fun clearingAuthSessionKeepsWeReadCredentials() = runBlocking {
+        val (scope, store) = open(File(temp.newFolder(), "reader.preferences_pb"))
+        try {
+            val prefs = AppPreferences(store)
+            prefs.setWeReadConfig("wrk-keep-me", "https://example.test/gw", "Reader")
+            prefs.setAdmin(true)
+            prefs.setSuperAdmin(true)
+            prefs.clearAuthSession()
+            val p = prefs.prefsFlow.first()
+            assertEquals("wrk-keep-me", p.wereadApiKey)
+            assertEquals("Reader", p.wereadUserName)
+            assertFalse(p.isAdmin)
+            assertFalse(p.isSuperAdmin)
+        } finally { stop(scope) }
+    }
 }

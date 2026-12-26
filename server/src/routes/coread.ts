@@ -9,6 +9,8 @@ import {
 import type { RouteContext } from "../http.ts";
 import { randomId } from "../crypto.ts";
 
+import { checkFriend, visiblePeers } from "./friends.ts";
+
 interface CoReadJoinedRow {
   id: string;
   book_id: string;
@@ -45,13 +47,13 @@ export async function handleListCoRead(ctx: RouteContext): Promise<void> {
 
   const rows = ctx.db
     .prepare(
-      `SELECT ca.*, u.display_name, u.avatar_filename, u.accent_lamp
+      visiblePeers + `SELECT ca.*, u.display_name, u.avatar_filename, u.accent_lamp
        FROM coread_annotations ca
        JOIN users u ON u.id = ca.user_id
-       WHERE ca.book_id = ?
+       WHERE ca.book_id = ? AND u.id NOT IN excluded
        ORDER BY ca.chapter_index ASC, ca.start_offset ASC`
     )
-    .all(bookId) as unknown as CoReadJoinedRow[];
+    .all(auth.user.id, auth.user.id, bookId) as unknown as CoReadJoinedRow[];
 
   if (rows.length === 0) {
     sendJson(ctx.res, 200, { items: [] }, ctx.config);
@@ -62,13 +64,13 @@ export async function handleListCoRead(ctx: RouteContext): Promise<void> {
   const placeholders = ids.map(() => "?").join(",");
   const replyRows = ctx.db
     .prepare(
-      `SELECT r.*, u.display_name, u.avatar_filename, u.accent_lamp
+      visiblePeers + `SELECT r.*, u.display_name, u.avatar_filename, u.accent_lamp
        FROM coread_replies r
        JOIN users u ON u.id = r.user_id
-       WHERE r.annotation_id IN (${placeholders})
+       WHERE u.id NOT IN excluded AND r.annotation_id IN (${placeholders})
        ORDER BY r.created_at ASC`
     )
-    .all(...ids) as unknown as ReplyJoinedRow[];
+    .all(auth.user.id, auth.user.id, ...ids) as unknown as ReplyJoinedRow[];
 
   const repliesByAnn = new Map<string, ReturnType<typeof serializeReply>[]>();
   for (const r of replyRows) {
@@ -125,7 +127,6 @@ export async function handleCreateCoRead(ctx: RouteContext): Promise<void> {
   const bookId = ctx.params.id ?? "";
   const exists = ctx.db.prepare("SELECT id FROM books WHERE id = ?").get(bookId);
   if (!exists) throw new HttpError(404, "not_found", "未找到该书籍");
-
   const body = await readJsonBody(ctx.req);
   const quoteText = asTrimmedString(body.quoteText);
   const thoughtText = asTrimmedString(body.thoughtText);
@@ -186,7 +187,7 @@ export async function handleDeleteCoRead(ctx: RouteContext): Promise<void> {
     .prepare("SELECT user_id FROM coread_annotations WHERE id = ? AND book_id = ?")
     .get(crId, bookId) as { user_id: string } | undefined;
   if (!existing) throw new HttpError(404, "not_found", "未找到该共读想法");
-  if (existing.user_id !== auth.user.id && auth.user.is_admin === 0) {
+  if (existing.user_id !== auth.user.id && auth.user.is_admin !== 2) {
     throw new HttpError(403, "forbidden", "只能删除自己的共读想法");
   }
   ctx.db.prepare("DELETE FROM coread_annotations WHERE id = ?").run(crId);
@@ -196,10 +197,11 @@ export async function handleDeleteCoRead(ctx: RouteContext): Promise<void> {
 export async function handleCreateReply(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const crId = ctx.params.crId ?? "";
-  const exists = ctx.db.prepare("SELECT id FROM coread_annotations WHERE id = ?").get(crId);
+  const exists = ctx.db.prepare("SELECT user_id FROM coread_annotations WHERE id = ?").get(crId) as { user_id: string } | undefined;
   if (!exists) throw new HttpError(404, "not_found", "未找到该共读想法");
 
   const body = await readJsonBody(ctx.req);
+  checkFriend(ctx, auth.user.id, String(exists.user_id));
   const content = asTrimmedString(body.content);
   if (!content) throw new HttpError(400, "missing_content", "请输入回复内容");
 
@@ -237,7 +239,7 @@ export async function handleDeleteReply(ctx: RouteContext): Promise<void> {
     .prepare("SELECT user_id FROM coread_replies WHERE id = ?")
     .get(replyId) as { user_id: string } | undefined;
   if (!existing) throw new HttpError(404, "not_found", "未找到该回复");
-  if (existing.user_id !== auth.user.id && auth.user.is_admin === 0) {
+  if (existing.user_id !== auth.user.id && auth.user.is_admin !== 2) {
     throw new HttpError(403, "forbidden", "只能删除自己的回复");
   }
   ctx.db.prepare("DELETE FROM coread_replies WHERE id = ?").run(replyId);
@@ -299,14 +301,15 @@ export async function handleListCoReadRounds(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const rows = ctx.db
     .prepare(
-      `SELECT r.id, r.book_id, r.round_number, r.title, r.initiator_id,
+      visiblePeers + `SELECT r.id, r.book_id, r.round_number, r.title, r.initiator_id,
               u.display_name AS initiator_name, r.status, r.started_at, r.finished_at,
-              (SELECT COUNT(*) FROM coread_annotations ca WHERE ca.book_id = r.book_id) AS note_count
+              (SELECT COUNT(*) FROM coread_annotations ca WHERE ca.book_id = r.book_id AND ca.user_id NOT IN excluded) AS note_count
        FROM coread_rounds r
        JOIN users u ON u.id = r.initiator_id
+       WHERE u.id NOT IN excluded
        ORDER BY r.started_at DESC, r.round_number DESC`
     )
-    .all() as unknown as CoReadRoundRow[];
+    .all(auth.user.id, auth.user.id) as unknown as CoReadRoundRow[];
 
   if (rows.length === 0) {
     sendJson(ctx.res, 200, { rounds: [] }, ctx.config);
@@ -315,15 +318,16 @@ export async function handleListCoReadRounds(ctx: RouteContext): Promise<void> {
 
   const partRows = ctx.db
     .prepare(
-      `SELECT p.round_id, p.user_id, u.display_name, u.accent_lamp, u.avatar_filename,
+      visiblePeers + `SELECT p.round_id, p.user_id, u.display_name, u.accent_lamp, u.avatar_filename,
               COALESCE(ub.progress, 0) AS progress
        FROM coread_round_participants p
        JOIN coread_rounds r ON r.id = p.round_id
        JOIN users u ON u.id = p.user_id
        LEFT JOIN user_books ub ON ub.user_id = p.user_id AND ub.book_id = r.book_id
+       WHERE u.id NOT IN excluded
        ORDER BY p.joined_at ASC`
     )
-    .all() as unknown as RoundParticipantRow[];
+    .all(auth.user.id, auth.user.id) as unknown as RoundParticipantRow[];
 
   const partMap = new Map<string, RoundParticipantRow[]>();
   for (const p of partRows) {
@@ -345,6 +349,7 @@ export async function handleCreateCoReadRound(ctx: RouteContext): Promise<void> 
   const bookId = ctx.params.id ?? "";
   const exists = ctx.db.prepare("SELECT id FROM books WHERE id = ?").get(bookId);
   if (!exists) throw new HttpError(404, "not_found", "未找到该书籍");
+  // Sharing a room with any other member makes members friends by default.
 
   const body = await readJsonBody(ctx.req);
   const maxRow = ctx.db
@@ -375,15 +380,15 @@ export async function handleCreateCoReadRound(ctx: RouteContext): Promise<void> 
     .run(now, bookId);
 
   const created = ctx.db
-    .prepare(
+    .prepare(visiblePeers +
       `SELECT r.id, r.book_id, r.round_number, r.title, r.initiator_id,
               u.display_name AS initiator_name, r.status, r.started_at, r.finished_at,
-              (SELECT COUNT(*) FROM coread_annotations ca WHERE ca.book_id = r.book_id) AS note_count
+              (SELECT COUNT(*) FROM coread_annotations ca WHERE ca.book_id = r.book_id AND ca.user_id NOT IN excluded) AS note_count
        FROM coread_rounds r
        JOIN users u ON u.id = r.initiator_id
        WHERE r.id = ?`
     )
-    .get(id) as unknown as CoReadRoundRow;
+    .get(auth.user.id, auth.user.id, id) as unknown as CoReadRoundRow;
 
   const parts = ctx.db
     .prepare(
@@ -404,9 +409,10 @@ export async function handleJoinCoReadRound(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const roundId = ctx.params.roundId ?? "";
   const round = ctx.db
-    .prepare("SELECT id, status FROM coread_rounds WHERE id = ?")
-    .get(roundId) as { id: string; status: string } | undefined;
+    .prepare("SELECT id, status, initiator_id FROM coread_rounds WHERE id = ?")
+    .get(roundId) as { id: string; status: string; initiator_id: string } | undefined;
   if (!round) throw new HttpError(404, "not_found", "未找到该共读轮次");
+  checkFriend(ctx, auth.user.id, round.initiator_id);
   if (round.status !== "ACTIVE") {
     throw new HttpError(400, "round_finished", "本轮共读已结营归档");
   }
@@ -441,8 +447,8 @@ export async function handleFinishCoReadRound(ctx: RouteContext): Promise<void> 
     .prepare("SELECT id, initiator_id FROM coread_rounds WHERE id = ?")
     .get(roundId) as { id: string; initiator_id: string } | undefined;
   if (!round) throw new HttpError(404, "not_found", "未找到该共读轮次");
-  if (round.initiator_id !== auth.user.id && auth.user.is_admin === 0) {
-    throw new HttpError(403, "forbidden", "仅发起人或管理员可结营归档");
+  if (round.initiator_id !== auth.user.id && auth.user.is_admin !== 2) {
+    throw new HttpError(403, "forbidden", "仅发起人或超级管理员可结营归档");
   }
   const now = Date.now();
   ctx.db

@@ -333,10 +333,17 @@ data class ReaderTypographyConfig(
             if (effectiveIsDark) PaperTheme.INK else PaperTheme.PAPER
         } else selectedPaper
 
-    /** Retain the independently chosen material for the opposite app appearance. */
+    /** Retain the independently chosen material for both appearance slots. */
     fun withPaperPreference(preferred: PaperTheme): ReaderTypographyConfig =
         if (preferred.isDark) copy(paper = preferred, darkPaper = preferred)
         else copy(paper = preferred, lightPaper = preferred)
+
+    /** Paper chosen for the currently visible appearance always belongs to that slot. */
+    fun withCurrentAppearancePaper(preferred: PaperTheme): ReaderTypographyConfig {
+        val isDarkSlot = appAppearanceDark ?: effectiveIsDark
+        return if (isDarkSlot) copy(paper = preferred, darkPaper = preferred.takeIf { it.isDark } ?: darkPaper)
+        else copy(paper = preferred, lightPaper = preferred.takeUnless { it.isDark } ?: lightPaper)
+    }
 
     /** Apply geometry only after matching actual glyph layout has been published. */
     fun withLayoutFrom(applied: ReaderTypographyConfig): ReaderTypographyConfig = copy(

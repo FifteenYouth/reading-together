@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 
 class DengyeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "dengye_reader.db", null, 9) {
+    SQLiteOpenHelper(context, "dengye_reader.db", null, 11) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -41,19 +41,7 @@ class DengyeDatabaseHelper(context: Context) :
             "CREATE INDEX IF NOT EXISTS idx_ann_book_ch ON annotations(book_id, chapter_index)"
         )
 
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS bookmarks (
-                id TEXT PRIMARY KEY,
-                book_id TEXT NOT NULL,
-                chapter_index INTEGER NOT NULL,
-                chapter_title TEXT NOT NULL,
-                char_offset INTEGER NOT NULL,
-                excerpt TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            )
-            """.trimIndent()
-        )
+        createBookmarkTables(db)
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_bm_book_ch ON bookmarks(book_id, chapter_index)"
         )
@@ -85,6 +73,7 @@ class DengyeDatabaseHelper(context: Context) :
         createEditionTable(db)
         ReadingHistoryStore.createTables(db)
         ScopedAnnotationStore.createTables(db)
+        createPendingUploadTables(db)
         createCoReadTables(db)
         createCoReadRoundsTables(db)
     }
@@ -114,7 +103,60 @@ class DengyeDatabaseHelper(context: Context) :
             ReadingHistoryStore.createTables(db)
             ScopedAnnotationStore.createTables(db)
         }
+        if (oldVersion < 10) createPendingUploadTables(db)
+        if (oldVersion < 11) createBookmarkTables(db)
     }
+
+    private fun createBookmarkTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                id TEXT PRIMARY KEY,
+                book_id TEXT NOT NULL,
+                chapter_index INTEGER NOT NULL,
+                chapter_title TEXT NOT NULL,
+                char_offset INTEGER NOT NULL,
+                excerpt TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                owner_key TEXT
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_bm_book_ch ON bookmarks(book_id, chapter_index)")
+        val columns = db.rawQuery("PRAGMA table_info(bookmarks)", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(1)) }
+        }
+        if ("owner_key" !in columns) db.execSQL("ALTER TABLE bookmarks ADD COLUMN owner_key TEXT")
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS scoped_bookmark_deletions (
+                owner_key TEXT NOT NULL,
+                book_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                PRIMARY KEY(owner_key, book_id, id)
+            )
+        """.trimIndent())
+    }
+
+    private fun createPendingUploadTables(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS pending_reading_uploads (
+                operation_id TEXT PRIMARY KEY,
+                owner_key TEXT NOT NULL,
+                book_id TEXT NOT NULL,
+                date_key TEXT NOT NULL,
+                seconds INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """.trimIndent())
+    }
+
+    internal data class PendingReadingUpload(
+        val operationId: String,
+        val ownerKey: String,
+        val bookId: String,
+        val dateKey: String,
+        val seconds: Int
+    )
 
     private fun createEditionTable(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS selected_weread_edition (
@@ -335,6 +377,16 @@ class AnnotationRepository(context: Context) {
         ScopedAnnotationStore.cacheVerifiedCloud(dbHelper.writableDatabase,cloudOwnerKey,bookId,annotations)
     }
 
+    suspend fun annotationTombstones(cloudOwnerKey: String, bookId: String): Set<String> =
+        withContext(Dispatchers.IO) {
+            ScopedAnnotationStore.tombstones(dbHelper.readableDatabase, cloudOwnerKey, bookId)
+        }
+
+    suspend fun clearAnnotationTombstones(cloudOwnerKey: String, bookId: String, ids: Collection<String>) =
+        withContext(Dispatchers.IO) {
+            ScopedAnnotationStore.clearTombstones(dbHelper.writableDatabase, cloudOwnerKey, bookId, ids)
+        }
+
     suspend fun upsertWeReadBookStats(
         bookId: String,
         totalWeReadSeconds: Long?,
@@ -457,6 +509,17 @@ class AnnotationRepository(context: Context) {
         } finally { db.endTransaction() }
     }
 
+    suspend fun loadLocalWereadDailyMap(cloudOwnerKey: String, bookId: String): Map<String, Long> =
+        withContext(Dispatchers.IO) {
+            requireReadingStatsOwner(cloudOwnerKey)
+            val out = mutableMapOf<String, Long>()
+            dbHelper.readableDatabase.rawQuery(
+                "SELECT date_key, weread_seconds FROM scoped_weread_book_daily WHERE owner_key=? AND book_id=? AND weread_seconds>0",
+                arrayOf(cloudOwnerKey, bookId)
+            ).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getLong(1).coerceAtLeast(0L) }
+            out
+        }
+
     private fun markKnownLocal(db: SQLiteDatabase, ids: Set<String>) {
         if (ids.isEmpty()) return
         val ownTransaction = !db.inTransaction()
@@ -540,17 +603,19 @@ class AnnotationRepository(context: Context) {
         } finally { db.endTransaction() }
     }
 
-    suspend fun getBookmarksForBook(bookId: String): List<BookBookmark> = withContext(Dispatchers.IO) {
+    suspend fun getBookmarksForBook(bookId: String, cloudOwnerKey: String? = null): List<BookBookmark> = withContext(Dispatchers.IO) {
         val list = mutableListOf<BookBookmark>()
         val db = dbHelper.readableDatabase
+        val selection = if (cloudOwnerKey == null) "book_id = ? AND owner_key IS NULL" else "book_id = ? AND owner_key = ?"
+        val args = if (cloudOwnerKey == null) arrayOf(bookId) else arrayOf(bookId, cloudOwnerKey)
         db.rawQuery(
             """
             SELECT id, book_id, chapter_index, chapter_title, char_offset, excerpt, created_at
             FROM bookmarks
-            WHERE book_id = ?
+            WHERE $selection
             ORDER BY created_at DESC
             """.trimIndent(),
-            arrayOf(bookId)
+            args
         ).use { c ->
             while (c.moveToNext()) {
                 list.add(
@@ -569,7 +634,7 @@ class AnnotationRepository(context: Context) {
         list
     }
 
-    suspend fun addBookmark(bookmark: BookBookmark) = withContext(Dispatchers.IO) {
+    suspend fun addBookmark(bookmark: BookBookmark, cloudOwnerKey: String? = null) = withContext(Dispatchers.IO) {
         val values = ContentValues().apply {
             put("id", bookmark.id)
             put("book_id", bookmark.bookId)
@@ -578,27 +643,77 @@ class AnnotationRepository(context: Context) {
             put("char_offset", bookmark.charOffset)
             put("excerpt", bookmark.excerpt)
             put("created_at", bookmark.createdAt)
+            put("owner_key", cloudOwnerKey)
         }
-        dbHelper.writableDatabase.insertWithOnConflict(
-            "bookmarks", null, values, SQLiteDatabase.CONFLICT_REPLACE
-        )
+        val db = dbHelper.writableDatabase
+        db.insertWithOnConflict("bookmarks", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (cloudOwnerKey != null) db.delete("scoped_bookmark_deletions",
+            "owner_key=? AND book_id=? AND id=?",
+            arrayOf(cloudOwnerKey, bookmark.bookId, bookmark.id))
     }
 
-    suspend fun deleteBookmark(id: String) = withContext(Dispatchers.IO) {
-        dbHelper.writableDatabase.delete("bookmarks", "id = ?", arrayOf(id))
+    suspend fun deleteBookmark(id: String, cloudOwnerKey: String? = null, bookId: String? = null) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        if (cloudOwnerKey == null) db.delete("bookmarks", "id = ? AND owner_key IS NULL", arrayOf(id))
+        else {
+            db.delete("bookmarks", "id = ? AND owner_key = ?", arrayOf(id, cloudOwnerKey))
+            if (!bookId.isNullOrBlank()) db.execSQL(
+                "INSERT OR IGNORE INTO scoped_bookmark_deletions(owner_key, book_id, id) VALUES(?,?,?)",
+                arrayOf(cloudOwnerKey, bookId, id)
+            )
+        }
+    }
+
+    /** Merges verified cloud bookmarks with local rows and tombstones. Returns
+     * (rows still missing on the server, merged list for the UI). */
+    suspend fun reconcileCloudBookmarks(
+        bookId: String,
+        cloudOwnerKey: String,
+        remote: List<BookBookmark>
+    ): Pair<List<BookBookmark>, List<BookBookmark>> = withContext(Dispatchers.IO) {
+        requireReadingStatsOwner(cloudOwnerKey)
+        val db = dbHelper.writableDatabase
+        val deleted = buildSet {
+            db.rawQuery("SELECT id FROM scoped_bookmark_deletions WHERE owner_key=? AND book_id=?",
+                arrayOf(cloudOwnerKey, bookId)).use { c -> while (c.moveToNext()) add(c.getString(0)) }
+        }
+        val remoteById = remote.filter { it.bookId == bookId }.associateBy { it.id }
+        for ((id, bm) in remoteById) {
+            if (id !in deleted) {
+                val values = ContentValues().apply {
+                    put("id", bm.id); put("book_id", bm.bookId); put("chapter_index", bm.chapterIndex)
+                    put("chapter_title", bm.chapterTitle); put("char_offset", bm.charOffset)
+                    put("excerpt", bm.excerpt); put("created_at", bm.createdAt); put("owner_key", cloudOwnerKey)
+                }
+                db.insertWithOnConflict("bookmarks", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+        }
+        val localRows = getBookmarksForBook(bookId, cloudOwnerKey)
+        val merged = (remoteById.values.filter { it.id !in deleted } + localRows).distinctBy { it.id }
+            .sortedByDescending { it.createdAt }
+        val toPush = localRows.filter { it.id !in remoteById }
+        toPush to merged
     }
 
     suspend fun recordReadingSeconds(bookId: String, deltaSeconds: Int, cloudOwnerKey: String? = null,
-        bookTitle: String? = null, dateKey: String = readingDateKey(), bookAuthor: String? = null) = withContext(Dispatchers.IO) {
+        bookTitle: String? = null, dateKey: String = readingDateKey(), bookAuthor: String? = null,
+        operationId: String = "rd_${java.util.UUID.randomUUID()}") = withContext(Dispatchers.IO) {
         if (deltaSeconds <= 0) return@withContext
         cloudOwnerKey?.let(::requireReadingStatsOwner)
         val db = dbHelper.writableDatabase
         val now = System.currentTimeMillis()
         require(isReadingDateKey(dateKey)) { "阅读日期无效" }
         val todayKey = dateKey
+        val canUpload = cloudOwnerKey != null && cloudOwnerKey != UNASSIGNED_REMOTE_STATS_OWNER
 
         db.beginTransaction()
         try {
+            if (canUpload) {
+                db.execSQL("""
+                    INSERT INTO pending_reading_uploads(operation_id,owner_key,book_id,date_key,seconds,created_at)
+                    VALUES(?,?,?,?,?,?)
+                """.trimIndent(), arrayOf<Any>(operationId, cloudOwnerKey!!, bookId, todayKey, deltaSeconds, now))
+            }
             db.execSQL(
                 """
                 INSERT INTO daily_reading_stats(date_key, reader_seconds, weread_seconds, updated_at)
@@ -628,6 +743,31 @@ class AnnotationRepository(context: Context) {
         } finally {
             db.endTransaction()
         }
+    }
+
+    internal suspend fun pendingReadingUploads(ownerKey: String, limit: Int = 200): List<DengyeDatabaseHelper.PendingReadingUpload> =
+        withContext(Dispatchers.IO) {
+            requireReadingStatsOwner(ownerKey)
+            if (ownerKey == UNASSIGNED_REMOTE_STATS_OWNER) return@withContext emptyList()
+            val out = mutableListOf<DengyeDatabaseHelper.PendingReadingUpload>()
+            dbHelper.readableDatabase.rawQuery("""
+                SELECT operation_id,owner_key,book_id,date_key,seconds FROM pending_reading_uploads
+                WHERE owner_key=? ORDER BY created_at ASC LIMIT ?
+            """.trimIndent(), arrayOf(ownerKey, limit.toString())).use { c ->
+                while (c.moveToNext()) out.add(DengyeDatabaseHelper.PendingReadingUpload(
+                    c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4)))
+            }
+            out
+        }
+
+    suspend fun acknowledgeReadingUploads(operationIds: Collection<String>) = withContext(Dispatchers.IO) {
+        if (operationIds.isEmpty()) return@withContext
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in operationIds) db.delete("pending_reading_uploads", "operation_id=?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     suspend fun loadReadingHistory(localBooks: List<BookItem>, sharedBooks: List<BookItem>,
