@@ -262,6 +262,11 @@ function migrateSchema(db: DatabaseSync): void {
       finished_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS friend_blocks (owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, peer TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(owner,peer), CHECK(owner<>peer));
+    CREATE TABLE IF NOT EXISTS direct_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, content TEXT NOT NULL, created_at INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0, CHECK(sender<>recipient));
+    CREATE INDEX IF NOT EXISTS idx_conversation ON direct_messages(sender,recipient,id);
+    CREATE TABLE IF NOT EXISTS reading_receipts (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, book_id TEXT NOT NULL, operation TEXT NOT NULL, PRIMARY KEY(user_id,book_id,operation));
+    CREATE INDEX IF NOT EXISTS idx_direct_messages_recipient ON direct_messages(recipient, seen, sender);
     CREATE INDEX IF NOT EXISTS idx_coread_rounds_book ON coread_rounds(book_id);
 
     CREATE TABLE IF NOT EXISTS coread_round_participants (
@@ -271,6 +276,7 @@ function migrateSchema(db: DatabaseSync): void {
       PRIMARY KEY (round_id, user_id)
     );
   `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_coread_round_participants_user ON coread_round_participants(user_id, round_id)");
   // Legacy annotation IDs were globally unique. WeRead's deterministic ID is
   // often identical for two accounts reading the same edition; the old upsert
   // silently lost the second account's note. Keep physical keys and backfill
@@ -282,6 +288,22 @@ function migrateSchema(db: DatabaseSync): void {
     db.exec("UPDATE annotations SET client_annotation_id=id WHERE client_annotation_id IS NULL");
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_annotation_client_identity ON annotations(user_id,book_id,client_annotation_id)");
   });
+  // v1 receipts referenced books(id) and blocked valid reading-time retries when
+  // a catalogue book was removed. SQLite cannot drop an FK in place cheaply.
+  const receiptFks = db.prepare("PRAGMA foreign_key_list(reading_receipts)").all() as unknown as { table: string }[];
+  if (receiptFks.some(fk => fk.table === "books")) {
+    withTransaction(db, () => {
+      db.exec("ALTER TABLE reading_receipts RENAME TO reading_receipts_with_fk");
+      db.exec(`CREATE TABLE reading_receipts (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        PRIMARY KEY(user_id,book_id,operation)
+      )`);
+      db.exec("INSERT OR IGNORE INTO reading_receipts SELECT user_id, book_id, operation FROM reading_receipts_with_fk");
+      db.exec("DROP TABLE reading_receipts_with_fk");
+    });
+  }
 }
 
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {

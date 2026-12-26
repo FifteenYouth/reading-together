@@ -46,7 +46,7 @@ export async function handleRegister(ctx: RouteContext): Promise<void> {
   const now = Date.now();
   const userId = randomId("u");
   const pwHash = hashPassword(password);
-  const isAdmin = isFirstUser ? 1 : 0;
+  const isAdmin = isFirstUser ? 2 : 0;
 
   ctx.db
     .prepare(

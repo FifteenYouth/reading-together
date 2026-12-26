@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +57,11 @@ fun ProfileScreen(
     sharedBackdrop: MochiBackdrop? = null,
     captureBackdrop: Boolean = true,
     onTransientMenuVisibility: (Boolean) -> Unit = {},
-    onOpenReadingHistory: () -> Unit = {}
+    onOpenReadingHistory: () -> Unit = {},
+    onOpenFriendMessages: (String?) -> Unit = {},
+    onSetMessageDraft: (String) -> Unit = {},
+    onSendMessage: () -> Unit = {},
+    onOpenRoles: () -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
     val stats = state.profileStats
@@ -115,7 +121,9 @@ fun ProfileScreen(
                                     modifier = Modifier.weight(1f, fill = false), color = c.text,
                                     fontFamily = VresoSans, fontSize = 18.sp, lineHeight = 24.sp,
                                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (state.isCloudSignedIn && state.isCurrentUserAdmin) {
+                                if (state.isCloudSignedIn && state.isCurrentUserSuperAdmin) {
+                                    ProfileIdentityBadge("超级管理员", privileged = true)
+                                } else if (state.isCloudSignedIn && state.isCurrentUserAdmin) {
                                     ProfileIdentityBadge("管理员", privileged = true)
                                 } else if (!state.isCloudSignedIn) {
                                     ProfileIdentityBadge("本机档案", privileged = false)
@@ -241,6 +249,12 @@ fun ProfileScreen(
             }
             item("preferences") {
                 AccountGroup {
+                    if (state.isCloudSignedIn) {
+                        AccountRow("书友与私信", "${state.members.count { it.isFriend }} 位书友 · ${state.members.sumOf { it.unread }} 条未读",
+                            action = { onOpenFriendMessages(null) }, leading = { AccountTile { Text("友", color = c.text2) } })
+                        if (state.isCurrentUserSuperAdmin) { AccountRule(); AccountRow("成员与权限", "超级管理员", action = onOpenRoles, leading = { AccountTile { Text("管", color = c.text2) } }) }
+                        AccountRule()
+                    }
                     AccountRow("设置", action = onOpenSettings, leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } })
                     AccountRule()
                     AccountRow("重播开屏动画", action = onReplaySplash, leading = { AccountTile { RefreshIcon(c.text2, 16.dp) } })
@@ -354,26 +368,152 @@ fun WeReadConfigSheet(
 @Composable
 fun RolesManageSheet(
     visible: Boolean, members: List<MemberItem>, hazeState: HazeState,
-    onDismiss: () -> Unit, onToggleAdmin: (String) -> Unit
+    onDismiss: () -> Unit, onToggleAdmin: (String) -> Unit,
+    isSuperAdmin: Boolean = false, onDeleteMember: (String) -> Unit = {},
+    onSetRole: (String, Boolean, Boolean) -> Unit = { _, _, _ -> }
 ) {
     val c = LocalDengyeColors.current
+    var confirmDeleteId by remember(visible) { mutableStateOf<String?>(null) }
+    LaunchedEffect(members) {
+        if (confirmDeleteId != null && members.none { it.id == confirmDeleteId }) confirmDeleteId = null
+    }
     GlassOverlaySheet(visible = visible, title = "成员与权限", hazeState = hazeState, onDismiss = onDismiss) {
-        AccountCaption("管理员可以向公共书库上传图书。更改权限不会影响成员的本地书架。")
-        AccountGroup {
-            if (members.isEmpty()) AccountRow("暂无成员", "成员列表同步后会显示在这里。")
-            members.forEachIndexed { index, member ->
-                if (index > 0) AccountRule()
-                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    DengyeUserAvatar(initial = member.initial, fallbackColor = if (member.isMe) c.accent else member.color,
-                        localPath = member.localAvatarPath, avatarUrl = member.avatarUrl, size = 32.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(member.name + if (member.isMe) "（我）" else "", color = c.text, fontSize = 15.sp)
-                        AccountCaption((if (member.username.isBlank()) "" else "@${member.username} · ") +
-                            if (member.isAdmin) "管理员" else "成员")
+        AccountCaption(if (isSuperAdmin) "超级管理员可管理全站用户与书库。普通管理员只能管理自己上传的书。" else "管理员只能管理自己上传的图书。")
+        LazyColumn(Modifier.heightIn(max = 480.dp).fillMaxWidth()) {
+            item {
+                AccountGroup {
+                    if (members.isEmpty()) AccountRow("暂无成员", "成员列表同步后会显示在这里。")
+                    members.forEachIndexed { index, member ->
+                        if (index > 0) AccountRule()
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                DengyeUserAvatar(initial = member.initial, fallbackColor = if (member.isMe) c.accent else member.color,
+                                    localPath = member.localAvatarPath, avatarUrl = member.avatarUrl, size = 32.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(member.name + if (member.isMe) "（我）" else "", color = c.text, fontSize = 15.sp)
+                                    AccountCaption((if (member.username.isBlank()) "" else "@${member.username} · ") + when {
+                                        member.isSuperAdmin -> "超级管理员"
+                                        member.isAdmin -> "管理员"
+                                        else -> "普通成员"
+                                    })
+                                }
+                            }
+                            if (isSuperAdmin && !member.isMe) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = {
+                                        onSetRole(member.id, !member.isAdmin || member.isSuperAdmin, false)
+                                    }, modifier = Modifier.weight(1f)) {
+                                        Text(if (member.isAdmin && !member.isSuperAdmin) "取消管理员" else "设为管理员",
+                                            color = c.accent, fontSize = 13.sp)
+                                    }
+                                    TextButton(onClick = {
+                                        onSetRole(member.id, true, !member.isSuperAdmin)
+                                    }, modifier = Modifier.weight(1f)) {
+                                        Text(if (member.isSuperAdmin) "撤销超管" else "设为超管",
+                                            color = c.text, fontSize = 13.sp)
+                                    }
+                                    if (confirmDeleteId == member.id) {
+                                        TextButton(onClick = { confirmDeleteId = null }) {
+                                            Text("取消", color = c.text2, fontSize = 13.sp)
+                                        }
+                                        TextButton(onClick = {
+                                            onDeleteMember(member.id)
+                                            confirmDeleteId = null
+                                        }) { Text("确认删除", color = c.accent, fontSize = 13.sp) }
+                                    } else {
+                                        TextButton(onClick = { confirmDeleteId = member.id }) {
+                                            Text("删除", color = c.accent, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    MacSwitch(checked = member.isAdmin, onCheckedChange = { onToggleAdmin(member.id) },
-                        modifier = Modifier.semantics { contentDescription = "${member.name}的管理员权限" })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FriendMessagesSheet(
+    visible: Boolean, state: ReaderUiState, hazeState: HazeState, onDismiss: () -> Unit,
+    onSelectPeer: (String) -> Unit, onDraft: (String) -> Unit, onSend: () -> Unit,
+    onSetPolling: (Boolean) -> Unit = {}, onToggleBlock: (String, Boolean) -> Unit = { _, _ -> },
+    onRefreshFriends: () -> Unit = {}
+) {
+    val c = LocalDengyeColors.current
+    val peerId = state.directMessagePeerId.orEmpty()
+    val peer = state.members.firstOrNull { it.id == peerId }
+    var text by remember(peerId) { mutableStateOf("") }
+    LaunchedEffect(state.directMessageDraft) { if (state.directMessageDraft.isEmpty()) text = "" }
+    LaunchedEffect(visible) { if (visible) onSetPolling(true) }
+    LaunchedEffect(visible, peerId) { if (visible) onRefreshFriends() }
+    DisposableEffect(Unit) { onDispose { onSetPolling(false) } }
+    GlassOverlaySheet(visible, if (peer == null) "书友" else "与 ${peer.name} 私信", hazeState, onDismiss) {
+        if (peer == null) {
+            AccountCaption("同一云端书房的成员默认互为书友。只有书友才能看到彼此的共读并加入，也可以互发私信。屏蔽后将互不可见。")
+            val friends = state.members.filter { !it.isMe }
+            if (friends.isEmpty()) AccountGroup { AccountRow("暂时没有书友", "书房有其他成员加入后会自动成为书友。") }
+            LazyColumn(Modifier.heightIn(max = 440.dp).fillMaxWidth()) {
+                items(friends.size) { i ->
+                    val member = friends[i]
+                    AccountGroup {
+                        AccountRow(
+                            if (member.blocked) "${member.name}（已屏蔽）" else member.name,
+                            when {
+                                member.blocked -> "点击解除屏蔽"
+                                member.unread > 0 -> "${member.unread} 条未读私信"
+                                member.motto.isNotBlank() -> member.motto
+                                else -> "发私信"
+                            },
+                            action = if (member.blocked) null else ({ onSelectPeer(member.id) })
+                        )
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { onToggleBlock(member.id, !member.blocked) }) {
+                                Text(if (member.blocked) "解除屏蔽" else "屏蔽", color = c.text2, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { onSelectPeer("") }) { Text("‹ 书友列表", color = c.accent) }
+                AccountCaption(if (peer.blocked) "已屏蔽 · 解除后才能收发私信" else "书友私信")
+                TextButton(onClick = { onToggleBlock(peer.id, !peer.blocked) }) {
+                    Text(if (peer.blocked) "解除" else "屏蔽", color = c.text2, fontSize = 13.sp)
+                }
+            }
+            if (state.directMessages.isEmpty()) AccountCaption("还没有消息，和 ${peer.name} 打个招呼吧。")
+            LazyColumn(Modifier.heightIn(max = 360.dp).fillMaxWidth(), reverseLayout = false) {
+                items(state.directMessages.size) { i ->
+                    val m = state.directMessages[i]
+                    val mine = m.sender != peerId
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                        Text(
+                            m.content,
+                            modifier = Modifier
+                                .widthIn(max = 270.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (mine) c.accentSoft else c.chipBg)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            color = if (mine) c.accent else c.text,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextField(value = text, onValueChange = { text = it; onDraft(it) },
+                    modifier = Modifier.weight(1f), placeholder = { Text("输入私信") }, enabled = !peer.blocked)
+                TextButton(onClick = { if (text.isNotBlank()) onSend() }, enabled = !peer.blocked && text.isNotBlank()) {
+                    Text("发送", color = c.accent)
                 }
             }
         }

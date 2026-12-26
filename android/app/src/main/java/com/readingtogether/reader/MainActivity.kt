@@ -81,6 +81,7 @@ import com.readingtogether.reader.ui.screens.BookMetadataScraperSheet
 import com.readingtogether.reader.ui.screens.LibraryScreen
 import com.readingtogether.reader.ui.screens.MoveToShelfGroupSheet
 import com.readingtogether.reader.ui.screens.ProfileScreen
+import com.readingtogether.reader.ui.screens.FriendMessagesSheet
 import com.readingtogether.reader.ui.screens.ReadingHistoryScreen
 import com.readingtogether.reader.ui.screens.ReaderScreen
 import com.readingtogether.reader.ui.screens.RolesManageSheet
@@ -520,6 +521,7 @@ private fun DengyeApp(
                 state.showShelfCustomizeSheet ||
                 state.showUploadSheet ||
                 state.showRolesSheet ||
+                state.directMessagePeerId != null ||
                 state.showSettingsScreen ||
                 state.showProfileEditScreen ||
                 state.showReadingHistoryScreen ||
@@ -539,6 +541,7 @@ private fun DengyeApp(
             state.showShelfCustomizeSheet -> viewModel.setShowShelfCustomizeSheet(false)
             state.showUploadSheet -> if (!state.isPublishingBook) viewModel.setShowUploadSheet(false) else Unit
             state.showRolesSheet -> viewModel.setShowRolesSheet(false)
+            state.directMessagePeerId != null -> viewModel.closeFriendMessages()
             state.showProfileEditScreen -> viewModel.closeProfileEditScreen()
             state.showReadingHistoryScreen -> viewModel.closeReadingHistoryScreen()
             state.showSettingsScreen -> viewModel.closeSettingsScreen()
@@ -688,6 +691,10 @@ private fun DengyeApp(
                         onSyncWeRead = viewModel::syncWeReadFromProfile,
                         onOpenWeReadConfig = viewModel::openWeReadConfigSheet,
                         onSelectThemeMode = viewModel::setThemeMode,
+                        onOpenFriendMessages = viewModel::openFriendMessages,
+                        onSetMessageDraft = viewModel::setDirectMessageDraft,
+                        onSendMessage = viewModel::sendFriendMessage,
+                        onOpenRoles = { viewModel.setShowRolesSheet(true) },
                         onReplaySplash = {
                             splashRevealing = false
                             showSplash = true
@@ -781,7 +788,7 @@ private fun DengyeApp(
                     onSaveReview = viewModel::saveReview,
                     onDeleteReview = viewModel::deleteReview,
                     onReviewLogin = viewModel::openAuthScreen,
-                    isAdmin = state.isCurrentUserAdmin,
+                    isAdmin = state.canManageBook(book),
                     isHiddenFromShelf = book.id in state.hiddenBookIds,
                     onBack = viewModel::closeDetail,
                     onToggleIntro = viewModel::toggleDetailIntro,
@@ -984,7 +991,22 @@ private fun DengyeApp(
             members = state.members,
             hazeState = rootHazeState,
             onDismiss = { viewModel.setShowRolesSheet(false) },
-            onToggleAdmin = viewModel::toggleMemberAdmin
+            onToggleAdmin = viewModel::toggleMemberAdmin,
+            isSuperAdmin = state.isCurrentUserSuperAdmin,
+            onDeleteMember = viewModel::deleteMember,
+            onSetRole = viewModel::setMemberRole
+        )
+        FriendMessagesSheet(
+            visible = state.directMessagePeerId != null && !isReaderOpen,
+            state = state,
+            hazeState = rootHazeState,
+            onDismiss = viewModel::closeFriendMessages,
+            onSelectPeer = viewModel::loadFriendMessages,
+            onDraft = viewModel::setDirectMessageDraft,
+            onSend = viewModel::sendFriendMessage,
+            onSetPolling = viewModel::setFriendMessagesPolling,
+            onToggleBlock = viewModel::setFriendBlocked,
+            onRefreshFriends = viewModel::refreshMembers
         )
 
         val scraperHasCover = if (state.scraperTargetBookId == null) {

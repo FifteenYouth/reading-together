@@ -11,6 +11,7 @@ import {
   handleDeleteAvatar,
   handleDeleteWeReadConfig,
   handleGetAvatar,
+  handleGetWeReadConfig,
   handleSaveWeReadConfig,
   handleUpdateProfile,
   handleUploadAvatar,
@@ -20,6 +21,7 @@ import {
   handleListMembers,
   handleUpdateInviteCode,
   handleUpdateMemberRole,
+  handleDeleteMember,
 } from "./routes/members.ts";
 import {
   handleCreateBook,
@@ -83,6 +85,8 @@ function compileRoute(
   return { method, regex: new RegExp(`^${escaped}$`), keys, handler };
 }
 
+import { getConversation, sendMessage, setBlock } from "./routes/friends.ts";
+
 function buildRoutes(): RouteEntry[] {
   return [
     compileRoute("GET", "/api/health", (ctx) => {
@@ -115,6 +119,11 @@ function buildRoutes(): RouteEntry[] {
     compileRoute("POST", "/api/me/avatar", handleUploadAvatar),
     compileRoute("DELETE", "/api/me/avatar", handleDeleteAvatar),
     compileRoute("GET", "/api/avatars/:filename", handleGetAvatar),
+    compileRoute("GET", "/api/me/weread", handleGetWeReadConfig),
+    compileRoute("DELETE", "/api/members/:id", handleDeleteMember),
+    compileRoute("GET", "/api/friends/:id/messages", getConversation),
+    compileRoute("POST", "/api/friends/:id/messages", sendMessage),
+    compileRoute("PUT", "/api/friends/:id/block", setBlock),
     compileRoute("PUT", "/api/me/weread", handleSaveWeReadConfig),
     compileRoute("DELETE", "/api/me/weread", handleDeleteWeReadConfig),
 
