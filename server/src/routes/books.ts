@@ -14,13 +14,14 @@ import {
 } from "../http.ts";
 import type { RouteContext } from "../http.ts";
 import { detectImageType, randomId, sha256Hex } from "../crypto.ts";
-
 import { visiblePeers } from "./friends.ts";
 
 const SUPPORTED_BOOK_FORMATS: Record<string, { ext: string; code: string; mime: string }> = {
   epub: { ext: "epub", code: "EPUB", mime: "application/epub+zip" },
   txt: { ext: "txt", code: "TXT", mime: "text/plain; charset=utf-8" },
   md: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
+  mkd: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
+  mdown: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
   markdown: { ext: "md", code: "MD", mime: "text/markdown; charset=utf-8" },
   pdf: { ext: "pdf", code: "PDF", mime: "application/pdf" },
   mobi: { ext: "mobi", code: "MOBI", mime: "application/x-mobipocket-ebook" },
@@ -41,7 +42,7 @@ function resolveFormatSpec(fileNameOrFormat: string) {
   const clean = fileNameOrFormat.trim().toLowerCase();
   if (clean.endsWith(".fb2.zip")) return SUPPORTED_BOOK_FORMATS.fb2;
   const key = clean.includes(".") ? clean.slice(clean.lastIndexOf(".") + 1) : clean;
-  return SUPPORTED_BOOK_FORMATS[key] ?? null;
+  return Object.hasOwn(SUPPORTED_BOOK_FORMATS, key) ? SUPPORTED_BOOK_FORMATS[key] : null;
 }
 
 interface BookRow {
@@ -264,7 +265,11 @@ export async function handleCreateBook(ctx: RouteContext): Promise<void> {
       if (bookEntry.size > ctx.config.maxBookBytes) {
         throw new HttpError(413, "book_too_large", `电子书超过大小上限（${Math.round(ctx.config.maxBookBytes / 1024 / 1024)} MB）`);
       }
-      const spec = resolveFormatSpec(bookEntry.name) ?? resolveFormatSpec(format) ?? SUPPORTED_BOOK_FORMATS.epub;
+      // Only accept an explicit format for providers that supply no extension.
+      const spec = bookEntry.name.includes(".")
+        ? resolveFormatSpec(bookEntry.name)
+        : resolveFormatSpec(asTrimmedString(form.get("format")));
+      if (!spec) throw new HttpError(400, "unsupported_format", "暂不支持该电子书格式");
       const ext = spec.ext;
       format = spec.code;
       const buf = Buffer.from(await bookEntry.arrayBuffer());
