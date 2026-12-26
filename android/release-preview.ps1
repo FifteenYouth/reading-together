@@ -134,7 +134,7 @@ function Read-OnlineLatestVersion {
                 VersionCode = [int64]$meta.versionCode
             }
         }
-        if ($release.tag_name -match '^v(\d+\.\d+\.\d+)$') {
+        if ($release.tag_name -match '^v([0-9]+(?:\.[0-9]+){2,3})$') {
             return @{ Tag = $release.tag_name; VersionName = $Matches[1]; VersionCode = 0 }
         }
         throw "无法解析线上 Latest Release 版本：$($release.tag_name)"

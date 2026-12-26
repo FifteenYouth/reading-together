@@ -23,6 +23,9 @@ ASSET = "Vreso-preview.apk"
 MANIFEST = "Vreso-preview.json"
 CHECKSUM = ASSET + ".sha256"
 MIN_VERSION_CODE = 6
+# Match the Android updater's STABLE_VERSION, including optional hotfix numbers.
+VERSION_PART = r"(?:0|[1-9][0-9]{0,8})"
+STABLE_VERSION = re.compile(VERSION_PART + r"(?:\." + VERSION_PART + r"){2,3}")
 
 
 def tool(build_tools: Path, name: str) -> Path:
@@ -52,7 +55,7 @@ def inspect(apk: Path, build_tools: Path, tag: str) -> dict:
     if package is None:
         raise ValueError("Cannot determine APK identity")
     package_name, code, name = package.group(1), int(package.group(2)), package.group(3)
-    if package_name != PACKAGE or code < MIN_VERSION_CODE or not re.fullmatch(r"\d+\.\d+\.\d+", name):
+    if package_name != PACKAGE or code < MIN_VERSION_CODE or not STABLE_VERSION.fullmatch(name):
         raise ValueError("Not a compatible preview3 update")
     if tag != f"v{name}":
         raise ValueError(f"Release tag {tag} does not match the embedded version {name}")
