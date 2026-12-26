@@ -40,12 +40,19 @@ function Invoke-Native {
     $ErrorActionPreference = "Continue"
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
-        $lines = @(& $Exe @ArgList 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-        if ($code -ne 0) {
-            throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($lines -join "`n")"
+        $isNetworkCmd = ($Exe -eq "gh" -or $Exe -like "*gh.exe") -or
+            ($Exe -eq "git" -and ($ArgList -contains "fetch" -or $ArgList -contains "ls-remote"))
+        $maxAttempts = if ($isNetworkCmd) { 6 } else { 1 }
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            $lines = @(& $Exe @ArgList 2>&1 | ForEach-Object { "$_" })
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { return ,$lines }
+            if ($attempt -lt $maxAttempts) {
+                Start-Sleep -Seconds ([Math]::Min(20, 3 * $attempt))
+            } else {
+                throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($lines -join "`n")"
+            }
         }
-        return ,$lines
     } finally {
         Set-Location -LiteralPath $prev.Path
         $ErrorActionPreference = $prevEap
@@ -59,12 +66,19 @@ function Invoke-NativeQuiet {
     $ErrorActionPreference = "Continue"
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
-        $out = @(& $Exe @ArgList 2>&1)
-        $code = $LASTEXITCODE
-        if ($code -ne 0) {
-            throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($out -join "`n")"
+        $isNetworkCmd = ($Exe -eq "gh" -or $Exe -like "*gh.exe") -or
+            ($Exe -eq "git" -and ($ArgList -contains "fetch" -or $ArgList -contains "ls-remote"))
+        $maxAttempts = if ($isNetworkCmd) { 6 } else { 1 }
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            $out = @(& $Exe @ArgList 2>&1)
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { return (($out | ForEach-Object { "$_" }) -join "`n").Trim() }
+            if ($attempt -lt $maxAttempts) {
+                Start-Sleep -Seconds ([Math]::Min(20, 3 * $attempt))
+            } else {
+                throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($out -join "`n")"
+            }
         }
-        return ($out -join "`n").Trim()
     } finally {
         Set-Location -LiteralPath $prev.Path
         $ErrorActionPreference = $prevEap
@@ -363,15 +377,30 @@ try {
     $builtApk = Join-Path $wtAndroid "app\build\outputs\apk\preview\app-preview.apk"
     if (-not (Test-Path -LiteralPath $builtApk)) { throw "未找到构建产物：$builtApk" }
 
-    # 6. 三件套校验与生成（输出到仓库外的全新目录）
+    # 6. 三件套校验与生成（输出到仓库外目录；若同一合并提交已生成且校验一致则幂等复用）
     $stageDir = Join-Path $ReleaseRoot "$tag-$shortSha"
-    if (Test-Path -LiteralPath $stageDir) { throw "发布输出目录已存在，请先检查或更换 ReleaseRoot：$stageDir" }
+    $reuseStage = $false
+    if (Test-Path -LiteralPath $stageDir) {
+        $apkInStage = Join-Path $stageDir $AssetApk
+        $metaInStage = Join-Path $stageDir $AssetJson
+        if ((Test-Path -LiteralPath $apkInStage) -and (Test-Path -LiteralPath $metaInStage)) {
+            $metaObj = Get-Content -LiteralPath $metaInStage -Raw -Encoding UTF8 | ConvertFrom-Json
+            $builtHash = (Get-FileHash -LiteralPath $builtApk -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($metaObj.sha256 -eq $builtHash) {
+                $reuseStage = $true
+                Write-Host "[release] 同一提交的三件套已生成且 SHA-256 一致，直接复用：$stageDir" -ForegroundColor Cyan
+            }
+        }
+        if (-not $reuseStage) { throw "发布输出目录已存在且内容不一致，请先检查或更换 ReleaseRoot：$stageDir" }
+    }
     New-Item -ItemType Directory -Force -Path $ReleaseRoot | Out-Null
-    Write-Host "[release] 校验签名、包名、权限并生成三件套 → $stageDir" -ForegroundColor Cyan
-    Invoke-Native "python" @(
-        (Join-Path $wtAndroid "tools\package-preview-release.py"),
-        "--apk", $builtApk, "--tag", $tag, "--out", $stageDir
-    ) $wtAndroid | Out-Host
+    if (-not $reuseStage) {
+        Write-Host "[release] 校验签名、包名、权限并生成三件套 → $stageDir" -ForegroundColor Cyan
+        Invoke-Native "python" @(
+            (Join-Path $wtAndroid "tools\package-preview-release.py"),
+            "--apk", $builtApk, "--tag", $tag, "--out", $stageDir
+        ) $wtAndroid | Out-Host
+    }
 
     # 7. 准备发布说明、创建草稿、上传三件套
     if (-not $Title) { $Title = "Verso $tag" }
