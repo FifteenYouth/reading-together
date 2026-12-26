@@ -1,4 +1,4 @@
-# Verso 公共 .preview3 测试频道一键发版脚本
+﻿# Verso 公共 .preview3 测试频道一键发版脚本
 #
 # 功能：
 #   1. 核对 PR 的 GitHub CI（server-regression / preview 等）全部通过并合并 PR，或校验已合并的提交。
@@ -34,14 +34,14 @@ $AssetJson = "Vreso-preview.json"
 $AssetSha = "$AssetApk.sha256"
 
 function Invoke-Native {
-    param([string]$Exe, [string[]]$Args, [string]$WorkingDir = "")
+    param([string]$Exe, [string[]]$ArgList, [string]$WorkingDir = "")
     $prev = Get-Location
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
-        $lines = @(& $Exe @Args 2>&1 | ForEach-Object { "$_" })
+        $lines = @(& $Exe @ArgList 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
         if ($code -ne 0) {
-            throw "命令失败（退出码 $code）：$Exe $($Args -join ' ')`n$($lines -join "`n")"
+            throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($lines -join "`n")"
         }
         return ,$lines
     } finally {
@@ -50,14 +50,14 @@ function Invoke-Native {
 }
 
 function Invoke-NativeQuiet {
-    param([string]$Exe, [string[]]$Args, [string]$WorkingDir = "")
+    param([string]$Exe, [string[]]$ArgList, [string]$WorkingDir = "")
     $prev = Get-Location
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
-        $out = & $Exe @Args 2>&1
+        $out = @(& $Exe @ArgList 2>&1)
         $code = $LASTEXITCODE
         if ($code -ne 0) {
-            throw "命令失败（退出码 $code）：$Exe $($Args -join ' ')`n$($out -join "`n")"
+            throw "命令失败（退出码 $code）：$Exe $($ArgList -join ' ')`n$($out -join "`n")"
         }
         return ($out -join "`n").Trim()
     } finally {
@@ -91,10 +91,20 @@ function Read-OnlineLatestVersion {
         $metaAsset = $release.assets | Where-Object { $_.name -eq $AssetJson } | Select-Object -First 1
         if ($metaAsset) {
             $outFile = Join-Path $tmpDir $AssetJson
-            $token = (Invoke-NativeQuiet "gh" @("auth", "token")).Trim()
-            $headers = @{ Authorization = "Bearer $token"; Accept = "application/octet-stream" }
-            Invoke-WebRequest -Uri "https://api.github.com/repos/$RepoName/releases/assets/$($metaAsset.id)" `
-                -Headers $headers -OutFile $outFile -UseBasicParsing
+            # gh api 直接跟随资产跳转并把原始字节写到标准输出，在子进程内重定向可避免 PowerShell 文本解码
+            $outFile = Join-Path $tmpDir $AssetJson
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = "gh"
+            $psi.Arguments = "api repos/$RepoName/releases/assets/$($metaAsset.id) -H `"Accept: application/octet-stream`""
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $fs = [System.IO.File]::Create($outFile)
+            try { $proc.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Dispose() }
+            $err = $proc.StandardError.ReadToEnd()
+            $proc.WaitForExit()
+            if ($proc.ExitCode -ne 0) { throw "下载线上 $AssetJson 失败：$err" }
             $meta = Get-Content -LiteralPath $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
             return @{
                 Tag = $release.tag_name
@@ -113,7 +123,7 @@ function Read-OnlineLatestVersion {
 
 function Assert-KeystoreCertificate {
     param([string]$KeytoolExe, [string]$StorePath, [string]$ExpectedSha)
-    $out = & $KeytoolExe -J-Duser.language=en -list -v -keystore $StorePath `
+    $out = & $KeytoolExe "-J-Duser.language=en" -list -v -keystore $StorePath `
         -storepass android -alias androiddebugkey 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         throw "无法读取签名密钥（请确认密码为 android、别名为 androiddebugkey）：$out"
@@ -153,10 +163,7 @@ function Get-OrCreateDraftRelease {
 
 function Upload-ReleaseAssets {
     param([string]$RepoName, [int64]$ReleaseId, [string]$StageDir)
-    $token = (Invoke-NativeQuiet "gh" @("auth", "token")).Trim()
-    $headers = @{ Authorization = "Bearer $token" }
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoName/releases/$ReleaseId" `
-        -Headers $headers -Method Get
+    $rel = Invoke-NativeQuiet "gh" @("api", "repos/$RepoName/releases/$ReleaseId") | ConvertFrom-Json
     foreach ($name in @($AssetApk, $AssetJson, $AssetSha)) {
         $old = @($rel.assets | Where-Object { $_.name -eq $name })
         foreach ($a in $old) {
@@ -165,10 +172,23 @@ function Upload-ReleaseAssets {
         $file = Join-Path $StageDir $name
         Write-Host "[release] 上传 $name（$((Get-Item $file).Length) 字节）" -ForegroundColor Cyan
         $escaped = [uri]::EscapeDataString($name)
-        Invoke-NativeQuiet "gh" @(
-            "api", "--method", "POST", "repos/$RepoName/releases/$ReleaseId/assets?name=$escaped",
-            "-H", "Content-Type: application/octet-stream", "--input", $file
-        ) | Out-Null
+        # 用二进制标准输入流上传，避免 gh --input 在某些路径下的编码差异，并保持原文件名
+        $uploadUrl = "https://uploads.github.com/repos/$RepoName/releases/$ReleaseId/assets?name=$escaped"
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = "gh"
+        $psi.Arguments = "api `"$uploadUrl`" -X POST -H `"Content-Type: application/octet-stream`" --input -"
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $fs = [System.IO.File]::OpenRead($file)
+        try { $fs.CopyTo($proc.StandardInput.BaseStream) } finally { $fs.Dispose() }
+        $proc.StandardInput.Close()
+        $out = $proc.StandardOutput.ReadToEnd()
+        $err = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw "上传 $name 失败：$err`n$out" }
     }
 }
 
@@ -179,8 +199,6 @@ function Assert-RemoteAssetsMatch {
     $tmpDir = Join-Path $env:TEMP ("verso-verify-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmpDir | Out-Null
     try {
-        $token = (Invoke-NativeQuiet "gh" @("auth", "token")).Trim()
-        $headers = @{ Authorization = "Bearer $token"; Accept = "application/octet-stream" }
         foreach ($name in @($AssetApk, $AssetJson, $AssetSha)) {
             $asset = @($rel.assets | Where-Object { $_.name -eq $name })
             if ($asset.Count -ne 1) { throw "远端资产数量异常：$name（找到 $($asset.Count) 个）" }
@@ -189,8 +207,18 @@ function Assert-RemoteAssetsMatch {
                 throw "远端文件大小不一致：$name"
             }
             $dl = Join-Path $tmpDir $name
-            Invoke-WebRequest -Uri "https://api.github.com/repos/$RepoName/releases/assets/$($asset[0].id)" `
-                -Headers $headers -OutFile $dl -UseBasicParsing
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = "gh"
+            $psi.Arguments = "api repos/$RepoName/releases/assets/$($asset[0].id) -H `"Accept: application/octet-stream`""
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $fs = [System.IO.File]::Create($dl)
+            try { $proc.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Dispose() }
+            $err = $proc.StandardError.ReadToEnd()
+            $proc.WaitForExit()
+            if ($proc.ExitCode -ne 0) { throw "回下载 $name 失败：$err" }
             $localHash = (Get-FileHash -LiteralPath $localFile -Algorithm SHA256).Hash.ToLowerInvariant()
             $dlHash = (Get-FileHash -LiteralPath $dl -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($localHash -ne $dlHash) { throw "远端文件 SHA-256 不一致：$name" }
