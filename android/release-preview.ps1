@@ -17,8 +17,10 @@ param(
     [string]$Repo = "FifteenYouth/reading-together",
     [int]$PullRequest = 0,
     [string]$Branch = "",
+    [string]$TargetSha = "",
     [switch]$AlreadyMerged,
     [switch]$DraftOnly,
+    [switch]$SkipBuild,
     [string]$Title = "",
     [string]$NotesFile = "",
     [string]$ReleaseRoot = "E:\AndroidDev\releases"
@@ -293,7 +295,13 @@ try {
 
     # 3. PR CI 检查与合并
     $releaseSha = ""
-    if (-not $AlreadyMerged) {
+    if ($TargetSha) {
+        Invoke-Native "git" @("fetch", "origin", "main") $repoRoot | Out-Null
+        $releaseSha = (Invoke-NativeQuiet "git" @("rev-parse", $TargetSha) $repoRoot).Trim()
+        if ($releaseSha -ne (Invoke-NativeQuiet "git" @("rev-parse", $TargetSha + "^{commit}") $repoRoot).Trim()) { throw "TargetSha 无效" }
+        Invoke-NativeQuiet "git" @("merge-base", "--is-ancestor", $releaseSha, "origin/main") $repoRoot | Out-Null
+        Write-Host "[release] 使用指定的已合并目标提交：$releaseSha" -ForegroundColor Cyan
+    } elseif (-not $AlreadyMerged) {
         $prNum = $PullRequest
         if ($prNum -le 0) {
             $curBranch = if ($Branch) { $Branch } else { (Invoke-NativeQuiet "git" @("branch", "--show-current") $repoRoot).Trim() }
@@ -343,20 +351,35 @@ try {
 
     # 在 E 盘独立 worktree 检出合并提交，隔离本机未上传文件
     $shortSha = $releaseSha.Substring(0, 12)
-    $worktreeDir = Join-Path "E:\AndroidDev\release-worktrees" "verso-$shortSha"
-    if (Test-Path -LiteralPath $worktreeDir) {
-        Invoke-Native "git" @("worktree", "remove", "--force", $worktreeDir) $repoRoot | Out-Null
-    }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $worktreeDir) | Out-Null
-    Invoke-Native "git" @("worktree", "add", "--detach", $worktreeDir, $releaseSha) $repoRoot | Out-Null
-    $actualHead = (Invoke-NativeQuiet "git" @("rev-parse", "HEAD") $worktreeDir).Trim()
-    if ($actualHead -ne $releaseSha) { throw "worktree 提交不一致：$actualHead != $releaseSha" }
-
     # 4. 递增版本验证
-    $ver = Read-GradleVersion -WorktreeDir $worktreeDir
+    $stageDir = Join-Path $ReleaseRoot "PLACEHOLDER"
+    if ($SkipBuild) {
+        $worktreeDir = Join-Path $repoRoot "android"
+        $ver = Read-GradleVersion -WorktreeDir $repoRoot
+    } else {
+        $worktreeDir = Join-Path "E:\AndroidDev\release-worktrees" "verso-$shortSha"
+        if (Test-Path -LiteralPath $worktreeDir) {
+            try { Invoke-Native "git" @("worktree", "remove", "--force", $worktreeDir) $repoRoot | Out-Null } catch {}
+            if (Test-Path -LiteralPath $worktreeDir) {
+                $wtFull = (Resolve-Path -LiteralPath $worktreeDir).Path
+                $wtRoot = (Resolve-Path -LiteralPath "E:\AndroidDev\release-worktrees").Path
+                if (-not $wtFull.StartsWith($wtRoot + "\", [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "拒绝清理 release-worktrees 以外的目录：$wtFull"
+                }
+                Remove-Item -LiteralPath $wtFull -Recurse -Force
+            }
+            Invoke-Native "git" @("worktree", "prune") $repoRoot | Out-Null
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $worktreeDir) | Out-Null
+        Invoke-Native "git" @("worktree", "add", "--detach", $worktreeDir, $releaseSha) $repoRoot | Out-Null
+        $actualHead = (Invoke-NativeQuiet "git" @("rev-parse", "HEAD") $worktreeDir).Trim()
+        if ($actualHead -ne $releaseSha) { throw "worktree 提交不一致：$actualHead != $releaseSha" }
+        $ver = Read-GradleVersion -WorktreeDir $worktreeDir
+    }
     $versionName = $ver.VersionName
     $versionCode = $ver.VersionCode
     $tag = "v$versionName"
+    $stageDir = Join-Path $ReleaseRoot "$tag-$shortSha"
     Write-Host "[release] 待发布版本：$tag（versionCode=$versionCode）" -ForegroundColor Yellow
     $online = Read-OnlineLatestVersion -RepoName $Repo
     Write-Host "[release] 线上 Latest：$($online.Tag)（versionCode=$($online.VersionCode)）"
@@ -366,35 +389,38 @@ try {
     $remoteTag = (Invoke-NativeQuiet "git" @("ls-remote", "origin", "refs/tags/$tag") $repoRoot)
     if ($remoteTag) { throw "远端 tag $tag 已存在，不能复用旧 tag，请递增版本号。" }
 
-    # 5. 原签名构建
-    $wtAndroid = Join-Path $worktreeDir "android"
-    Write-Host "[release] 开始构建签名 APK（-PpreviewSigningStore=$ksFull）…" -ForegroundColor Cyan
-    Invoke-Native ".\gradlew.bat" @(
-        "-PisolatedPreview=true", "-PpreviewSuffix=.preview3", "-PpreviewUpdateChannel=true",
-        "-PpreviewSigningStore=$ksFull", ":app:assemblePreview", "--console=plain"
-    ) $wtAndroid | Out-Host
-
-    $builtApk = Join-Path $wtAndroid "app\build\outputs\apk\preview\app-preview.apk"
-    if (-not (Test-Path -LiteralPath $builtApk)) { throw "未找到构建产物：$builtApk" }
-
-    # 6. 三件套校验与生成（输出到仓库外目录；若同一合并提交已生成且校验一致则幂等复用）
-    $stageDir = Join-Path $ReleaseRoot "$tag-$shortSha"
-    $reuseStage = $false
-    if (Test-Path -LiteralPath $stageDir) {
-        $apkInStage = Join-Path $stageDir $AssetApk
-        $metaInStage = Join-Path $stageDir $AssetJson
-        if ((Test-Path -LiteralPath $apkInStage) -and (Test-Path -LiteralPath $metaInStage)) {
-            $metaObj = Get-Content -LiteralPath $metaInStage -Raw -Encoding UTF8 | ConvertFrom-Json
-            $builtHash = (Get-FileHash -LiteralPath $builtApk -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($metaObj.sha256 -eq $builtHash) {
-                $reuseStage = $true
-                Write-Host "[release] 同一提交的三件套已生成且 SHA-256 一致，直接复用：$stageDir" -ForegroundColor Cyan
-            }
+    if ($SkipBuild) {
+        # 断点续跑：复用此前已通过 package-preview-release.py 校验的三件套
+        $builtApk = Join-Path $stageDir $AssetApk
+        if (-not (Test-Path -LiteralPath $builtApk)) { throw "-SkipBuild 需要已存在的三件套目录：$stageDir" }
+        $metaObj = Get-Content -LiteralPath (Join-Path $stageDir $AssetJson) -Raw -Encoding UTF8 | ConvertFrom-Json
+        $hash = (Get-FileHash -LiteralPath $builtApk -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($metaObj.sha256 -ne $hash -or $metaObj.versionCode -ne $versionCode) {
+            throw "-SkipBuild 三件套与当前版本或摘要不匹配"
         }
-        if (-not $reuseStage) { throw "发布输出目录已存在且内容不一致，请先检查或更换 ReleaseRoot：$stageDir" }
-    }
-    New-Item -ItemType Directory -Force -Path $ReleaseRoot | Out-Null
-    if (-not $reuseStage) {
+        Write-Host "[release] 跳过重新构建，复用已校验三件套：$stageDir" -ForegroundColor Yellow
+    } else {
+        # 5. 原签名构建
+        $wtAndroid = Join-Path $worktreeDir "android"
+        Write-Host "[release] 开始构建签名 APK（-PpreviewSigningStore=$ksFull）…" -ForegroundColor Cyan
+        Invoke-Native ".\gradlew.bat" @(
+            "-PisolatedPreview=true", "-PpreviewSuffix=.preview3", "-PpreviewUpdateChannel=true",
+            "-PpreviewSigningStore=$ksFull", ":app:assemblePreview", "--console=plain"
+        ) $wtAndroid | Out-Host
+
+        $builtApk = Join-Path $wtAndroid "app\build\outputs\apk\preview\app-preview.apk"
+        if (-not (Test-Path -LiteralPath $builtApk)) { throw "未找到构建产物：$builtApk" }
+
+        # 6. 三件套校验与生成（输出到仓库外全新目录）
+        if (Test-Path -LiteralPath $stageDir) {
+            $stageFull = (Resolve-Path -LiteralPath $stageDir).Path
+            $rootFull = (Resolve-Path -LiteralPath $ReleaseRoot).Path
+            if (-not $stageFull.StartsWith($rootFull + "\", [StringComparison]::OrdinalIgnoreCase)) {
+                throw "拒绝清理 ReleaseRoot 以外的目录：$stageFull"
+            }
+            Remove-Item -LiteralPath $stageFull -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force -Path $ReleaseRoot | Out-Null
         Write-Host "[release] 校验签名、包名、权限并生成三件套 → $stageDir" -ForegroundColor Cyan
         Invoke-Native "python" @(
             (Join-Path $wtAndroid "tools\package-preview-release.py"),
