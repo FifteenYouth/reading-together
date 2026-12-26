@@ -84,7 +84,10 @@ data class ProfileReadingStats(
     val streakDays: Int = 0,
     val totalAnnotations: Int = 0,
     val totalNotes: Int = 0,
-    val heatmapLevels: List<Int> = List(84) { 0 }
+    val heatmapLevels: List<Int> = List(84) { 0 },
+    // Old aggregate imported history remains on disk but cannot be attributed to a signed-in account.
+    val hasUnassignedWeReadHistory: Boolean = false,
+    val hasUnassignedLegacyAnnotations: Boolean = false
 )
 
 @Immutable
@@ -175,7 +178,9 @@ data class BookReadingStatSummary(
     val allLocalSeconds: Long = 0L,
     val allWeReadSeconds: Long = 0L,
     val todaySeconds: Long = 0L,
-    val last7Days: List<DailyStatPoint> = emptyList()
+    val last7Days: List<DailyStatPoint> = emptyList(),
+    // A verified server maximum can include another device's reading.
+    val deviceSeconds: Long = bookLocalSeconds
 )
 
 /** Both histories may contain the same synchronized reading events. Merge per

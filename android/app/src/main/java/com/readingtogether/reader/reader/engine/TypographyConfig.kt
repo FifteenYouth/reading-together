@@ -224,6 +224,7 @@ enum class HeaderSlot(val key: String, val label: String) {
     CHAPTER("chapter", "章名"),
     BOOK("book", "书名"),
     TIME("time", "时间"),
+    BATTERY("battery", "电量"),
     NONE("none", "隐藏");
 
     companion object {
@@ -237,6 +238,7 @@ enum class FooterSlot(val key: String, val label: String) {
     PAGE("page", "页数"),
     TIME("time", "时间"),
     CHAPTER("chapter", "章名"),
+    BATTERY("battery", "电量"),
     NONE("none", "隐藏");
 
     companion object {
@@ -279,30 +281,78 @@ data class ReaderTypographyConfig(
     val footerLeft: FooterSlot = FooterSlot.PERCENT,
     val footerCenter: FooterSlot = FooterSlot.PAGE,
     val footerRight: FooterSlot = FooterSlot.TIME,
-    val pageNumberMode: PageNumberMode = PageNumberMode.CHAPTER_TOTAL
+    val pageNumberMode: PageNumberMode = PageNumberMode.CHAPTER_TOTAL,
+    /** Actual additional distance between glyphs as a fraction of the current em. */
+    val letterSpacingEm: Float = 0f,
+    /** Null only for standalone/legacy callers; the live application supplies resolved appearance. */
+    val appAppearanceDark: Boolean? = null,
+    val lightPaper: PaperTheme = if (!paper.isDark) paper else PaperTheme.PAPER,
+    val darkPaper: PaperTheme = if (paper.isDark) paper else PaperTheme.INK
 ) {
+    val effectiveLetterSpacingEm: Float
+        get() = letterSpacingEm.takeIf { it.isFinite() }?.coerceIn(0f, .24f) ?: 0f
+
+    private val selectedPaper: PaperTheme
+        get() = when (appAppearanceDark) {
+            true -> darkPaper.takeIf { it.isDark } ?: PaperTheme.INK
+            false -> lightPaper.takeUnless { it.isDark } ?: PaperTheme.PAPER
+            null -> paper
+        }
+
     val effectiveIsDark: Boolean
-        get() = if (customBgImagePath != null) customBgDarkMode else paper.isDark
+        get() = appAppearanceDark ?: if (customBgImagePath != null) customBgDarkMode else paper.isDark
+
+    val effectiveCustomBgScrimAlpha: Float
+        get() {
+            val chosen = customBgScrimAlpha.takeIf { it.isFinite() }?.coerceIn(.05f, .85f) ?: .28f
+            // A bright photograph must not defeat resolved app Dark, and a
+            // previously dark-treated image needs a light veil when the app
+            // resolves Light. Preserve the explicitly stored slider/path.
+            val requiresContrastVeil = customBgImagePath != null &&
+                (appAppearanceDark == true || (appAppearanceDark == false && customBgDarkMode))
+            return if (requiresContrastVeil) chosen.coerceAtLeast(.82f) else chosen
+        }
 
     val effectiveTextColor: Color
         get() = if (customBgImagePath != null) {
-            if (customBgDarkMode) Color(0xFFEEE8DA) else Color(0xFF1F1B16)
-        } else paper.textColor
+            if (effectiveIsDark) Color(0xFFEEE8DA) else Color(0xFF1F1B16)
+        } else selectedPaper.textColor
 
     val effectiveMutedColor: Color
         get() = if (customBgImagePath != null) {
-            if (customBgDarkMode) Color(0xB8EEE8DA) else Color(0xAD1F1B16)
-        } else paper.mutedColor
+            if (effectiveIsDark) Color(0xB8EEE8DA) else Color(0xAD1F1B16)
+        } else selectedPaper.mutedColor
 
     val effectiveQuoteColor: Color
         get() = if (customBgImagePath != null) {
-            if (customBgDarkMode) Color(0xE0F2EBD9) else Color(0xDE2C241B)
-        } else paper.quoteColor
+            if (effectiveIsDark) Color(0xE0F2EBD9) else Color(0xDE2C241B)
+        } else selectedPaper.quoteColor
 
     val effectivePaper: PaperTheme
         get() = if (customBgImagePath != null) {
-            if (customBgDarkMode) PaperTheme.INK else PaperTheme.PAPER
-        } else paper
+            if (effectiveIsDark) PaperTheme.INK else PaperTheme.PAPER
+        } else selectedPaper
+
+    /** Retain the independently chosen material for the opposite app appearance. */
+    fun withPaperPreference(preferred: PaperTheme): ReaderTypographyConfig =
+        if (preferred.isDark) copy(paper = preferred, darkPaper = preferred)
+        else copy(paper = preferred, lightPaper = preferred)
+
+    /** Apply geometry only after matching actual glyph layout has been published. */
+    fun withLayoutFrom(applied: ReaderTypographyConfig): ReaderTypographyConfig = copy(
+        fontSizeSp = applied.fontSizeSp,
+        lineHeightMultiplier = applied.lineHeightMultiplier,
+        paragraphSpacingDp = applied.paragraphSpacingDp,
+        horizontalMarginDp = applied.horizontalMarginDp,
+        verticalMarginDp = applied.verticalMarginDp,
+        font = applied.font,
+        quoteFont = applied.quoteFont,
+        customFontPath = applied.customFontPath,
+        customFontName = applied.customFontName,
+        showHeader = applied.showHeader,
+        showFooter = applied.showFooter,
+        letterSpacingEm = applied.letterSpacingEm
+    )
 }
 
 /**

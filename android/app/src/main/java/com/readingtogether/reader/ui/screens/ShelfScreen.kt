@@ -1,5 +1,6 @@
 package com.readingtogether.reader.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.BookItem
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.ui.components.BackIcon
 import com.readingtogether.reader.ui.components.CheckIcon
 import com.readingtogether.reader.ui.components.ChevronRightIcon
 import com.readingtogether.reader.ui.components.CloseIcon
@@ -84,6 +87,21 @@ import ui.feice.mochi.basic.MochiPageMenuHost
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+
+private sealed interface ShelfEntry {
+    val key: String
+    class Single(val book: BookItem) : ShelfEntry { override val key = book.id }
+    class Folder(val name: String, val books: List<BookItem>) : ShelfEntry { override val key = "folder:$name" }
+}
+
+private fun shelfEntries(books: List<BookItem>, groups: Map<String, String>, inside: Boolean): List<ShelfEntry> {
+    if (inside) return books.map { ShelfEntry.Single(it) }
+    val grouped = books.groupBy { groups[it.id]?.takeIf(String::isNotBlank) }
+    return buildList {
+        grouped[null].orEmpty().forEach { add(ShelfEntry.Single(it)) }
+        grouped.forEach { (name, members) -> if (name != null) add(ShelfEntry.Folder(name, members)) }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -123,9 +141,8 @@ fun ShelfScreen(
     val onDevice = remember(state.books, state.hiddenBookIds) {
         state.books.filter { (it.isPrivateImport || it.localFilePath != null) && it.id !in state.hiddenBookIds }
     }
-    val groups = state.shelfGroups
     val filters = listOf("all" to "全部", "reading" to "在读", "unread" to "未读", "done" to "读完",
-        "local" to "本机", "coread" to "共读") + groups.map { "group:$it" to it } + ("hidden" to "已隐藏")
+        "local" to "本机", "coread" to "共读") + ("hidden" to "已隐藏")
     val sorts = listOf("recent" to "默认", "progress" to "进度", "title" to "书名")
     val filtered = remember(shelf, onDevice, state.books, state.shelfFilter, state.hiddenBookIds, state.bookShelfGroupMap,
         roundsByBook, state.shelfSortBy, query) {
@@ -141,14 +158,30 @@ fun ShelfScreen(
                 "unread" -> b.progress <= 0f
                 "done" -> b.progress >= 100f
                 "coread" -> !b.isPrivateImport && (b.coread || roundsByBook[b.id]?.isNotEmpty() == true)
-                else -> !state.shelfFilter.startsWith("group:") ||
-                    state.bookShelfGroupMap[b.id] == state.shelfFilter.removePrefix("group:")
+                else -> true
             }
-            matches && (q.isEmpty() || listOf(b.title, b.author, b.translator).any { it.contains(q, ignoreCase = true) })
+            matches && (q.isEmpty() || listOf(b.title, b.author, b.translator, state.bookShelfGroupMap[b.id].orEmpty()).any { it.contains(q, ignoreCase = true) })
         }
         when (state.shelfSortBy) { "progress" -> books.sortedByDescending { it.progress }; "title" -> books.sortedBy { it.title }; else -> books }
     }
-    val visibleIds = remember(filtered) { filtered.map { it.id } }
+    var folder by rememberSaveable(state.shelfFilter) { mutableStateOf<String?>(null) }
+    val currentFolder = folder
+    val shownBooks = remember(filtered, currentFolder, state.bookShelfGroupMap) {
+        if (currentFolder == null) filtered else filtered.filter { state.bookShelfGroupMap[it.id] == currentFolder }
+    }
+    val entries = remember(shownBooks, currentFolder, state.bookShelfGroupMap) {
+        shelfEntries(shownBooks, state.bookShelfGroupMap, currentFolder != null)
+    }
+    val visibleIds = remember(shownBooks) { shownBooks.map { it.id } }
+    BackHandler(currentFolder != null && state.activeTab == AppTab.SHELF && state.detailBookId == null &&
+        state.activeReaderBookId == null && !managing && !menu && !state.showShelfCustomizeSheet) { folder = null }
+    LaunchedEffect(currentFolder, shownBooks, query) {
+        if (currentFolder != null && shownBooks.isEmpty() && query.isBlank()) folder = null
+    }
+    val openFolder: (ShelfEntry.Folder) -> Unit = { entry ->
+        if (managing) onToggleSelectAll(entry.books.map { it.id })
+        else folder = entry.name
+    }
     val click: (BookItem) -> Unit = { if (managing) onToggleSelectBook(it.id) else onOpenDetail(it.id) }
     val hold: (BookItem) -> Unit = { if (managing) onToggleSelectBook(it.id) else onEnterManage(it.id) }
     MochiPageMenuHost(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -160,11 +193,12 @@ fun ShelfScreen(
         val cols = minOf(state.shelfColumns.coerceIn(2, 5), ((available + 12.dp) / (minWidth + 12.dp)).toInt().coerceAtLeast(1))
         val gap = if (cols >= 4) 8.dp else 12.dp
         val density = state.shelfVisibleRows.coerceIn(2, 4)
-        val rows = remember(filtered, cols) { filtered.chunked(cols) }
+        val rows = remember(entries, cols) { entries.chunked(cols) }
         val headerHeight = CollectionNavHeight()
         val backdrop = sharedBackdrop ?: rememberMochiBackdrop(c.bg)
         val captured = if (captureBackdrop) backdrop else null
-        val listState = rememberLazyListState()
+        val rootListState = rememberLazyListState()
+        val listState = if (currentFolder == null) rootListState else rememberLazyListState()
         // The recorded content must not be given its own source: MochiSearchBar
         // resolves its control glass from LocalMochiBackdrop and would sample
         // the very layer currently recording it. On native HWUI this creates a
@@ -213,7 +247,7 @@ fun ShelfScreen(
                     }
                 }
             }
-            if (!managing && !hidden && !state.shelfHideHero && focus != null && query.isBlank() && state.shelfFilter == "all") {
+            if (currentFolder == null && !managing && !hidden && !state.shelfHideHero && focus != null && query.isBlank() && state.shelfFilter == "all") {
                 item("resume") {
                     val preparing = state.preparingReaderBookId == focus.id
                     val reading = focus.progress > 0f && focus.progress < 100f
@@ -240,7 +274,7 @@ fun ShelfScreen(
                     }
                 }
             }
-            if (filtered.isEmpty()) {
+            if (shownBooks.isEmpty()) {
                 item("empty") {
                     val first = shelf.isEmpty() && state.shelfFilter == "all" && query.isBlank()
                     CollectionEmpty(when { first -> "你的第一本藏书"; hidden && query.isBlank() -> "没有隐藏的书"; else -> "未找到书籍" },
@@ -250,20 +284,26 @@ fun ShelfScreen(
                             CollectionAction("导入本地书籍", onImportLocalBook, primary = true, enabled = !state.isImportingBook)
                             if (onDevice.isNotEmpty()) CollectionAction("查看保留在本机的书", { onSetFilter("local") })
                             if (!state.isCloudSignedIn) CollectionAction("登录云端书房", onOpenAuth)
-                        } else CollectionAction("查看全部", { query = ""; onSetFilter("all") })
+                        } else CollectionAction("查看全部", { folder = null; query = ""; onSetFilter("all") })
                     }
                 }
-            } else if (state.shelfViewMode == "grid") {
-                items(rows, key = { it.first().id }) { books ->
-                    Row(Modifier.fillMaxWidth().testTag("shelf-covers-${books.first().id}").padding(top = if (density == 4) 5.dp else 8.dp, bottom = when (density) { 2 -> 13.dp; 3 -> 8.dp; else -> 4.dp }),
+            }
+            if (state.shelfViewMode == "grid") {
+                items(rows, key = { it.first().key }) { row ->
+                    Row(Modifier.fillMaxWidth().testTag("shelf-covers-${row.first().key}").padding(top = if (density == 4) 5.dp else 8.dp, bottom = when (density) { 2 -> 13.dp; 3 -> 8.dp; else -> 4.dp }),
                         horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        books.forEach { book ->
+                        row.forEach { entry ->
+                            if (entry is ShelfEntry.Folder) {
+                                ShelfFolder(entry, state, false, Modifier.weight(1f)) { openFolder(entry) }
+                                return@forEach
+                            }
+                            val book = (entry as ShelfEntry.Single).book
                             val selected = book.id in state.selectedShelfBookIds
                             val context = when {
                                 book.isPrivateImport && !book.inShelf -> "未在书架"
                                 book.isPrivateImport -> "仅本机"
                                 !roundsByBook[book.id].isNullOrEmpty() -> "共读中"
-                                else -> state.bookShelfGroupMap[book.id].orEmpty()
+                                else -> ""
                             }
                             Column(Modifier.weight(1f).combinedClickable(role = Role.Button, onClickLabel = if (managing) "切换选择" else "打开详情",
                                 onLongClickLabel = "选择书籍", onClick = { click(book) }, onLongClick = { hold(book) })
@@ -289,13 +329,18 @@ fun ShelfScreen(
                                 }
                             }
                         }
-                        repeat(cols - books.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             } else {
                 // Migrate the old stored "spine" preference into a real-cover list view.
                 // No synthetic vertical text strips or rendered faux book spines.
-                items(filtered, key = { it.id }) { book ->
+                items(entries, key = { it.key }) { entry ->
+                    if (entry is ShelfEntry.Folder) {
+                        ShelfFolder(entry, state, true, Modifier.fillMaxWidth()) { openFolder(entry) }
+                        return@items
+                    }
+                    val book = (entry as ShelfEntry.Single).book
                     val selected = book.id in state.selectedShelfBookIds
                     Column {
                         Row(Modifier.fillMaxWidth().testTag("shelf-list-${book.id}").combinedClickable(role = Role.Button,
@@ -320,7 +365,7 @@ fun ShelfScreen(
                     }
                 }
             }
-            if (!managing && !hidden && query.isBlank() && !state.shelfHideCoreadBanner) {
+            if (currentFolder == null && !managing && !hidden && query.isBlank() && !state.shelfHideCoreadBanner) {
                 val publicBooks = state.catalogBooks.filter { it.id !in state.hiddenBookIds }
                 val round = state.allCoReadRounds.firstOrNull { r -> r.isActive && publicBooks.any { it.id == r.bookId } }
                 val featured = publicBooks.firstOrNull { it.id == round?.bookId }
@@ -341,13 +386,17 @@ fun ShelfScreen(
             }
         }
         val order = sorts.firstOrNull { it.first == state.shelfSortBy }?.second ?: "默认"
-        CollectionNavHeader(if (managing) "选择书籍" else "书架",
-            if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${shelf.size} 本 · ${order}排序",
+        CollectionNavHeader(if (managing) "选择书籍" else currentFolder ?: "书架",
+            if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${if (currentFolder == null) shelf.size else shownBooks.size} 本 · ${order}排序",
             captured, Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = 5.dp),
             left = {
                 if (managing) {
                     val all = visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedShelfBookIds }
                     CollectionCompactAction(if (all) "取消全选" else "全选", { onToggleSelectAll(visibleIds) }, enabled = visibleIds.isNotEmpty(), optical = true)
+                } else if (currentFolder != null) {
+                    CollectionCompactAction("书架", { folder = null }, optical = true, description = "返回书架") {
+                        BackIcon(c.text, size = 14.dp)
+                    }
                 } else CollectionCompactAction(if (state.isImportingBook) "导入中…" else "导入",
                     onImportLocalBook, emphasis = true, enabled = !state.isImportingBook,
                     description = "导入本地书籍，仅保存在此设备") { PlusIcon(c.text, size = 14.dp) }
@@ -359,6 +408,58 @@ fun ShelfScreen(
 
         }
     }
+    }
+}
+
+@Composable
+private fun ShelfFolder(folder: ShelfEntry.Folder, state: ReaderUiState, list: Boolean, modifier: Modifier, open: () -> Unit) {
+    val c = LocalDengyeColors.current
+    val selected = folder.books.all { it.id in state.selectedShelfBookIds }
+    val action = modifier.testTag("shelf-folder-${folder.name}")
+        .clickable(role = Role.Button, onClickLabel = if (state.isManagingShelf) "选择整组" else "打开分组", onClick = open)
+        .semantics(mergeDescendants = true) {
+            contentDescription = "分组 ${folder.name}，${folder.books.size} 本"
+            if (state.isManagingShelf) stateDescription = if (selected) "已选择" else "未选择"
+        }
+    @Composable fun mosaic(slot: Modifier) {
+        val shape = RoundedCornerShape(2.dp)
+        val gap = if (list) 1.dp else 2.dp
+        Box(slot.aspectRatio(2f / 3f).shadow(1.7.dp, shape).background(c.bgSolid, shape)
+            .border(.5.dp, c.divider, shape)) {
+            Column(Modifier.fillMaxSize().padding(if (list) 3.dp else 7.dp),
+                verticalArrangement = Arrangement.spacedBy(gap)) {
+                repeat(2) { y ->
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        repeat(2) { x ->
+                            val book = folder.books.getOrNull(y * 2 + x)
+                            val cell = Modifier.weight(1f).fillMaxSize()
+                            if (book == null) Spacer(cell)
+                            else LiteraryBookCover(book, cell, titleSize = if (list) 5.sp else 8.sp,
+                                showKicker = false, showAuthor = false, paddingHorizontal = 1.dp,
+                                paddingVertical = 1.dp, largestEdge = 256)
+                        }
+                    }
+                }
+            }
+            if (!list && state.isManagingShelf) ShelfSelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(5.dp))
+        }
+    }
+    if (list) {
+        Row(action.heightIn(min = 66.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            mosaic(Modifier.width(40.dp))
+            Text(folder.name, Modifier.weight(1f), color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${folder.books.size} 本", color = c.text2, fontSize = 12.sp)
+            if (state.isManagingShelf) ShelfSelectionMark(selected) else ChevronRightIcon(c.text2, size = 13.dp)
+        }
+        HorizontalDivider(color = c.divider, thickness = .5.dp)
+    } else {
+        Column(action, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            mosaic(Modifier.fillMaxWidth())
+            Text(folder.name, color = c.text, fontSize = if (state.shelfColumns > 3) 12.sp else 13.5.sp,
+                fontWeight = FontWeight.Medium, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

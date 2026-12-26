@@ -34,12 +34,12 @@ internal fun previewUpdateUiIsIdle(state: ReaderUiState, updatePage: Boolean): B
         !state.isManagingShelf && !state.isManagingBook &&
         !state.showMoveToGroupSheet && !state.showShelfCustomizeSheet &&
         !state.showUploadSheet && !state.showRolesSheet && !state.showStartCoReadSheet &&
-        !state.showAuthScreen && !state.showProfileEditScreen &&
+        !state.showAuthScreen && !state.showProfileEditScreen && !state.showReadingHistoryScreen &&
         state.pendingAvatarCropUri == null &&
         !state.showWeReadConfigSheet && !state.showWeReadImportSheet && !state.showScraperSheet &&
         state.manageTargetBookId == null && state.stagedUploadUri == null &&
         !state.isAuthSubmitting && !state.isTestingServer && !state.isSavingProfile &&
-        !state.isTestingWeReadKey && !state.isSyncingCloud && !state.isSyncingProfile &&
+        !state.isTestingWeReadKey && !state.isSyncingCloud && !state.isSyncingProfile && !state.isLoadingReadingHistory &&
         !state.isSyncingDetail && !state.isScraping && !state.isApplyingScrape &&
         !state.isLoadingWeReadImport && state.importingWeReadId == null &&
         (!state.showSettingsScreen || updatePage)

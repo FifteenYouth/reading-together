@@ -33,7 +33,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 
 /**
- * Vreso iOS 仿生无衬线 UI 字体（内置 Noto Sans SC Regular / Medium / Bold）：
+ * Verso iOS 仿生无衬线 UI 字体（内置 Noto Sans SC Regular / Medium / Bold）：
  * 字面舒展、重心居中、收口利落，高度还原 PingFang SC / SF Pro 现代阅读质感。
  */
 val VresoSans = FontFamily(
@@ -44,7 +44,7 @@ val VresoSans = FontFamily(
 )
 
 /**
- * Vreso 的原生无衬线编辑字阶。正文阅读字体由读者另行设置。
+ * Verso 的原生无衬线编辑字阶。正文阅读字体由读者另行设置。
  * 窄屏标题克制，信息层级靠字重、间距和行高，而不是每个控件都变大。
  */
 object VresoType {

@@ -140,7 +140,7 @@ data class ServerCoReadItemDto(
     val authorAvatarUrl: String? = null
 )
 
-data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long)
+data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long, val wereadBookId: String? = null)
 
 data class ServerProfileStatsDto(
     val localSeconds: Long,
@@ -149,7 +149,11 @@ data class ServerProfileStatsDto(
     val streakDays: Int,
     val totalAnnotations: Int,
     val totalNotes: Int,
-    val heatmapLevels: List<Int>
+    val heatmapLevels: List<Int>,
+    // Null on older deployments; a global imported total is not a substitute for exact book rows.
+    val bookTimes: Map<String, BookReadingTime>? = null,
+    val dailyHistory: ServerReadingHistory? = null,
+    val totalUnderlines: Int? = null
 )
 
 /**
@@ -552,7 +556,7 @@ class DengyeApiClient(
     suspend fun fetchBookReadingStats(bookId: String): BookReadingTime {
         val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/reading-stats", null, authRequired = true)
         return try {
-            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L))
+            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L), json.optNullableString("wereadBookId"))
         } catch (err: Exception) {
             throw DengyeApiException(0, "invalid_reading_stats", "服务器返回的本书阅读时长不完整")
         }
@@ -585,25 +589,59 @@ class DengyeApiClient(
 
     suspend fun fetchAnnotations(bookId: String): List<BookAnnotation> {
         val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/annotations", null, authRequired = true)
-        val arr = json.optJSONArray("annotations") ?: JSONArray()
+        val arr = json.getJSONArray("annotations")
+        val ids = mutableSetOf<String>()
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val id = o.getString("id")
+                val source = o.getString("source")
+                require(id.isNotBlank() && ids.add(id) && o.getString("bookId") == bookId &&
+                    source in setOf("LOCAL", "WEREAD")) { "云端笔记不属于此书或标识无效" }
+                fun textField(key: String): String {
+                    if (!o.has(key) || o.isNull(key)) return ""
+                    return (o.get(key) as? String) ?: throw IllegalArgumentException("云端笔记文本无效")
+                }
+                fun coordinate(key: String): Int? {
+                    if (!o.has(key) || o.isNull(key)) return null
+                    val number = o.get(key) as? Number ?: throw IllegalArgumentException("云端笔记位置无效")
+                    val long = number.toLong()
+                    require(long in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && number.toDouble() == long.toDouble()) {
+                        "云端笔记位置无效"
+                    }
+                    return long.toInt()
+                }
+                val quote = textField("quoteText")
+                val note = textField("noteText")
+                val chapter = coordinate("chapterIndex")
+                val start = coordinate("startOffset")
+                val end = coordinate("endOffset")
+                val anchored = chapter != null && chapter >= 0 && start != null && start >= 0 && end != null && end > start
+                // Some earlier deployments omitted all positions or had a
+                // zero chapter default with negative offsets. Keep their real
+                // quotations/notes as unanchored; never manufacture page zero.
+                val unanchored = chapter == null && start == null && end == null ||
+                    chapter != null && start != null && end != null && start < 0 && end < 0
+                require(anchored || unanchored) { "云端笔记位置不完整或无效" }
+                require(quote.isNotBlank() || (source == "WEREAD" && note.isNotBlank() && unanchored)) {
+                    "云端笔记缺少真实引文或独立想法"
+                }
+                val created = o.optLong("createdAt", 0L).coerceAtLeast(0L)
                 add(
                     BookAnnotation(
-                        id = o.getString("id"),
-                        bookId = o.getString("bookId"),
-                        chapterIndex = o.optInt("chapterIndex", 0),
+                        id = id,
+                        bookId = bookId,
+                        chapterIndex = if (anchored) chapter!! else -1,
                         chapterTitle = o.optString("chapterTitle", ""),
-                        startOffset = o.optInt("startOffset", 0),
-                        endOffset = o.optInt("endOffset", 0),
-                        quoteText = o.optString("quoteText", ""),
-                        noteText = o.optString("noteText", ""),
+                        startOffset = if (anchored) start!! else -1,
+                        endOffset = if (anchored) end!! else -1,
+                        quoteText = quote,
+                        noteText = note,
                         style = HighlightStyle.fromKey(o.optString("style", "wave")),
                         color = HighlightColor.fromKey(o.optString("color", "lamp")),
-                        source = o.optString("source", "LOCAL"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                        source = source,
+                        createdAt = created,
+                        updatedAt = o.optLong("updatedAt", created).coerceAtLeast(created)
                     )
                 )
             }
@@ -684,11 +722,17 @@ class DengyeApiClient(
         bookId: String,
         readerDeltaSeconds: Int = 0,
         totalWeReadSeconds: Long? = null,
-        wereadDailyMap: Map<String, Long>? = null
+        wereadDailyMap: Map<String, Long>? = null,
+        dateKey: String? = null,
+        wereadBookId: String? = null,
+        switchEdition: Boolean = false
     ) {
         val body = JSONObject().apply {
             put("bookId", bookId)
             if (readerDeltaSeconds > 0) put("readerDeltaSeconds", readerDeltaSeconds)
+            dateKey?.let { require(isReadingDateKey(it)); put("dateKey", it) }
+            wereadBookId?.let { put("wereadBookId", it) }
+            if (switchEdition) put("switchEdition", true)
             if (totalWeReadSeconds != null) put("totalWeReadSeconds", totalWeReadSeconds)
             if (wereadDailyMap != null) {
                 put("wereadDailyMap", JSONObject().apply {
@@ -700,11 +744,23 @@ class DengyeApiClient(
     }
 
     suspend fun fetchProfileStats(): ServerProfileStatsDto {
-        val json = requestJson("GET", "/api/stats/profile", null, authRequired = true)
+        // Match the device's calendar, including near midnight outside Asia/Shanghai.
+        val endDate = readingDateKey()
+        val json = requestJson("GET", "/api/stats/profile?endDate=${encodeSegment(endDate)}", null, authRequired = true)
         val s = json.getJSONObject("stats")
         val lvArr = s.optJSONArray("heatmapLevels") ?: JSONArray()
         val levels = buildList {
             for (i in 0 until lvArr.length()) add(lvArr.optInt(i, 0))
+        }
+        val bookTimes = s.optJSONArray("bookTimes")?.let { rows ->
+            buildMap<String, BookReadingTime> {
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    val id = row.getString("bookId")
+                    require(id.isNotBlank() && id !in this) { "云端单书读时标识无效" }
+                    put(id, BookReadingTime(row.getLong("readerSeconds").coerceAtLeast(0L), row.getLong("wereadSeconds").coerceAtLeast(0L), row.optNullableString("wereadBookId")))
+                }
+            }
         }
         return ServerProfileStatsDto(
             localSeconds = s.optLong("localSeconds", 0L),
@@ -713,8 +769,42 @@ class DengyeApiClient(
             streakDays = s.optInt("streakDays", 0),
             totalAnnotations = s.optInt("totalAnnotations", 0),
             totalNotes = s.optInt("totalNotes", 0),
-            heatmapLevels = if (levels.size == 84) levels else List(84) { 0 }
+            heatmapLevels = if (levels.size == 84) levels else List(84) { 0 },
+            bookTimes = bookTimes,
+            dailyHistory = decodeDailyHistory(s, endDate),
+            totalUnderlines = if (s.has("totalUnderlines") && !s.isNull("totalUnderlines")) s.getInt("totalUnderlines").coerceAtLeast(0) else null
         )
+    }
+
+    private fun decodeDailyHistory(stats: JSONObject,endDate:String):ServerReadingHistory? {
+        // Old deployments omit both arrays. Invalid optional data never becomes fabricated
+        // zero-filled book records or breaks the verified lifetime statistics.
+        val totals=stats.optJSONArray("dailyTotals") ?: return null
+        val books=stats.optJSONArray("dailyBookTimes") ?: return null
+        return runCatching {
+            fun JSONObject.optionalText(key:String)=if(isNull(key)) null else getString(key).takeIf(String::isNotBlank)
+            fun JSONObject.nonnegative(key:String)=getLong(key).also { require(it>=0) }
+            val days=(0 until totals.length()).map { i ->
+                val row=totals.getJSONObject(i)
+                val date=row.getString("dateKey")
+                require(isReadingDateKey(date))
+                ServerDailyReadingTotal(date,row.nonnegative("readerSeconds"),row.nonnegative("wereadSeconds"),
+                    row.nonnegative("unattributedReaderSeconds"),row.nonnegative("unattributedWeReadSeconds")).also {
+                    require(it.unattributedReaderSeconds<=it.readerSeconds&&it.unattributedWeReadSeconds<=it.wereadSeconds)
+                }
+            }
+            val expected=(6L downTo 0L).map { java.time.LocalDate.parse(endDate).minusDays(it).toString() }
+            require(days.map { it.dateKey }==expected)
+            val rows=(0 until books.length()).map { i ->
+                val row=books.getJSONObject(i)
+                val date=row.getString("dateKey");val id=row.getString("bookId")
+                require(date in expected&&id.isNotBlank())
+                ServerDailyBookTime(date,id,row.optionalText("title"),row.optionalText("author"),row.optionalText("wereadBookId"),
+                    row.nonnegative("readerSeconds"),row.nonnegative("wereadSeconds"))
+            }
+            require(rows.map { it.dateKey to it.bookId }.distinct().size==rows.size)
+            ServerReadingHistory(days,rows)
+        }.getOrNull()
     }
 
     // ==================== Co-Reading & Multi-Round ====================

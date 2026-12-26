@@ -257,15 +257,6 @@ fun BookDetailScreen(
                 "journal" -> item("journal") {
                     DetailPaperSection(bottom = true) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text("本书阅读时长", color = c.text2, fontSize = 13.sp)
-                            Text(if (bookStatsReady) formatBookDurationLong(bookStatSummary.bookLocalSeconds + bookStatSummary.bookWeReadSeconds) else "暂未取得",
-                                color = c.text, fontFamily = VresoSans, fontSize = 24.sp)
-                            if (bookStatsReady) {
-                                Text("阅读器 ${formatBookDurationShort(bookStatSummary.bookLocalSeconds)} · 微信 ${formatBookDurationShort(bookStatSummary.bookWeReadSeconds)}",
-                                    color = c.text2, fontSize = 13.sp)
-                                bookStatsSourceLabel?.let { Text(it, color = c.text3, fontSize = 12.sp) }
-                            }
-                            else Text("正在读取或暂未取得本书的阅读记录。", color = c.text2, fontSize = 13.sp)
                             Text("我的划线 ${personalAnnotations.size} 条 · 其中 ${personalAnnotations.count { it.isFromWeRead }} 条来自微信读书",
                                 color = c.text2, fontSize = 13.sp, lineHeight = 20.sp)
                             if (book.wereadBookId != null || book.wereadProgress > 0f) Text("微信读书进度 ${book.wereadProgress.toInt()}% · ${book.wereadSyncAt}", color = c.text2, fontSize = 13.sp)
@@ -499,14 +490,14 @@ private fun DetailReadingSummary(
         MochiHorizontalDivider(thickness = .5.dp, color = c.divider)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("累计阅读", color = c.text2, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)
-                if (statsReady) Text(sourceLabel ?: "本机及已导入记录", color = c.text3, fontSize = 10.sp, lineHeight = 14.sp)
-            }
-            Text(if (statsReady) formatBookDurationLong(summary.bookLocalSeconds + summary.bookWeReadSeconds) else "暂未取得",
-                color = if (statsReady) c.text else c.text2, fontWeight = FontWeight.Medium,
-                fontSize = if (statsReady) 20.sp else 13.sp, lineHeight = 25.sp, textAlign = TextAlign.End,
-                modifier = Modifier.testTag("detail-reading-duration"))
+            DetailDuration("本机阅读", summary.deviceSeconds, statsReady,
+                Modifier.weight(1f), "detail-reading-duration")
+            Box(Modifier.width(.5.dp).height(32.dp).background(c.divider))
+            DetailDuration("微信读书", summary.bookWeReadSeconds, statsReady,
+                Modifier.weight(1f), "detail-weread-duration")
+        }
+        if (!statsReady && sourceLabel == "读取失败") {
+            Text("暂时无法读取本书的统计", color = c.text3, fontSize = 12.sp)
         }
         }
     }
@@ -763,7 +754,8 @@ private fun LookupProgress(label: String) {
 }
 
 @Composable
-private fun VersionRow(title: String, byline: String, cover: String, summary: String, action: String, enabled: Boolean, run: () -> Unit) {
+private fun VersionRow(title: String, byline: String, cover: String, summary: String, action: String, enabled: Boolean,
+                       editionId: String? = null, run: () -> Unit) {
     val c = LocalDengyeColors.current
     var thumb by remember(cover) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(cover) { if (cover.isNotBlank()) thumb = WeReadClient.loadThumbnailBitmap(cover) }
@@ -776,9 +768,16 @@ private fun VersionRow(title: String, byline: String, cover: String, summary: St
             Text(title.ifBlank { "未命名书目" }, color = c.text, fontFamily = VresoSans, fontSize = 16.sp, lineHeight = 21.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (byline.isNotBlank()) Text(byline, color = c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (summary.isNotBlank()) Text(summary, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (summary.isNotBlank()) Text(summary, color = c.text2, fontSize = 12.sp, lineHeight = 17.sp,
+                maxLines = if (editionId == null) 2 else 3, overflow = TextOverflow.Ellipsis)
+            editionId?.let { id ->
+                val visibleId = if (id.length <= 24) id else "${id.take(8)}…${id.takeLast(10)}"
+                Text("版本 ID：$visibleId", color = c.text3, fontSize = 11.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { contentDescription = "版本 ID：$id" })
+            }
         }
-        CollectionAction(action, run, enabled = enabled)
+        CollectionAction(action, run, enabled = enabled, description = editionId?.let { "导入版本 $it" })
     }
     HorizontalDivider(color = c.divider, thickness = .5.dp)
 }
@@ -817,12 +816,14 @@ private fun formatBookDurationLong(seconds: Long): String {
     }
 }
 
-private fun formatBookDurationShort(seconds: Long): String {
-    val safe = seconds.coerceAtLeast(0L)
-    return when {
-        safe >= 3600L -> String.format(Locale.US, "%.1fh", safe / 3600f)
-        safe >= 60L -> "${safe / 60L}m"
-        else -> "${safe}s"
+@Composable
+private fun DetailDuration(label: String, seconds: Long, ready: Boolean, modifier: Modifier, tag: String) {
+    val c = LocalDengyeColors.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = c.text3, fontSize = 11.sp, lineHeight = 16.sp)
+        Text(if (ready) formatBookDurationLong(seconds) else "暂未取得",
+            color = if (ready) c.text else c.text2, fontWeight = FontWeight.Medium,
+            fontSize = if (ready) 17.sp else 13.sp, lineHeight = 23.sp, modifier = Modifier.testTag(tag))
     }
 }
 
@@ -844,7 +845,9 @@ fun WeReadRecordImportSheet(
     onFilterQuery: (String) -> Unit,
     onSearchStore: (String) -> Unit,
     onImport: (wereadBookId: String, finishReading: Int) -> Unit,
-    onOpenWeReadConfig: () -> Unit
+    onOpenWeReadConfig: () -> Unit,
+    linkedId: String? = null,
+    onSwitch: (String, Int, String) -> Unit = { id, finish, _ -> onImport(id, finish) }
 ) {
     if (!visible) return
     val c = LocalDengyeColors.current
@@ -852,32 +855,60 @@ fun WeReadRecordImportSheet(
     var source by rememberSaveable { mutableStateOf("shelf") }
     var storeQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var limit by remember(source, shelfCandidates, storeCandidates) { mutableStateOf(8) }
+    var pending by remember(linkedId, query, source) { mutableStateOf<String?>(null) }
+    fun select(id: String, finish: Int) {
+        if (linkedId.isNullOrBlank() || linkedId == id) onImport(id, finish)
+        else pending = id
+    }
+    @Composable fun switchPrompt(id: String, finish: Int) {
+        if (pending != id || linkedId.isNullOrBlank()) return
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("切换后将用这个版本的微信读书时长、进度和笔记替换原记录。本机阅读和自己的划线不变。",
+                color = c.text2, fontSize = 13.sp, lineHeight = 20.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                CollectionAction("取消", { pending = null })
+                CollectionAction("确认切换并导入", { pending = null; onSwitch(id, finish, linkedId) },
+                    primary = true, enabled = importingId == null)
+            }
+        }
+    }
     GlassOverlaySheet(true, "导入微信读书记录", hazeState, onDismiss) {
         if (!isWeReadConnected) {
             CollectionEmpty("需要连接微信读书", "配置 API Key 后，选择匹配的版本，将读时、进度、划线和想法导入这本书。") {
                 CollectionAction("去配置", onOpenWeReadConfig, primary = true)
             }
         } else {
-            Text("先确认书名、作者与版本。历史记录仅从微信读书导入。", color = c.text2, fontSize = 14.sp, lineHeight = 21.sp)
+            Text("优先选择个人记录中的版本；同名图书的读时与笔记可能不同。", color = c.text2, fontSize = 14.sp, lineHeight = 21.sp)
             val searchStore = {
                 if (query.isNotBlank() && !isLoading && importingId == null) {
                     storeQuery = query.trim(); onSearchStore(query.trim())
                 }
             }
             CollectionSearch(query, "按书名或作者筛选", onSubmit = { if (source == "store") searchStore() }) { query = it; onFilterQuery(it) }
-            CollectionTabs(listOf("shelf" to "我的微信书架", "store" to "查询书城"), source) { source = it }
-            if (source == "store") CollectionAction("在微信书城查询", searchStore, Modifier.fillMaxWidth(),
-                primary = true, enabled = query.isNotBlank() && !isLoading && importingId == null)
+            CollectionTabs(listOf("shelf" to "个人记录", "store" to "查询书城"), source) { source = it }
+            if (source == "store") {
+                Text("书城版本不代表此账号有阅读记录。", color = c.text2, fontSize = 12.sp)
+                CollectionAction("在微信书城查询", searchStore, Modifier.fillMaxWidth(),
+                    primary = true, enabled = query.isNotBlank() && !isLoading && importingId == null)
+            }
             if (isLoading) LookupProgress("正在获取微信读书记录…")
             else {
                 if (!errorMessage.isNullOrBlank()) Text(errorMessage, color = c.text2, fontSize = 14.sp)
                 if (source == "shelf") {
-                    if (shelfCandidates.isEmpty()) Text("书架中没有匹配版本。可修改关键词或切换到「查询书城」。", color = c.text2, fontSize = 14.sp)
+                    if (shelfCandidates.isEmpty()) Text("个人书架与笔记本没有匹配版本。可修改关键词或查询书城。", color = c.text2, fontSize = 14.sp)
                     shelfCandidates.take(limit).forEach { candidate ->
-                        VersionRow(candidate.title, candidate.author, candidate.cover, if (candidate.finishReading != 0) "已读完" else "在读",
-                            if (importingId == candidate.bookId) "导入中…" else "导入", importingId == null) {
-                            onImport(candidate.bookId, candidate.finishReading)
+                        val record = buildList {
+                            add(if (candidate.fromNotebook) "笔记本" else "个人书架")
+                            if (candidate.finishReading != 0) add("已读完")
+                            candidate.knownUnderlineCount?.let { add("划线 $it") }
+                            candidate.knownReviewCount?.let { add("想法/点评 $it") }
+                        }.joinToString(" · ")
+                        VersionRow(candidate.title, candidate.author, candidate.cover, record,
+                            if (importingId == candidate.bookId) "导入中…" else if (linkedId == candidate.bookId) "已关联" else "导入", importingId == null,
+                            editionId = candidate.bookId) {
+                            select(candidate.bookId, candidate.finishReading)
                         }
+                        switchPrompt(candidate.bookId, candidate.finishReading)
                     }
                 } else {
                     if (storeCandidates.isEmpty()) Text(if (storeQuery == null) "输入书名，从微信书城查找对应版本。" else "本次查询未找到对应版本，可以换个关键词。", color = c.text2, fontSize = 14.sp)
@@ -885,9 +916,11 @@ fun WeReadRecordImportSheet(
                     storeCandidates.take(limit).forEach { candidate ->
                         VersionRow(candidate.title, listOf(candidate.author, candidate.translator.takeIf(String::isNotBlank)?.let { "${it} 译" }.orEmpty())
                             .filter(String::isNotBlank).joinToString(" · "), candidate.cover, candidate.publisher,
-                            if (importingId == candidate.bookId) "导入中…" else "导入", importingId == null) {
-                            onImport(candidate.bookId, 0)
+                            if (importingId == candidate.bookId) "导入中…" else if (linkedId == candidate.bookId) "已关联" else "导入", importingId == null,
+                            editionId = candidate.bookId) {
+                            select(candidate.bookId, 0)
                         }
+                        switchPrompt(candidate.bookId, 0)
                     }
                 }
                 if ((if (source == "shelf") shelfCandidates.size else storeCandidates.size) > limit)

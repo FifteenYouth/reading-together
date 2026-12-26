@@ -51,8 +51,8 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = 10
+        versionName = "0.2.8"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -101,7 +101,9 @@ android {
                 val suffix = previewSuffix
                 require(Regex("\\.preview[0-9]*").matches(suffix)) { "previewSuffix must be .preview or .preview followed by digits" }
                 applicationIdSuffix = suffix
-                manifestPlaceholders["appLabel"] = "Vreso 预览" + suffix.removePrefix(".preview")
+                // Keep the channel's existing package id and signing identity,
+                // but show the same clean brand name on the launcher.
+                manifestPlaceholders["appLabel"] = "@string/app_name"
             }
             isDebuggable = false
             isMinifyEnabled = false
@@ -127,6 +129,8 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "1250m"
+            // Windows defaults to a legacy SQLite without the UPSERT syntax used by the app.
+            it.systemProperty("robolectric.sqliteMode", "NATIVE")
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
             // The workflow verifies exact preinstrumented SDK bytes first; no
             // per-test Maven resolver storm or network lookup during tests.

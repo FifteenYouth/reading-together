@@ -254,7 +254,7 @@ object ReaderBackgroundDrawer {
         customBgBitmap: Bitmap?,
         density: Float
     ) {
-        val paper = config.paper
+        val paper = config.effectivePaper
         if (config.customBgImagePath != null && customBgBitmap != null) {
             val bw = customBgBitmap.width.toFloat().coerceAtLeast(1f)
             val bh = customBgBitmap.height.toFloat().coerceAtLeast(1f)
@@ -269,10 +269,10 @@ object ReaderBackgroundDrawer {
                 RectF(left, top, left + sw, top + sh),
                 Paint(Paint.FILTER_BITMAP_FLAG)
             )
-            val scrimColor = if (config.customBgDarkMode) {
-                Color.argb((config.customBgScrimAlpha.coerceIn(0.05f, 0.85f) * 255).toInt(), 12, 15, 22)
+            val scrimColor = if (config.effectiveIsDark) {
+                Color.argb((config.effectiveCustomBgScrimAlpha * 255).toInt(), 12, 15, 22)
             } else {
-                Color.argb((config.customBgScrimAlpha.coerceIn(0.05f, 0.85f) * 255).toInt(), 248, 243, 234)
+                Color.argb((config.effectiveCustomBgScrimAlpha * 255).toInt(), 248, 243, 234)
             }
             canvas.drawColor(scrimColor)
             return
@@ -418,7 +418,9 @@ object PageSheetRenderer {
         chapterAnnotations: List<BookAnnotation> = emptyList(),
         chapterCoReadAnnotations: List<CoReadAnnotation> = emptyList(),
         coReadEnabled: Boolean = false,
-        customBgBitmap: Bitmap? = null
+        customBgBitmap: Bitmap? = null,
+        liveMetadataOverlay: Boolean = false,
+        batteryPercent: Int? = null
     ): Bitmap {
         val safeW = widthPx.coerceAtLeast(16)
         val safeH = heightPx.coerceAtLeast(16)
@@ -437,6 +439,8 @@ object PageSheetRenderer {
             progressPercent = progressPercent,
             pageLabel = pageLabel,
             clockText = clockText,
+            batteryPercent = batteryPercent,
+            liveMetadataOverlay = liveMetadataOverlay,
             typography = typography,
             imageCache = imageCache,
             context = context,
@@ -463,6 +467,8 @@ object PageSheetRenderer {
         progressPercent: Float,
         pageLabel: String,
         clockText: String,
+        batteryPercent: Int?,
+        liveMetadataOverlay: Boolean,
         typography: ReaderTypographyConfig,
         imageCache: Map<String, Bitmap>,
         context: Context,
@@ -479,42 +485,11 @@ object PageSheetRenderer {
         val serifType = ReaderTypefaceProvider.serifTypeface()
         val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
         val quoteType by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, typography) }
-        val mutedArgb = typography.effectiveMutedColor.toArgb()
 
-        // 自定义页眉
-        if (typography.showHeader) {
-            val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 11.5f * scaledDensity
-                typeface = serifType
-                color = mutedArgb
-                textLocale = Locale.SIMPLIFIED_CHINESE
-            }
-            val topBaseline = topMetaPx - 5f * density
-            val leftStr = when (typography.headerLeft) {
-                HeaderSlot.CHAPTER -> page.chapterTitle
-                HeaderSlot.BOOK -> bookTitle
-                HeaderSlot.TIME -> clockText
-                HeaderSlot.NONE -> ""
-            }
-            val rightStr = when (typography.headerRight) {
-                HeaderSlot.CHAPTER -> page.chapterTitle
-                HeaderSlot.BOOK -> bookTitle
-                HeaderSlot.TIME -> clockText
-                HeaderSlot.NONE -> ""
-            }
-            if (leftStr.isNotEmpty()) {
-                val maxW = (widthPx - horizontalPaddingPx * 2f) * 0.64f
-                canvas.drawText(ellipsizeText(leftStr, metaPaint, maxW), horizontalPaddingPx, topBaseline, metaPaint)
-            }
-            if (rightStr.isNotEmpty()) {
-                val rightPaint = TextPaint(metaPaint).apply {
-                    textSize = 11f * scaledDensity
-                    textAlign = Paint.Align.RIGHT
-                }
-                val maxW = (widthPx - horizontalPaddingPx * 2f) * 0.32f
-                canvas.drawText(ellipsizeText(rightStr, rightPaint, maxW), widthPx - horizontalPaddingPx, topBaseline, rightPaint)
-            }
-        }
+        // 自定义页眉，矢量与仿真页面共用同一原生元数据绘制器。
+        drawHeaderMetadata(canvas, widthPx, topMetaPx, horizontalPaddingPx,
+            page.chapterTitle, bookTitle, clockText, batteryPercent, typography, density, scaledDensity,
+            includeStatic = true, includeLive = !liveMetadataOverlay)
 
         // 正文区
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -630,8 +605,9 @@ object PageSheetRenderer {
             }
             val txt = line.text
             for (i in txt.indices) {
-                if (txt[i] == '\uFFFC') continue
-                canvas.drawText(txt, i, i + 1, line.charXs[i], line.baselineY, paint)
+                val end = line.glyphEndAt(i)
+                if (txt[i] == '\uFFFC' || end <= i) continue
+                canvas.drawText(txt, i, end, line.charXs[i], line.baselineY, paint)
             }
             for (badge in line.badges) {
                 canvas.drawCircle(badge.centerX, badge.centerY, badge.radius, badgeBgPaint)
@@ -648,38 +624,102 @@ object PageSheetRenderer {
         canvas.restore()
 
         // 自定义页脚
-        if (typography.showFooter) {
-            val botPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 11f * scaledDensity
-                typeface = Typeface.SANS_SERIF
-                color = mutedArgb
-                textLocale = Locale.SIMPLIFIED_CHINESE
-            }
-            val botFm = botPaint.fontMetrics
-            val botBaseline = heightPx - bottomMetaPx / 2f - (botFm.ascent + botFm.descent) / 2f
-            fun slotText(slot: FooterSlot): String = when (slot) {
-                FooterSlot.PERCENT -> String.format(Locale.US, "%.1f%%", progressPercent)
-                FooterSlot.PAGE -> pageLabel
-                FooterSlot.TIME -> clockText
-                FooterSlot.CHAPTER -> ellipsizeText(page.chapterTitle, botPaint, (widthPx - horizontalPaddingPx * 2f) * 0.42f)
-                FooterSlot.NONE -> ""
-            }
-            val leftTxt = slotText(typography.footerLeft)
-            val centerTxt = slotText(typography.footerCenter)
-            val rightTxt = slotText(typography.footerRight)
-            if (leftTxt.isNotEmpty()) {
-                botPaint.textAlign = Paint.Align.LEFT
-                canvas.drawText(leftTxt, horizontalPaddingPx, botBaseline, botPaint)
-            }
-            if (centerTxt.isNotEmpty()) {
-                botPaint.textAlign = Paint.Align.CENTER
-                canvas.drawText(centerTxt, widthPx / 2f, botBaseline, botPaint)
-            }
-            if (rightTxt.isNotEmpty()) {
-                botPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(rightTxt, widthPx - horizontalPaddingPx, botBaseline, botPaint)
-            }
+        drawFooterMetadata(canvas, widthPx, heightPx, bottomMetaPx, horizontalPaddingPx,
+            page.chapterTitle, progressPercent, pageLabel, clockText, batteryPercent, typography, scaledDensity,
+            includeStatic = true, includeLive = !liveMetadataOverlay)
+    }
+
+    /** Native header baseline and slot widths are identical for vector pages and snapshots. */
+    internal fun drawHeaderMetadata(
+        canvas: Canvas, widthPx: Float, topMetaPx: Float, horizontalPaddingPx: Float,
+        chapterTitle: String, bookTitle: String, clockText: String, batteryPercent: Int?,
+        typography: ReaderTypographyConfig, density: Float, scaledDensity: Float,
+        includeStatic: Boolean = true, includeLive: Boolean = true
+    ) {
+        if (!typography.showHeader) return
+        if (!includeStatic && (!includeLive ||
+            (typography.headerLeft != HeaderSlot.TIME && typography.headerLeft != HeaderSlot.BATTERY &&
+                typography.headerRight != HeaderSlot.TIME && typography.headerRight != HeaderSlot.BATTERY))) return
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 11.5f * scaledDensity
+            typeface = ReaderTypefaceProvider.serifTypeface()
+            color = typography.effectiveMutedColor.toArgb()
+            textLocale = Locale.SIMPLIFIED_CHINESE
         }
+        val baseline = topMetaPx - 5f * density
+        val span = (widthPx - horizontalPaddingPx * 2f).coerceAtLeast(1f)
+        fun drawSlot(slot: HeaderSlot, x: Float, maxWidth: Float) {
+            if (slot == HeaderSlot.BATTERY) {
+                if (includeLive) ReaderBatteryGauge.draw(canvas, batteryPercent, x, baseline, paint, maxWidth)
+                return
+            }
+            val text = when (slot) {
+                HeaderSlot.CHAPTER -> chapterTitle.takeIf { includeStatic }
+                HeaderSlot.BOOK -> bookTitle.takeIf { includeStatic }
+                HeaderSlot.TIME -> clockText.takeIf { includeLive }
+                else -> null
+            }
+            if (!text.isNullOrEmpty()) canvas.drawText(ellipsizeText(text, paint, maxWidth), x, baseline, paint)
+        }
+        drawSlot(typography.headerLeft, horizontalPaddingPx, span * .64f)
+        paint.textAlign = Paint.Align.RIGHT
+        paint.textSize = 11f * scaledDensity
+        drawSlot(typography.headerRight, widthPx - horizontalPaddingPx, span * .32f)
+    }
+
+    /** Each complete icon + number group is anchored left, exactly centered, or right. */
+    internal fun drawFooterMetadata(
+        canvas: Canvas, widthPx: Float, heightPx: Float, bottomMetaPx: Float, horizontalPaddingPx: Float,
+        chapterTitle: String, progressPercent: Float, pageLabel: String, clockText: String, batteryPercent: Int?,
+        typography: ReaderTypographyConfig, scaledDensity: Float,
+        includeStatic: Boolean = true, includeLive: Boolean = true
+    ) {
+        if (!typography.showFooter) return
+        fun isLive(slot: FooterSlot) = slot == FooterSlot.TIME || slot == FooterSlot.BATTERY
+        if (!includeStatic && (!includeLive ||
+            (!isLive(typography.footerLeft) && !isLive(typography.footerCenter) && !isLive(typography.footerRight)))) return
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 11f * scaledDensity
+            typeface = Typeface.SANS_SERIF
+            color = typography.effectiveMutedColor.toArgb()
+            textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+        val fm = paint.fontMetrics
+        val baseline = heightPx - bottomMetaPx / 2f - (fm.ascent + fm.descent) / 2f
+        val span = (widthPx - horizontalPaddingPx * 2f).coerceAtLeast(1f)
+        fun drawSlot(slot: FooterSlot, x: Float, alignment: Paint.Align) {
+            paint.textAlign = alignment
+            if (slot == FooterSlot.BATTERY) {
+                if (includeLive) ReaderBatteryGauge.draw(canvas, batteryPercent, x, baseline, paint, span * .32f)
+                return
+            }
+            val text = when (slot) {
+                FooterSlot.PERCENT -> if (includeStatic) String.format(Locale.US, "%.1f%%", progressPercent) else null
+                FooterSlot.PAGE -> pageLabel.takeIf { includeStatic }
+                FooterSlot.TIME -> clockText.takeIf { includeLive }
+                FooterSlot.CHAPTER -> chapterTitle.takeIf { includeStatic }
+                else -> null
+            }
+            // Keep each metadata item in its own slot; a long chapter name must
+            // not overrun the neighboring battery icon or its numeric caption.
+            if (!text.isNullOrEmpty()) canvas.drawText(ellipsizeText(text, paint, span * .32f), x, baseline, paint)
+        }
+        drawSlot(typography.footerLeft, horizontalPaddingPx, Paint.Align.LEFT)
+        drawSlot(typography.footerCenter, widthPx / 2f, Paint.Align.CENTER)
+        drawSlot(typography.footerRight, widthPx - horizontalPaddingPx, Paint.Align.RIGHT)
+    }
+
+    /** Clock/battery are drawn as a small live overlay on a settled curl page.
+     * Neither a battery broadcast nor a minute tick regenerates full page textures. */
+    fun drawLiveMetadata(
+        canvas: Canvas, widthPx: Float, heightPx: Float, topMetaPx: Float, bottomMetaPx: Float,
+        horizontalPaddingPx: Float, clockText: String, batteryPercent: Int?,
+        typography: ReaderTypographyConfig, density: Float, scaledDensity: Float
+    ) {
+        drawHeaderMetadata(canvas, widthPx, topMetaPx, horizontalPaddingPx, "", "", clockText,
+            batteryPercent, typography, density, scaledDensity, includeStatic = false)
+        drawFooterMetadata(canvas, widthPx, heightPx, bottomMetaPx, horizontalPaddingPx,
+            "", 0f, "", clockText, batteryPercent, typography, scaledDensity, includeStatic = false)
     }
 
     private fun ellipsizeText(text: String, paint: TextPaint, maxW: Float): String {

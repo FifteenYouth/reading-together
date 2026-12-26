@@ -519,10 +519,11 @@ fun LiteraryBookCover(
     showAuthor: Boolean = true,
     showCoreadBadge: Boolean = false,
     paddingHorizontal: Dp = 9.dp,
-    paddingVertical: Dp = 10.dp
+    paddingVertical: Dp = 10.dp,
+    largestEdge: Int = 1000
 ) {
     val c = LocalDengyeColors.current
-    val artwork = rememberBookImage(book.coverImagePath, largestEdge = 1000)
+    val artwork = rememberBookImage(book.coverImagePath, largestEdge = largestEdge)
     // Keep the shelf's aligned slot, but render the actual jacket at its natural
     // aspect ratio inside it. Very small continuous corners, a restrained print
     // edge and contact shadow improve touch without inventing a spine or artwork.

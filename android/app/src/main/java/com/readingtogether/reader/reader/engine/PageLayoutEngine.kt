@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.icu.text.BreakIterator
 import android.text.TextPaint
 import android.util.LruCache
 import com.readingtogether.reader.reader.parser.FOOTNOTE_PLACEHOLDER_CHAR
@@ -53,8 +54,14 @@ data class LaidOutLine(
     val showTitleAccentBar: Boolean = false,
     val accentBarRect: RectF? = null,
     val charStartOffset: Int = 0,
-    val charEndOffset: Int = 0
-)
+    val charEndOffset: Int = 0,
+    /** Logical glyph-cell positions, distinct from optical punctuation draw offsets. */
+    val charSlotXs: FloatArray = charXs,
+    /** At each grapheme head: exclusive local UTF-16 end; continuations are zero. */
+    val glyphEnds: IntArray = IntArray(0)
+) {
+    fun glyphEndAt(index: Int): Int = if (glyphEnds.size == text.length) glyphEnds[index] else index + 1
+}
 
 data class LaidOutImage(
     val zipEntryPath: String,
@@ -88,7 +95,8 @@ data class HitCharResult(
     val charOffset: Int,
     val lineIndex: Int,
     val charIndex: Int,
-    val rect: RectF
+    val rect: RectF,
+    val charEndOffset: Int = charOffset + 1
 )
 
 data class SelectionLineRect(
@@ -110,7 +118,11 @@ private data class PageCacheKey(
     val paraSpacingTenths: Int,
     val fontKey: String,
     val quoteFontKey: String,
-    val customFontHash: Int
+    val customFontHash: Int,
+    val trackingBits: Int,
+    val densityBits: Int,
+    val scaledDensityBits: Int,
+    val paddingBits: Int
 )
 
 private data class GlyphMetric(
@@ -118,6 +130,10 @@ private data class GlyphMetric(
     val visualLeft: Float,
     val visualWidth: Float
 )
+private class GlyphMetrics(capacity: Int) {
+    val single = HashMap<Char, GlyphMetric>(capacity)
+    val clusters = HashMap<String, GlyphMetric>()
+}
 
 /**
  * 自研原生 Canvas 文学排版与分页引擎：
@@ -154,7 +170,8 @@ object PageLayoutEngine {
         for (p in pages) {
             bytes += 192L + textSize(p.chapterTitle) + p.dividers.size * 48L
             for (line in p.lines) {
-                bytes += 224L + textSize(line.text) + 4L * line.charXs.size + 4L * line.charAdvances.size
+                bytes += 224L + textSize(line.text) + 4L * (line.charXs.size + line.charAdvances.size +
+                    line.charSlotXs.size + line.glyphEnds.size)
                 // Shared badge references may be counted twice deliberately; overestimate memory.
                 for (badge in line.badges) bytes += badgeSize(badge)
             }
@@ -171,26 +188,44 @@ object PageLayoutEngine {
         }
     }
 
+    private fun cacheKey(
+        bookId: String, chapterIndex: Int, contentWidthPx: Float, contentHeightPx: Float,
+        density: Float, scaledDensity: Float, config: ReaderTypographyConfig, horizontalPaddingPx: Float
+    ) = PageCacheKey(
+        bookId = bookId, chapterIndex = chapterIndex,
+        widthPx = contentWidthPx.coerceAtLeast(140f).roundToInt(),
+        heightPx = contentHeightPx.coerceAtLeast(200f).roundToInt(),
+        fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
+        lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
+        paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
+        fontKey = config.font.key, quoteFontKey = config.quoteFont.key,
+        customFontHash = config.customFontPath?.hashCode() ?: 0,
+        trackingBits = config.effectiveLetterSpacingEm.toBits(),
+        densityBits = density.toBits(), scaledDensityBits = scaledDensity.toBits(),
+        paddingBits = horizontalPaddingPx.toBits()
+    )
+
     fun getCachedPages(
         bookId: String,
         chapterIndex: Int,
         contentWidthPx: Float,
         contentHeightPx: Float,
-        config: ReaderTypographyConfig
-    ): List<LaidOutPage>? {
-        val key = PageCacheKey(
-            bookId = bookId,
-            chapterIndex = chapterIndex,
-            widthPx = contentWidthPx.coerceAtLeast(140f).roundToInt(),
-            heightPx = contentHeightPx.coerceAtLeast(200f).roundToInt(),
-            fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
-            lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
-            paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
-            fontKey = config.font.key,
-            quoteFontKey = config.quoteFont.key,
-            customFontHash = config.customFontPath?.hashCode() ?: 0
-        )
-        return pageCache.get(key)?.pages
+        config: ReaderTypographyConfig,
+        density: Float,
+        scaledDensity: Float,
+        horizontalPaddingPx: Float
+    ): List<LaidOutPage>? = pageCache.get(cacheKey(bookId, chapterIndex, contentWidthPx,
+        contentHeightPx, density, scaledDensity, config, horizontalPaddingPx))?.pages
+
+    /**
+     * Locate a canonical UTF-16 reading anchor. Page ends are exclusive; at a
+     * shared boundary the anchor belongs to the following page, never the old one.
+     * A trimmed whitespace gap resolves to the next visible page; EOF to the last.
+     */
+    fun pageForAnchor(pages: List<LaidOutPage>, anchor: Int): Int {
+        if (pages.isEmpty()) return 0
+        val offset = anchor.coerceAtLeast(0)
+        return pages.indexOfFirst { it.endCharOffset > offset }.let { if (it >= 0) it else pages.lastIndex }
     }
 
     fun paginateChapter(
@@ -208,18 +243,7 @@ object PageLayoutEngine {
         checkCancelled()
         val safeW = contentWidthPx.coerceAtLeast(140f)
         val safeH = contentHeightPx.coerceAtLeast(200f)
-        val key = PageCacheKey(
-            bookId = bookId,
-            chapterIndex = chapter.index,
-            widthPx = safeW.roundToInt(),
-            heightPx = safeH.roundToInt(),
-            fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
-            lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
-            paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
-            fontKey = config.font.key,
-            quoteFontKey = config.quoteFont.key,
-            customFontHash = config.customFontPath?.hashCode() ?: 0
-        )
+        val key = cacheKey(bookId, chapter.index, safeW, safeH, density, scaledDensity, config, horizontalPaddingPx)
         val generationAtStart = synchronized(cacheLock) {
             pageCache.get(key)?.let { return it.pages }
             cacheGeneration
@@ -281,8 +305,8 @@ object PageLayoutEngine {
         var bestCharIdx = -1
         var bestCharDist = Float.MAX_VALUE
         for (i in line.text.indices) {
-            if (line.text[i] == FOOTNOTE_PLACEHOLDER_CHAR) continue
-            val cx = line.charXs[i] + line.charAdvances[i] * 0.5f
+            if (line.text[i] == FOOTNOTE_PLACEHOLDER_CHAR || line.glyphEndAt(i) <= i) continue
+            val cx = line.charSlotXs[i] + line.charAdvances[i] * 0.5f
             val d = abs(x - cx)
             if (d < bestCharDist) {
                 bestCharDist = d
@@ -290,7 +314,7 @@ object PageLayoutEngine {
             }
         }
         if (bestCharIdx < 0) return null
-        val left = line.charXs[bestCharIdx]
+        val left = line.charSlotXs[bestCharIdx]
         val right = left + line.charAdvances[bestCharIdx]
         val top = line.baselineY - line.fontSizePx * 0.92f
         val bottom = line.baselineY + line.fontSizePx * 0.24f
@@ -298,8 +322,17 @@ object PageLayoutEngine {
             charOffset = line.charStartOffset + bestCharIdx,
             lineIndex = bestLineIdx,
             charIndex = bestCharIdx,
-            rect = RectF(left, top, right, bottom)
+            rect = RectF(left, top, right, bottom),
+            charEndOffset = line.charStartOffset + line.glyphEndAt(bestCharIdx)
         )
+    }
+
+    /** Resolve a UTF-16 offset to the full visible grapheme for handle crossing. */
+    fun glyphClusterRange(page: LaidOutPage, offset: Int): Pair<Int, Int>? {
+        val line = page.lines.firstOrNull { offset in it.charStartOffset until it.charEndOffset } ?: return null
+        var local = offset - line.charStartOffset
+        while (local > 0 && line.glyphEndAt(local) <= local) local--
+        return (line.charStartOffset + local) to (line.charStartOffset + line.glyphEndAt(local))
     }
 
     /**
@@ -322,6 +355,9 @@ object PageLayoutEngine {
             start = idx
             end = (idx + 4).coerceAtMost(text.length)
         }
+        val boundaries = BreakIterator.getCharacterInstance(Locale.SIMPLIFIED_CHINESE).apply { setText(text) }
+        if (!boundaries.isBoundary(start)) start = boundaries.preceding(start).coerceAtLeast(0)
+        if (!boundaries.isBoundary(end)) end = boundaries.following(end).takeIf { it >= 0 } ?: text.length
         return start to end
     }
 
@@ -343,8 +379,8 @@ object PageLayoutEngine {
 
             val firstIdx = localStart.coerceIn(0, line.charXs.lastIndex)
             val lastIdx = (localEnd - 1).coerceIn(firstIdx, line.charXs.lastIndex)
-            val left = line.charXs[firstIdx]
-            val right = line.charXs[lastIdx] + line.charAdvances[lastIdx]
+            val left = line.charSlotXs[firstIdx]
+            val right = line.charSlotXs[lastIdx] + line.charAdvances[lastIdx]
             val top = line.baselineY - line.fontSizePx * 0.90f
             val bottom = line.baselineY + line.fontSizePx * 0.24f
             results.add(
@@ -374,9 +410,9 @@ object PageLayoutEngine {
             if (target in line.charStartOffset until line.charEndOffset) {
                 val localIdx = (target - line.charStartOffset).coerceIn(0, line.charXs.lastIndex)
                 val x = if (isEnd) {
-                    line.charXs[localIdx] + line.charAdvances[localIdx]
+                    line.charSlotXs[localIdx] + line.charAdvances[localIdx]
                 } else {
-                    line.charXs[localIdx]
+                    line.charSlotXs[localIdx]
                 }
                 val bottom = line.baselineY + line.fontSizePx * 0.24f
                 return x to bottom
@@ -447,12 +483,12 @@ object PageLayoutEngine {
             }
         }
 
-        val bodyMetricCache = HashMap<Char, GlyphMetric>(256)
-        val titleMetricCache = HashMap<Char, GlyphMetric>(64)
-        val subHeadingMetricCache = HashMap<Char, GlyphMetric>(64)
-        val quoteMetricCache = HashMap<Char, GlyphMetric>(128)
-        val attrMetricCache = HashMap<Char, GlyphMetric>(64)
-        val codeMetricCache = HashMap<Char, GlyphMetric>(128)
+        val bodyMetricCache = GlyphMetrics(256)
+        val titleMetricCache = GlyphMetrics(64)
+        val subHeadingMetricCache = GlyphMetrics(64)
+        val quoteMetricCache = GlyphMetrics(128)
+        val attrMetricCache = GlyphMetrics(64)
+        val codeMetricCache = GlyphMetrics(128)
 
         val bodyLineHeight = bodySizePx * config.lineHeightMultiplier
         val titleLineHeight = titleSizePx * 1.48f
@@ -476,7 +512,7 @@ object PageLayoutEngine {
         var curFootnotes = mutableListOf<InlineBadgeRun>()
         var curCodeBoxes = mutableListOf<LaidOutCodeBox>()
         var curY = 0f
-        var pageStartOffset = 0
+        var pageStartOffset: Int? = null
         var pageEndOffset = 0
         var runningCharOffset = 0
 
@@ -489,8 +525,8 @@ object PageLayoutEngine {
                     chapterTitle = chapter.title,
                     pageIndexInChapter = pages.size,
                     totalPagesInChapter = 0,
-                    startCharOffset = pageStartOffset,
-                    endCharOffset = pageEndOffset.coerceAtLeast(pageStartOffset),
+                    startCharOffset = pageStartOffset ?: runningCharOffset,
+                    endCharOffset = pageEndOffset.coerceAtLeast(pageStartOffset ?: runningCharOffset),
                     lines = curLines,
                     images = curImages,
                     dividers = curDividers,
@@ -505,8 +541,13 @@ object PageLayoutEngine {
             curFootnotes = mutableListOf()
             curCodeBoxes = mutableListOf()
             curY = 0f
-            pageStartOffset = runningCharOffset
-            pageEndOffset = runningCharOffset
+            pageStartOffset = null
+            pageEndOffset = 0
+        }
+
+        fun includeSpan(start: Int, end: Int) {
+            if (pageStartOffset == null) pageStartOffset = start
+            pageEndOffset = maxOf(pageEndOffset, end)
         }
 
         fun ensureSpace(neededHeight: Float) {
@@ -532,12 +573,13 @@ object PageLayoutEngine {
                         metricCache = titleMetricCache,
                         maxWidthFirstLine = maxW,
                         maxWidthNextLine = maxW,
+                        trackingEm = config.effectiveLetterSpacingEm,
                         checkCancelled = checkCancelled
                     )
                     wrapped.forEachIndexed { idx, wLine ->
                         ensureSpace(titleLineHeight)
                         val baseline = curY + titleLineHeight / 2f - (fm.ascent + fm.descent) / 2f
-                        val charXs = buildCharXs(wLine, titlePaint, textStartX, maxW, justify = false)
+                        val placement = buildPlacement(wLine, titlePaint, textStartX, maxW, justify = false)
                         val showBar = idx == 0
                         val barRect = if (showBar) {
                             val barH = titleSizePx * 1.08f
@@ -550,8 +592,10 @@ object PageLayoutEngine {
                             LaidOutLine(
                                 kind = LineKind.CHAPTER_TITLE,
                                 text = wLine.text,
-                                charXs = charXs,
-                                charAdvances = wLine.widths,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
                                 baselineY = baseline,
                                 topY = curY,
                                 bottomY = curY + titleLineHeight,
@@ -562,7 +606,7 @@ object PageLayoutEngine {
                                 charEndOffset = lineEnd
                             )
                         )
-                        pageEndOffset = lineEnd
+                        includeSpan(lineStart, lineEnd)
                         curY += titleLineHeight
                     }
                     curY += 16f * density
@@ -592,6 +636,7 @@ object PageLayoutEngine {
                             maxWidthFirstLine = (contentWidthPx - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = contentWidthPx,
                             footnotes = subFns,
+                            trackingEm = config.effectiveLetterSpacingEm,
                             checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
@@ -600,14 +645,14 @@ object PageLayoutEngine {
                             val lineMaxW = if (idx == 0) contentWidthPx - firstIndent else contentWidthPx
                             val baseline = curY + bodyLineHeight / 2f - (fm.ascent + fm.descent) / 2f
                             val isLast = idx == wrapped.lastIndex
-                            val charXs = buildCharXs(
+                            val placement = buildPlacement(
                                 line = wLine,
                                 paint = bodyPaint,
                                 startX = lineStartX,
                                 maxWidth = lineMaxW,
                                 justify = !isLast && wLine.text.length >= 6
                             )
-                            val badges = buildBadges(wLine, charXs, baseline, bodySizePx, density)
+                            val badges = buildBadges(wLine, placement.slotXs, baseline, bodySizePx, density)
                             curFootnotes.addAll(badges)
                             val lineStart = runningCharOffset + localBase + wLine.startIdx
                             val lineEnd = runningCharOffset + localBase + wLine.endIdx
@@ -615,8 +660,10 @@ object PageLayoutEngine {
                                 LaidOutLine(
                                     kind = LineKind.BODY,
                                     text = wLine.text,
-                                    charXs = charXs,
-                                    charAdvances = wLine.widths,
+                                    charXs = placement.drawXs,
+                                    charAdvances = placement.slotWidths,
+                                    charSlotXs = placement.slotXs,
+                                    glyphEnds = wLine.glyphEnds,
                                     baselineY = baseline,
                                     topY = curY,
                                     bottomY = curY + bodyLineHeight,
@@ -626,7 +673,7 @@ object PageLayoutEngine {
                                     charEndOffset = lineEnd
                                 )
                             )
-                            pageEndOffset = lineEnd
+                            includeSpan(lineStart, lineEnd)
                             curY += bodyLineHeight
                         }
                         curY += paraGap * 0.72f
@@ -663,6 +710,7 @@ object PageLayoutEngine {
                             maxWidthFirstLine = (qWidth - firstIndent).coerceAtLeast(80f),
                             maxWidthNextLine = qWidth,
                             footnotes = subFns,
+                            trackingEm = config.effectiveLetterSpacingEm,
                             checkCancelled = checkCancelled
                         )
                         for ((idx, wLine) in wrapped.withIndex()) {
@@ -671,14 +719,14 @@ object PageLayoutEngine {
                             val lineMaxW = if (idx == 0) qWidth - firstIndent else qWidth
                             val baseline = curY + quoteLineHeight / 2f - (fm.ascent + fm.descent) / 2f
                             val isLast = idx == wrapped.lastIndex
-                            val charXs = buildCharXs(
+                            val placement = buildPlacement(
                                 line = wLine,
                                 paint = quotePaint,
                                 startX = lineStartX,
                                 maxWidth = lineMaxW,
                                 justify = !isLast && wLine.text.length >= 6
                             )
-                            val badges = buildBadges(wLine, charXs, baseline, quoteSizePx, density)
+                            val badges = buildBadges(wLine, placement.slotXs, baseline, quoteSizePx, density)
                             curFootnotes.addAll(badges)
                             val lineStart = runningCharOffset + localBase + leadShift + wLine.startIdx
                             val lineEnd = runningCharOffset + localBase + leadShift + wLine.endIdx
@@ -686,8 +734,10 @@ object PageLayoutEngine {
                                 LaidOutLine(
                                     kind = LineKind.QUOTE,
                                     text = wLine.text,
-                                    charXs = charXs,
-                                    charAdvances = wLine.widths,
+                                    charXs = placement.drawXs,
+                                    charAdvances = placement.slotWidths,
+                                    charSlotXs = placement.slotXs,
+                                    glyphEnds = wLine.glyphEnds,
                                     baselineY = baseline,
                                     topY = curY,
                                     bottomY = curY + quoteLineHeight,
@@ -697,7 +747,7 @@ object PageLayoutEngine {
                                     charEndOffset = lineEnd
                                 )
                             )
-                            pageEndOffset = lineEnd
+                            includeSpan(lineStart, lineEnd)
                             curY += quoteLineHeight
                         }
                         curY += quoteGap
@@ -717,6 +767,7 @@ object PageLayoutEngine {
                         metricCache = attrMetricCache,
                         maxWidthFirstLine = qWidth,
                         maxWidthNextLine = qWidth,
+                        trackingEm = config.effectiveLetterSpacingEm,
                         checkCancelled = checkCancelled
                     )
                     for (wLine in wrapped) {
@@ -724,15 +775,17 @@ object PageLayoutEngine {
                         val totalLineW = wLine.totalWidth
                         val lineStartX = (rightLimit - totalLineW).coerceAtLeast(leftEdgePx + quoteInsetLeft)
                         val baseline = curY + attrLineHeight / 2f - (fm.ascent + fm.descent) / 2f
-                        val charXs = buildCharXs(wLine, attrPaint, lineStartX, qWidth, justify = false)
+                        val placement = buildPlacement(wLine, attrPaint, lineStartX, qWidth, justify = false)
                         val lineStart = runningCharOffset + wLine.startIdx
                         val lineEnd = runningCharOffset + wLine.endIdx
                         curLines.add(
                             LaidOutLine(
                                 kind = LineKind.ATTRIBUTION,
                                 text = wLine.text,
-                                charXs = charXs,
-                                charAdvances = wLine.widths,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
                                 baselineY = baseline,
                                 topY = curY,
                                 bottomY = curY + attrLineHeight,
@@ -741,7 +794,7 @@ object PageLayoutEngine {
                                 charEndOffset = lineEnd
                             )
                         )
-                        pageEndOffset = lineEnd
+                        includeSpan(lineStart, lineEnd)
                         curY += attrLineHeight
                     }
                     curY += 16f * density
@@ -760,20 +813,23 @@ object PageLayoutEngine {
                         metricCache = subHeadingMetricCache,
                         maxWidthFirstLine = contentWidthPx,
                         maxWidthNextLine = contentWidthPx,
+                        trackingEm = config.effectiveLetterSpacingEm,
                         checkCancelled = checkCancelled
                     )
                     for (wLine in wrapped) {
                         ensureSpace(subHeadingLineHeight)
                         val baseline = curY + subHeadingLineHeight / 2f - (fm.ascent + fm.descent) / 2f
-                        val charXs = buildCharXs(wLine, subHeadingPaint, leftEdgePx, contentWidthPx, justify = false)
+                        val placement = buildPlacement(wLine, subHeadingPaint, leftEdgePx, contentWidthPx, justify = false)
                         val lineStart = runningCharOffset + wLine.startIdx
                         val lineEnd = runningCharOffset + wLine.endIdx
                         curLines.add(
                             LaidOutLine(
                                 kind = LineKind.SUB_HEADING,
                                 text = wLine.text,
-                                charXs = charXs,
-                                charAdvances = wLine.widths,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
                                 baselineY = baseline,
                                 topY = curY,
                                 bottomY = curY + subHeadingLineHeight,
@@ -782,7 +838,7 @@ object PageLayoutEngine {
                                 charEndOffset = lineEnd
                             )
                         )
-                        pageEndOffset = lineEnd
+                        includeSpan(lineStart, lineEnd)
                         curY += subHeadingLineHeight
                     }
                     curY += 8f * density
@@ -808,6 +864,7 @@ object PageLayoutEngine {
                         maxWidthFirstLine = itemWidth,
                         maxWidthNextLine = (itemWidth - hangIndent).coerceAtLeast(80f),
                         footnotes = shiftedFns,
+                        trackingEm = config.effectiveLetterSpacingEm,
                         checkCancelled = checkCancelled
                     )
                     for ((idx, wLine) in wrapped.withIndex()) {
@@ -816,8 +873,8 @@ object PageLayoutEngine {
                         val lw = if (idx == 0) itemWidth else (itemWidth - hangIndent).coerceAtLeast(80f)
                         val baseline = curY + bodyLineHeight / 2f - (fm.ascent + fm.descent) / 2f
                         val isLast = idx == wrapped.lastIndex
-                        val charXs = buildCharXs(wLine, bodyPaint, lx, lw, justify = !isLast && wLine.text.length >= 6)
-                        val badges = buildBadges(wLine, charXs, baseline, bodySizePx, density)
+                        val placement = buildPlacement(wLine, bodyPaint, lx, lw, justify = !isLast && wLine.text.length >= 6)
+                        val badges = buildBadges(wLine, placement.slotXs, baseline, bodySizePx, density)
                         curFootnotes.addAll(badges)
                         val lineStart = runningCharOffset + wLine.startIdx
                         val lineEnd = runningCharOffset + wLine.endIdx
@@ -825,8 +882,10 @@ object PageLayoutEngine {
                             LaidOutLine(
                                 kind = LineKind.LIST_ITEM,
                                 text = wLine.text,
-                                charXs = charXs,
-                                charAdvances = wLine.widths,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
                                 baselineY = baseline,
                                 topY = curY,
                                 bottomY = curY + bodyLineHeight,
@@ -836,7 +895,7 @@ object PageLayoutEngine {
                                 charEndOffset = lineEnd
                             )
                         )
-                        pageEndOffset = lineEnd
+                        includeSpan(lineStart, lineEnd)
                         curY += bodyLineHeight
                     }
                     curY += paraGap * 0.45f
@@ -880,6 +939,7 @@ object PageLayoutEngine {
                             metricCache = codeMetricCache,
                             maxWidthFirstLine = innerWidth,
                             maxWidthNextLine = innerWidth,
+                            trackingEm = 0f,
                             checkCancelled = checkCancelled
                         )
                         for (wLine in wrapped) {
@@ -890,7 +950,7 @@ object PageLayoutEngine {
                                 curY += padV
                             }
                             val baseline = curY + codeLineHeight / 2f - (fm.ascent + fm.descent) / 2f
-                            val charXs = buildCharXs(wLine, codePaint, innerLeft, innerWidth, justify = false)
+                            val placement = buildPlacement(wLine, codePaint, innerLeft, innerWidth, justify = false)
                             val lineStart = runningCharOffset + localBase + wLine.startIdx
                             val lineEnd = (runningCharOffset + localBase + wLine.endIdx)
                                 .coerceAtMost(runningCharOffset + block.code.length)
@@ -898,8 +958,10 @@ object PageLayoutEngine {
                                 LaidOutLine(
                                     kind = LineKind.CODE,
                                     text = wLine.text,
-                                    charXs = charXs,
-                                    charAdvances = wLine.widths,
+                                    charXs = placement.drawXs,
+                                    charAdvances = placement.slotWidths,
+                                    charSlotXs = placement.slotXs,
+                                    glyphEnds = wLine.glyphEnds,
                                     baselineY = baseline,
                                     topY = curY,
                                     bottomY = curY + codeLineHeight,
@@ -908,7 +970,7 @@ object PageLayoutEngine {
                                     charEndOffset = lineEnd
                                 )
                             )
-                            pageEndOffset = maxOf(pageEndOffset, lineEnd)
+                            includeSpan(lineStart, lineEnd)
                             curY += codeLineHeight
                             boxHasLines = true
                         }
@@ -926,8 +988,8 @@ object PageLayoutEngine {
                     val rect = RectF(leftEdgePx, curY + 8f * density, rightEdgePx, curY + 8f * density + targetH)
                     curImages.add(LaidOutImage(block.zipEntryPath, block.localFilePath, rect, block.caption))
                     curY += targetH + 20f * density
+                    includeSpan(runningCharOffset, runningCharOffset + 1)
                     runningCharOffset += 1
-                    pageEndOffset = runningCharOffset
                     prevBlockWasQuote = false
                 }
 
@@ -970,10 +1032,16 @@ object PageLayoutEngine {
         val text: String,
         val widths: FloatArray,
         val drawOffsets: FloatArray,
+        val gapsAfter: FloatArray,
+        val glyphEnds: IntArray,
         val totalWidth: Float,
         val startIdx: Int,
         val endIdx: Int,
         val badgesByLocalIdx: Map<Int, InlineFootnote>
+    )
+
+    private data class GlyphPlacement(
+        val drawXs: FloatArray, val slotXs: FloatArray, val slotWidths: FloatArray
     )
 
     private fun shiftFootnotes(
@@ -993,85 +1061,118 @@ object PageLayoutEngine {
     }
 
     private fun measureGlyph(
-        ch: Char,
-        paint: TextPaint,
-        cache: HashMap<Char, GlyphMetric>,
-        boundsRect: Rect
+        text: String, start: Int, end: Int,
+        paint: TextPaint, cache: GlyphMetrics, boundsRect: Rect
     ): GlyphMetric {
-        cache[ch]?.let { return it }
-        val s = ch.toString()
-        val adv = paint.measureText(s)
-        paint.getTextBounds(s, 0, 1, boundsRect)
-        val metric = GlyphMetric(
-            advance = adv,
-            visualLeft = boundsRect.left.toFloat(),
-            visualWidth = boundsRect.width().toFloat().coerceAtLeast(paint.textSize * 0.14f)
-        )
-        cache[ch] = metric
+        val single = end - start == 1
+        if (single) cache.single[text[start]]?.let { return it }
+        val glyph = text.substring(start, end)
+        if (!single) cache.clusters[glyph]?.let { return it }
+        val advance = paint.measureText(glyph).coerceAtLeast(0f)
+        paint.getTextBounds(glyph, 0, glyph.length, boundsRect)
+        val metric = GlyphMetric(advance, boundsRect.left.toFloat(),
+            boundsRect.width().toFloat().coerceAtLeast(paint.textSize * .14f))
+        if (single) cache.single[text[start]] = metric else cache.clusters[glyph] = metric
         return metric
+    }
+
+    /** Fast ordinary CJK/Latin path; ICU only for actual multi-unit/combining text. */
+    private fun glyphBoundaries(text: String): IntArray {
+        val complex = text.any { c ->
+            Character.isSurrogate(c) || c == '‍' || when (Character.getType(c)) {
+                Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
+                Character.ENCLOSING_MARK.toInt() -> true
+                else -> false
+            }
+        }
+        if (!complex) return IntArray(text.length) { it + 1 }
+        val ends = IntArray(text.length)
+        val breaker = BreakIterator.getCharacterInstance(Locale.SIMPLIFIED_CHINESE).apply { setText(text) }
+        var start = breaker.first()
+        var end = breaker.next()
+        while (end != BreakIterator.DONE) {
+            if (end > start) ends[start] = end
+            start = end
+            end = breaker.next()
+        }
+        return ends
     }
 
     private fun wrapTextToLines(
         text: String,
         paint: TextPaint,
-        metricCache: HashMap<Char, GlyphMetric>,
+        metricCache: GlyphMetrics,
         maxWidthFirstLine: Float,
         maxWidthNextLine: Float,
         footnotes: Map<Int, InlineFootnote> = emptyMap(),
+        trackingEm: Float,
         checkCancelled: () -> Unit
     ): List<WrappedLine> {
         if (text.isEmpty()) return emptyList()
-
         val n = text.length
         val fontSize = paint.textSize
         val badgeSlotWidth = fontSize * 1.12f
-        val cjkLatinGap = fontSize * 0.14f
+        val cjkLatinGap = fontSize * .14f
+        val trackingPx = fontSize * trackingEm
         val boundsRect = Rect()
-
-        val advances = FloatArray(n)
+        val glyphEnds = glyphBoundaries(text)
+        val headByUnit = IntArray(n)
+        val widths = FloatArray(n)
         val drawOffsets = FloatArray(n)
+        val gapsAfter = FloatArray(n)
 
-        for (i in 0 until n) {
-            // Rapid type/spacing changes cancel the obsolete native glyph workload,
-            // rather than leaving multiple canceled paragraphs saturating the CPU.
-            if ((i and 255) == 0) checkCancelled()
+        var i = 0
+        var nextCancellationCheck = 0
+        while (i < n) {
+            if (i >= nextCancellationCheck) { checkCancelled(); nextCancellationCheck = i + 256 }
+            val end = glyphEnds[i].takeIf { it > i } ?: (i + 1)
             val ch = text[i]
-            val next = if (i < n - 1) text[i + 1] else '\u0000'
-
+            val next = text.getOrNull(end)
+            for (unit in i until end) headByUnit[unit] = i
             if (ch == FOOTNOTE_PLACEHOLDER_CHAR) {
-                advances[i] = badgeSlotWidth
-                drawOffsets[i] = 0f
-                continue
-            }
-
-            val m = measureGlyph(ch, paint, metricCache, boundsRect)
-            var slotW: Float
-            var offsetX: Float
-
-            when {
-                ch in OPEN_PUNCT -> {
-                    slotW = (fontSize * 0.58f).coerceAtLeast(m.visualWidth + fontSize * 0.22f)
-                    offsetX = slotW - fontSize * 0.08f - (m.visualLeft + m.visualWidth)
-                }
-                ch in CLOSE_PUNCT -> {
-                    val nextIsPunct = next != '\u0000' && (next in OPEN_PUNCT || next in CLOSE_PUNCT)
-                    slotW = if (nextIsPunct) {
-                        (fontSize * 0.54f).coerceAtLeast(m.visualWidth + fontSize * 0.24f)
-                    } else {
-                        (fontSize * 0.86f).coerceAtLeast(m.visualWidth + fontSize * 0.30f)
+                widths[i] = badgeSlotWidth
+            } else {
+                val m = measureGlyph(text, i, end, paint, metricCache, boundsRect)
+                when {
+                    ch in OPEN_PUNCT -> {
+                        val slotW = (fontSize * .58f).coerceAtLeast(m.visualWidth + fontSize * .22f)
+                        widths[i] = slotW
+                        drawOffsets[i] = slotW - fontSize * .08f - (m.visualLeft + m.visualWidth)
                     }
-                    offsetX = fontSize * 0.11f - m.visualLeft
-                }
-                else -> {
-                    slotW = m.advance
-                    offsetX = 0f
-                    if (next != '\u0000' && ((isCjk(ch) && isLatinOrDigit(next)) || (isLatinOrDigit(ch) && isCjk(next)))) {
-                        slotW += cjkLatinGap
+                    ch in CLOSE_PUNCT -> {
+                        val nextIsPunct = next != null && (next in OPEN_PUNCT || next in CLOSE_PUNCT)
+                        widths[i] = if (nextIsPunct) (fontSize * .54f).coerceAtLeast(m.visualWidth + fontSize * .24f)
+                            else (fontSize * .86f).coerceAtLeast(m.visualWidth + fontSize * .30f)
+                        drawOffsets[i] = fontSize * .11f - m.visualLeft
                     }
+                    else -> widths[i] = m.advance
+                }
+                if (next != null && next != FOOTNOTE_PLACEHOLDER_CHAR) {
+                    val crossScript = (isCjk(ch) && isLatinOrDigit(next)) || (isLatinOrDigit(ch) && isCjk(next))
+                    val punctPair = (ch in OPEN_PUNCT || ch in CLOSE_PUNCT) &&
+                        (next in OPEN_PUNCT || next in CLOSE_PUNCT)
+                    // Real distance between consecutive *glyphs*. Never add at the
+                    // end of a rendered line, inside a grapheme, or around a badge or
+                    // existing word-space. Preserve close/open punctuation squeeze.
+                    gapsAfter[i] = (if (crossScript) cjkLatinGap else 0f) +
+                        if (ch.isWhitespace() || next.isWhitespace()) 0f
+                        else if (punctPair) trackingPx * .5f else trackingPx
                 }
             }
-            advances[i] = slotW
-            drawOffsets[i] = offsetX
+            for (unit in i + 1 until end) widths[unit] = widths[i]
+            i = end
+        }
+
+        fun previousHead(offset: Int): Int = headByUnit[(offset - 1).coerceAtLeast(0)]
+        fun widthOf(start: Int, end: Int): Float {
+            var h = start
+            var total = 0f
+            while (h < end) {
+                val e = glyphEnds[h].takeIf { it > h } ?: (h + 1)
+                total += widths[h] + if (e < end) gapsAfter[h] else 0f
+                h = e
+            }
+            return total
         }
 
         val lines = mutableListOf<WrappedLine>()
@@ -1081,87 +1182,106 @@ object PageLayoutEngine {
             val maxW = if (lines.isEmpty()) maxWidthFirstLine else maxWidthNextLine
             var w = 0f
             var end = start
-            while (end < n && w + advances[end] <= maxW) {
-                w += advances[end]
-                end++
+            var previous = -1
+            while (end < n) {
+                val candidate = w + widths[end] + if (previous >= 0) gapsAfter[previous] else 0f
+                if (candidate > maxW) break
+                w = candidate
+                previous = end
+                end = glyphEnds[end].takeIf { it > end } ?: end + 1
             }
             if (end == start) {
-                end = (start + 1).coerceAtMost(n)
-                w = advances[start]
+                end = glyphEnds[start].takeIf { it > start } ?: start + 1
             } else if (end < n) {
-                if (isLatinOrDigit(text[end - 1]) && isLatinOrDigit(text[end])) {
-                    var wordStart = end - 1
-                    while (wordStart > start && isLatinOrDigit(text[wordStart - 1])) {
-                        wordStart--
+                var previousGlyph = previousHead(end)
+                if (isLatinOrDigit(text[previousGlyph]) && isLatinOrDigit(text[end])) {
+                    var wordStart = previousGlyph
+                    while (wordStart > start && isLatinOrDigit(text[previousHead(wordStart)])) {
+                        wordStart = previousHead(wordStart)
                     }
-                    if (wordStart > start && (end - wordStart) <= 14) {
-                        end = wordStart
-                    }
+                    if (wordStart > start && end - wordStart <= 14) end = wordStart
                 }
-                if (end < n && text[end] in NO_START_CHARS && end - start > 2) {
-                    val nextCh = text[end]
-                    val slack = maxW - w
-                    if ((nextCh == '，' || nextCh == '。' || nextCh == '、') && slack >= -fontSize * 0.25f) {
-                        end++
-                    } else {
-                        end--
-                    }
+                previousGlyph = previousHead(end)
+                if (end < n && text[end] in NO_START_CHARS && previousGlyph > start) {
+                    val nextEnd = glyphEnds[end].takeIf { it > end } ?: end + 1
+                    val next = text[end]
+                    val extendedWidth = widthOf(start, nextEnd)
+                    if (next in "，。、" && extendedWidth <= maxW + fontSize * .25f) end = nextEnd
+                    else if (previousHead(previousGlyph) > start) end = previousGlyph
                 }
-                while (end - start > 2 && text[end - 1] in NO_END_CHARS) {
-                    end--
+                while (end > start && previousHead(end) > start &&
+                    text[previousHead(end)] in NO_END_CHARS) {
+                    end = previousHead(end)
                 }
             }
 
-            val sliceLen = end - start
-            val sliceText = text.substring(start, end)
-            val sliceWidths = FloatArray(sliceLen)
-            val sliceOffsets = FloatArray(sliceLen)
-            var total = 0f
+            val len = end - start
+            val lineEnds = IntArray(len)
+            val lineWidths = FloatArray(len)
+            val lineOffsets = FloatArray(len)
+            val lineGaps = FloatArray(len)
             val lineBadges = mutableMapOf<Int, InlineFootnote>()
-            for (k in 0 until sliceLen) {
-                val adv = advances[start + k]
-                sliceWidths[k] = adv
-                sliceOffsets[k] = drawOffsets[start + k]
-                total += adv
-                footnotes[start + k]?.let { lineBadges[k] = it }
+            var head = start
+            while (head < end) {
+                val e = glyphEnds[head].takeIf { it > head } ?: head + 1
+                val local = head - start
+                lineEnds[local] = e - start
+                lineWidths[local] = widths[head]
+                lineOffsets[local] = drawOffsets[head]
+                lineGaps[local] = if (e < end) gapsAfter[head] else 0f
+                footnotes[head]?.let { lineBadges[local] = it }
+                head = e
             }
-            lines.add(
-                WrappedLine(
-                    text = sliceText,
-                    widths = sliceWidths,
-                    drawOffsets = sliceOffsets,
-                    totalWidth = total,
-                    startIdx = start,
-                    endIdx = end,
-                    badgesByLocalIdx = lineBadges
-                )
-            )
+            lines.add(WrappedLine(text.substring(start, end), lineWidths, lineOffsets,
+                lineGaps, lineEnds, widthOf(start, end), start, end, lineBadges))
             start = end
         }
         return lines
     }
 
-    private fun buildCharXs(
+    private fun buildPlacement(
         line: WrappedLine,
         paint: TextPaint,
         startX: Float,
         maxWidth: Float,
         justify: Boolean
-    ): FloatArray {
+    ): GlyphPlacement {
         val len = line.text.length
-        val xs = FloatArray(len)
+        val drawXs = FloatArray(len)
+        val slotXs = FloatArray(len)
+        val slotWidths = FloatArray(len)
         val slack = maxWidth - line.totalWidth
-        val extraPerGap = if (justify && len > 1 && slack > 0f && slack < paint.textSize * 3.8f) {
-            slack / (len - 1)
-        } else {
-            0f
+        fun canStretch(head: Int, next: Int): Boolean {
+            if (next >= len) return false
+            val a = line.text[head]
+            val b = line.text[next]
+            if (a == FOOTNOTE_PLACEHOLDER_CHAR || b == FOOTNOTE_PLACEHOLDER_CHAR) return false
+            if (isLatinOrDigit(a) && isLatinOrDigit(b)) return false // no stretched Latin words
+            return a !in OPEN_PUNCT && b !in CLOSE_PUNCT
         }
+        var eligible = 0
+        var head = 0
+        while (head < len) {
+            val next = line.glyphEnds[head]
+            if (canStretch(head, next)) eligible++
+            head = next
+        }
+        val extra = if (justify && eligible > 0 && slack > 0f && slack < paint.textSize * 3.8f)
+            (slack / eligible).coerceAtMost(paint.textSize * .55f) else 0f
         var x = startX
-        for (i in 0 until len) {
-            xs[i] = x + line.drawOffsets[i]
-            x += line.widths[i] + extraPerGap
+        head = 0
+        while (head < len) {
+            val next = line.glyphEnds[head]
+            val slot = line.widths[head]
+            for (unit in head until next) {
+                drawXs[unit] = x + line.drawOffsets[head]
+                slotXs[unit] = x
+                slotWidths[unit] = slot
+            }
+            x += slot + line.gapsAfter[head] + if (canStretch(head, next)) extra else 0f
+            head = next
         }
-        return xs
+        return GlyphPlacement(drawXs, slotXs, slotWidths)
     }
 
     private fun buildBadges(

@@ -10,6 +10,13 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.readingtogether.reader.reader.engine.FooterSlot
+import com.readingtogether.reader.reader.engine.HeaderSlot
+import com.readingtogether.reader.reader.engine.PageNumberMode
+import com.readingtogether.reader.reader.engine.PageTurnMode
+import com.readingtogether.reader.reader.engine.PaperTheme
+import com.readingtogether.reader.reader.engine.QuoteFont
+import com.readingtogether.reader.reader.engine.ReaderFont
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.ui.theme.AccentLamp
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +42,7 @@ data class StoredPrefs(
     val defaultCoreadOn: Boolean = true,
     val isAdmin: Boolean = false,
     val readerFontSizeSp: Float = 18.5f,
+    val readerLetterSpacingEm: Float = 0f,
     val readerLineHeight: Float = 1.9f,
     val readerParagraphSpacingDp: Float = 8f,
     val readerHorizontalMarginDp: Float = 24f,
@@ -44,6 +52,8 @@ data class StoredPrefs(
     val readerCustomFontPath: String? = null,
     val readerCustomFontName: String = "",
     val readerPaperKey: String = "paper",
+    val readerLightPaperKey: String? = null,
+    val readerDarkPaperKey: String? = null,
     val readerCustomBgPath: String? = null,
     val readerCustomBgDarkMode: Boolean = false,
     val readerCustomBgScrimAlpha: Float = 0.28f,
@@ -75,6 +85,46 @@ data class StoredPrefs(
     }
 }
 
+/** Resolve independently remembered paper styles; an old paper key seeds its
+ * matching appearance without pinning the whole reader to a legacy night toggle. */
+internal fun StoredPrefs.toReaderTypographyConfig(): ReaderTypographyConfig {
+    val legacy = PaperTheme.fromKey(readerPaperKey)
+    fun preferred(key: String?, dark: Boolean): PaperTheme =
+        PaperTheme.entries.firstOrNull { it.key == key && it.isDark == dark }
+            ?: legacy.takeIf { it.isDark == dark }
+            ?: if (dark) PaperTheme.INK else PaperTheme.PAPER
+    return ReaderTypographyConfig(
+        fontSizeSp = readerFontSizeSp,
+        letterSpacingEm = readerLetterSpacingEm,
+        lineHeightMultiplier = readerLineHeight,
+        paragraphSpacingDp = readerParagraphSpacingDp,
+        horizontalMarginDp = readerHorizontalMarginDp,
+        verticalMarginDp = readerVerticalMarginDp,
+        font = ReaderFont.fromKey(readerFontKey),
+        quoteFont = QuoteFont.fromKey(readerQuoteFontKey),
+        customFontPath = readerCustomFontPath,
+        customFontName = readerCustomFontName,
+        paper = legacy,
+        lightPaper = preferred(readerLightPaperKey, false),
+        darkPaper = preferred(readerDarkPaperKey, true),
+        customBgImagePath = readerCustomBgPath,
+        customBgDarkMode = readerCustomBgDarkMode,
+        customBgScrimAlpha = readerCustomBgScrimAlpha,
+        turnMode = PageTurnMode.fromKey(readerTurnMode),
+        showHeader = readerShowHeader,
+        headerLeft = HeaderSlot.fromKey(readerHeaderLeft, HeaderSlot.CHAPTER),
+        headerRight = HeaderSlot.fromKey(readerHeaderRight, HeaderSlot.BOOK),
+        showFooter = readerShowFooter,
+        footerLeft = FooterSlot.fromKey(readerFooterLeft, FooterSlot.PERCENT),
+        footerCenter = FooterSlot.fromKey(readerFooterCenter, FooterSlot.PAGE),
+        footerRight = FooterSlot.fromKey(readerFooterRight, FooterSlot.TIME),
+        pageNumberMode = PageNumberMode.fromKey(readerPageNumberMode)
+    )
+}
+
+private fun validReaderLetterSpacing(value: Float): Float =
+    if (value.isFinite()) value.coerceIn(0f, .24f) else 0f
+
 class AppPreferences internal constructor(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.dengyeDataStore)
 
@@ -95,6 +145,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val COREAD_ON = booleanPreferencesKey("default_coread_on")
         val IS_ADMIN = booleanPreferencesKey("is_admin")
         val READER_FONT_SIZE = floatPreferencesKey("reader_font_size_sp")
+        val READER_LETTER_SPACING = floatPreferencesKey("reader_letter_spacing_em")
         val READER_LINE_HEIGHT = floatPreferencesKey("reader_line_height")
         val READER_PARA_SPACING = floatPreferencesKey("reader_para_spacing_dp")
         val READER_H_MARGIN = floatPreferencesKey("reader_h_margin_dp")
@@ -104,6 +155,8 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val READER_CUSTOM_FONT_PATH = stringPreferencesKey("reader_custom_font_path")
         val READER_CUSTOM_FONT_NAME = stringPreferencesKey("reader_custom_font_name")
         val READER_PAPER_KEY = stringPreferencesKey("reader_paper_key")
+        val READER_LIGHT_PAPER = stringPreferencesKey("reader_light_paper_key")
+        val READER_DARK_PAPER = stringPreferencesKey("reader_dark_paper_key")
         val READER_CUSTOM_BG_PATH = stringPreferencesKey("reader_custom_bg_path")
         val READER_CUSTOM_BG_DARK = booleanPreferencesKey("reader_custom_bg_dark")
         val READER_CUSTOM_BG_SCRIM = floatPreferencesKey("reader_custom_bg_scrim")
@@ -177,6 +230,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             defaultCoreadOn = p[Keys.COREAD_ON] ?: true,
             isAdmin = p[Keys.IS_ADMIN] ?: false,
             readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18.5f).coerceIn(12f, 32f),
+            readerLetterSpacingEm = validReaderLetterSpacing(p[Keys.READER_LETTER_SPACING] ?: 0f),
             readerLineHeight = (p[Keys.READER_LINE_HEIGHT] ?: 1.9f).coerceIn(1.2f, 2.8f),
             readerParagraphSpacingDp = (p[Keys.READER_PARA_SPACING] ?: 8f).coerceIn(0f, 24f),
             readerHorizontalMarginDp = (p[Keys.READER_H_MARGIN] ?: 24f).coerceIn(8f, 56f),
@@ -186,6 +240,8 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             readerCustomFontPath = p[Keys.READER_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() },
             readerCustomFontName = p[Keys.READER_CUSTOM_FONT_NAME].orEmpty(),
             readerPaperKey = p[Keys.READER_PAPER_KEY] ?: "paper",
+            readerLightPaperKey = p[Keys.READER_LIGHT_PAPER],
+            readerDarkPaperKey = p[Keys.READER_DARK_PAPER],
             readerCustomBgPath = p[Keys.READER_CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
             readerCustomBgDarkMode = p[Keys.READER_CUSTOM_BG_DARK] ?: false,
             readerCustomBgScrimAlpha = (p[Keys.READER_CUSTOM_BG_SCRIM] ?: 0.28f).coerceIn(0.05f, 0.85f),
@@ -299,6 +355,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
     suspend fun saveReaderTypography(config: ReaderTypographyConfig) {
         dataStore.edit {
             it[Keys.READER_FONT_SIZE] = config.fontSizeSp.coerceIn(12f, 32f)
+            it[Keys.READER_LETTER_SPACING] = validReaderLetterSpacing(config.letterSpacingEm)
             it[Keys.READER_LINE_HEIGHT] = config.lineHeightMultiplier.coerceIn(1.2f, 2.8f)
             it[Keys.READER_PARA_SPACING] = config.paragraphSpacingDp.coerceIn(0f, 24f)
             it[Keys.READER_H_MARGIN] = config.horizontalMarginDp.coerceIn(8f, 56f)
@@ -307,7 +364,10 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it[Keys.READER_QUOTE_FONT_KEY] = config.quoteFont.key
             if (config.customFontPath != null) it[Keys.READER_CUSTOM_FONT_PATH] = config.customFontPath else it.remove(Keys.READER_CUSTOM_FONT_PATH)
             it[Keys.READER_CUSTOM_FONT_NAME] = config.customFontName
+            // Persist preferences, not the transient resolved device brightness.
             it[Keys.READER_PAPER_KEY] = config.paper.key
+            it[Keys.READER_LIGHT_PAPER] = config.lightPaper.takeUnless { it.isDark }?.key ?: PaperTheme.PAPER.key
+            it[Keys.READER_DARK_PAPER] = config.darkPaper.takeIf { it.isDark }?.key ?: PaperTheme.INK.key
             if (config.customBgImagePath != null) it[Keys.READER_CUSTOM_BG_PATH] = config.customBgImagePath else it.remove(Keys.READER_CUSTOM_BG_PATH)
             it[Keys.READER_CUSTOM_BG_DARK] = config.customBgDarkMode
             it[Keys.READER_CUSTOM_BG_SCRIM] = config.customBgScrimAlpha
