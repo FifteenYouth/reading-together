@@ -188,34 +188,10 @@ function Get-OrCreateDraftRelease {
 }
 
 function Upload-ReleaseAssets {
-    param([string]$RepoName, [int64]$ReleaseId, [string]$StageDir)
-    $rel = Invoke-NativeQuiet "gh" @("api", "repos/$RepoName/releases/$ReleaseId") | ConvertFrom-Json
-    foreach ($name in @($AssetApk, $AssetJson, $AssetSha)) {
-        $old = @($rel.assets | Where-Object { $_.name -eq $name })
-        foreach ($a in $old) {
-            Invoke-NativeQuiet "gh" @("api", "--method", "DELETE", "repos/$RepoName/releases/assets/$($a.id)") | Out-Null
-        }
-        $file = Join-Path $StageDir $name
-        Write-Host "[release] 上传 $name（$((Get-Item $file).Length) 字节）" -ForegroundColor Cyan
-        $escaped = [uri]::EscapeDataString($name)
-        # 用二进制标准输入流上传，避免 gh --input 在某些路径下的编码差异，并保持原文件名
-        $uploadUrl = "https://uploads.github.com/repos/$RepoName/releases/$ReleaseId/assets?name=$escaped"
-        $psi = [System.Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName = "gh"
-        $psi.Arguments = "api `"$uploadUrl`" -X POST -H `"Content-Type: application/octet-stream`" --input -"
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $fs = [System.IO.File]::OpenRead($file)
-        try { $fs.CopyTo($proc.StandardInput.BaseStream) } finally { $fs.Dispose() }
-        $proc.StandardInput.Close()
-        $out = $proc.StandardOutput.ReadToEnd()
-        $err = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
-        if ($proc.ExitCode -ne 0) { throw "上传 $name 失败：$err`n$out" }
-    }
+    param([string]$RepoName, [int64]$ReleaseId, [string]$StageDir, [string]$TagName)
+    $files = @($AssetApk, $AssetJson, $AssetSha) | ForEach-Object { Join-Path $StageDir $_ }
+    foreach ($f in $files) { Write-Host "[release] 上传 $(Split-Path $f -Leaf)（$((Get-Item $f).Length) 字节）" -ForegroundColor Cyan }
+    Invoke-Native "gh" (@("release", "upload", $TagName) + $files + @("--repo", $RepoName, "--clobber")) | Out-Host
 }
 
 function Assert-RemoteAssetsMatch {
@@ -446,7 +422,7 @@ try {
     if (-not (Test-Path -LiteralPath $NotesFile)) { throw "发布说明文件不存在：$NotesFile" }
 
     $draft = Get-OrCreateDraftRelease -RepoName $Repo -TagName $tag -TargetSha $releaseSha -RelTitle $Title -NotesPath (Resolve-Path -LiteralPath $NotesFile).Path
-    Upload-ReleaseAssets -RepoName $Repo -ReleaseId $draft.id -StageDir $stageDir
+    Upload-ReleaseAssets -RepoName $Repo -ReleaseId $draft.id -StageDir $stageDir -TagName $tag
     Assert-RemoteAssetsMatch -RepoName $Repo -ReleaseId $draft.id -StageDir $stageDir
 
     Write-Host ""
