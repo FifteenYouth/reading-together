@@ -20,7 +20,7 @@ if (-not $apk) {
     exit 1
 }
 
-Write-Host "[灯页] 正在检测已连接的安卓手机..." -ForegroundColor Cyan
+Write-Host "[Verso] 正在检测已连接的安卓手机..." -ForegroundColor Cyan
 $lines = & $adb devices
 $serial = $lines | ForEach-Object {
     if ($_ -match "^(\S+)\s+device$") { $Matches[1] }
@@ -34,8 +34,8 @@ if (-not $serial) {
     exit 1
 }
 
-Write-Host "[灯页] 已识别真机：$serial" -ForegroundColor Green
-Write-Host "[灯页] 正在推送最新 APK：$apk（编译于 $($apkItem.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))）" -ForegroundColor Cyan
+Write-Host "[Verso] 已识别真机：$serial" -ForegroundColor Green
+Write-Host "[Verso] 正在推送最新 APK：$apk（编译于 $($apkItem.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))）" -ForegroundColor Cyan
 Write-Host "       （如手机屏幕弹出确认框，请保持亮屏并点击「继续安装」）" -ForegroundColor Yellow
 
 & $adb -s $serial install -r -t -d $apk
@@ -44,7 +44,7 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[灯页] 安装成功，正在自动启动..." -ForegroundColor Green
+Write-Host "[Verso] 安装成功，正在自动启动..." -ForegroundColor Green
 # AGP writes the actual package ID beside each variant APK. Do not open the user's
 # production library after installing a separately signed, isolated acceptance build.
 $manifest = Join-Path $apkItem.DirectoryName "output-metadata.json"
@@ -57,4 +57,4 @@ if (Test-Path -LiteralPath $manifest) {
 }
 & $adb -s $serial shell am start -n "$appId/com.readingtogether.reader.MainActivity" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Could not launch $appId" }
-Write-Host "[完成] 已在手机上拉起「灯页」！返回桌面即可查看新图标。" -ForegroundColor Green
+Write-Host "[完成] 已在手机上拉起「Verso」！返回桌面即可查看新图标。" -ForegroundColor Green

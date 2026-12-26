@@ -446,7 +446,7 @@ class LocalBookRepository(private val context: Context) {
     }
 
     private fun inspectBook(file: File, ext: String, displayName: String): ImportedBookMeta {
-        val fallbackTitle = displayName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "未命名书籍" }
+        val fallbackTitle = displayName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.').ifBlank { "未命名书籍" }
         return if (ext == "txt") TxtParser.inspectMeta(file, fallbackTitle).getOrThrow()
         else EpubParser.inspectMeta(file, fallbackTitle).getOrThrow()
     }

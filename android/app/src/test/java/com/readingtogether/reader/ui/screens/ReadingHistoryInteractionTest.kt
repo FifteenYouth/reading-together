@@ -149,7 +149,7 @@ class ReadingHistoryInteractionTest {
             useUnmergedTree = true).assertIsDisplayed()
         ui.onNode(hasText("15 分钟") and hasAnyAncestor(hasTestTag("history-book-2026-12-24-known-book")),
             useUnmergedTree = true).assertIsDisplayed()
-        ui.onNodeWithText("灯页 10 分钟 · 微信读书 5 分钟").assertIsDisplayed()
+        ui.onNodeWithText("本机 10 分钟 · 微信读书 5 分钟").assertIsDisplayed()
         reviewFrame("33-reading-history-light")
         ui.runOnIdle { dark = true }
         reviewFrame("34-reading-history-dark")

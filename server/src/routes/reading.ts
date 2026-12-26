@@ -393,12 +393,37 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
       ? (body.wereadDailyMap as Record<string, unknown>)
       : null;
 
+  const edition = asTrimmedString(body.wereadBookId);
+  const switching = body.switchEdition === true;
+  if (switching && (!edition || !wereadDailyRaw)) {
+    throw new HttpError(400, "invalid_edition", "缺少要切换的版本或记录");
+  }
   withTransaction(ctx.db, () => {
     if (readerDelta > 0 || totalWeRead !== null || wereadDailyRaw !== null) {
       ctx.db.prepare(`INSERT INTO reading_history_book_metadata(user_id,book_id,title,author,weread_book_id)
         SELECT ?,id,title,author,weread_book_id FROM books WHERE id=?
         ON CONFLICT(user_id,book_id) DO UPDATE SET title=excluded.title,author=excluded.author,
           weread_book_id=COALESCE(reading_history_book_metadata.weread_book_id,excluded.weread_book_id)`).run(auth.user.id,bookId);
+    }
+    const affectedDates = new Set<string>();
+    if (switching) {
+      // Only the authenticated reader's import changes. Never edit the shared catalogue.
+      const args = [auth.user.id, bookId] as const;
+      const oldDays = ctx.db.prepare("SELECT date_key,weread_seconds FROM weread_book_daily WHERE user_id=? AND book_id=?")
+        .all(...args) as unknown as { date_key: string; weread_seconds: number }[];
+      const subtract = ctx.db.prepare(`UPDATE daily_reading_stats SET weread_seconds=MAX(0,weread_seconds-?)
+        WHERE user_id=? AND date_key=?`);
+      for (const row of oldDays) {
+        subtract.run(row.weread_seconds, auth.user.id, row.date_key);
+        affectedDates.add(row.date_key);
+      }
+      ctx.db.prepare("DELETE FROM weread_book_daily WHERE user_id=? AND book_id=?").run(...args);
+      ctx.db.prepare("UPDATE book_reading_stats SET weread_seconds=0 WHERE user_id=? AND book_id=?").run(...args);
+      ctx.db.prepare("UPDATE user_books SET weread_progress=0,weread_chapter_title=NULL,weread_sync_at=NULL WHERE user_id=? AND book_id=?").run(...args);
+    }
+    if (edition && (totalWeRead !== null || wereadDailyRaw !== null)) {
+      ctx.db.prepare("UPDATE reading_history_book_metadata SET weread_book_id=? WHERE user_id=? AND book_id=?")
+        .run(edition, auth.user.id, bookId);
     }
     if (readerDelta > 0) {
       ctx.db.prepare(`INSERT INTO reader_book_daily(user_id,book_id,date_key,reader_seconds,updated_at)
@@ -439,7 +464,6 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
     }
 
     if (wereadDailyRaw) {
-      const affectedDates = new Set<string>();
       const upsertDailyBook = ctx.db.prepare(
         `INSERT INTO weread_book_daily (user_id, book_id, date_key, weread_seconds, updated_at)
          VALUES (?, ?, ?, ?, ?)
@@ -488,11 +512,14 @@ export function handleGetBookReadingStats(ctx: RouteContext): void {
   const auth = requireAuth(ctx);
   const bookId = ctx.params.id ?? "";
   ensureBookExists(ctx, bookId);
-  const row = ctx.db.prepare(`SELECT reader_seconds, weread_seconds FROM book_reading_stats
-    WHERE user_id = ? AND book_id = ?`).get(auth.user.id, bookId) as { reader_seconds: number; weread_seconds: number } | undefined;
+  const row = ctx.db.prepare(`SELECT s.reader_seconds, s.weread_seconds, m.weread_book_id FROM book_reading_stats s
+    LEFT JOIN reading_history_book_metadata m ON m.user_id=s.user_id AND m.book_id=s.book_id
+    WHERE s.user_id = ? AND s.book_id = ?`).get(auth.user.id, bookId) as
+      { reader_seconds: number; weread_seconds: number; weread_book_id: string | null } | undefined;
   sendJson(ctx.res, 200, {
     readerSeconds: Math.max(0, row?.reader_seconds ?? 0),
     wereadSeconds: Math.max(0, row?.weread_seconds ?? 0),
+    wereadBookId: row?.weread_book_id || undefined,
   }, ctx.config);
 }
 
@@ -519,9 +546,10 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
 
   // Exact per-book counters for this authenticated account, including books moved off
   // the shelf. The client additionally knows its own hidden/locally changed membership.
-  const bookTimes = ctx.db.prepare(`SELECT s.book_id, s.reader_seconds, s.weread_seconds, b.weread_book_id,
+  const bookTimes = ctx.db.prepare(`SELECT s.book_id, s.reader_seconds, s.weread_seconds, COALESCE(m.weread_book_id,b.weread_book_id) AS weread_book_id,
       CASE WHEN ub.in_shelf != 0 THEN 1 ELSE 0 END AS in_shelf
     FROM book_reading_stats s JOIN books b ON b.id = s.book_id
+    LEFT JOIN reading_history_book_metadata m ON m.user_id=s.user_id AND m.book_id=s.book_id
     LEFT JOIN user_books ub ON ub.user_id = s.user_id AND ub.book_id = s.book_id
     WHERE s.user_id = ?`).all(auth.user.id) as unknown as {
       book_id: string; reader_seconds: number; weread_seconds: number; weread_book_id: string | null; in_shelf: number;
@@ -630,7 +658,7 @@ export async function handleGetProfileStats(ctx: RouteContext): Promise<void> {
         heatmapLevels,
         // Read-time map is additive to the existing API. No other user's records are returned.
         bookTimes: bookTimes.map(row => ({ bookId: row.book_id, readerSeconds: Math.max(0, row.reader_seconds),
-          wereadSeconds: Math.max(0, row.weread_seconds) })),
+          wereadSeconds: Math.max(0, row.weread_seconds), wereadBookId: row.weread_book_id || undefined })),
         heatmapHistory: "all-history",
         dailyTotals,
         dailyBookTimes,

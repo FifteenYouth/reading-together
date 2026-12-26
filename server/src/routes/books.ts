@@ -39,6 +39,7 @@ interface BookRow {
 }
 
 interface UserBookRow {
+  personal_edition?: string | null;
   book_id: string;
   in_shelf: number;
   current_chapter: number;
@@ -64,7 +65,7 @@ function serializeBook(row: BookRow, ub: UserBookRow | undefined, coreadCount: n
     format: row.format,
     chapterCount: row.chapter_count,
     coreadFeatured: row.coread_featured !== 0,
-    wereadBookId: row.weread_book_id,
+    wereadBookId: ub?.personal_edition ?? row.weread_book_id,
     hasFile: Boolean(row.file_name),
     fileSize: row.file_size,
     fileSha256: row.file_sha256,
@@ -84,6 +85,12 @@ function serializeBook(row: BookRow, ub: UserBookRow | undefined, coreadCount: n
   };
 }
 
+// Keep the public catalogue unchanged. A fresh install must recover this
+// reader's own edition alongside their progress, even for a shared book.
+const personalBooks = `SELECT u.*, m.weread_book_id AS personal_edition
+  FROM user_books u LEFT JOIN reading_history_book_metadata m
+  ON m.user_id=u.user_id AND m.book_id=u.book_id WHERE u.user_id=?`;
+
 export async function handleListBooks(ctx: RouteContext): Promise<void> {
   const auth = requireAuth(ctx);
   const category = (ctx.url.searchParams.get("category") ?? "").trim();
@@ -95,7 +102,7 @@ export async function handleListBooks(ctx: RouteContext): Promise<void> {
     .all() as unknown as BookRow[];
 
   const ubRows = ctx.db
-    .prepare("SELECT * FROM user_books WHERE user_id = ?")
+    .prepare(personalBooks)
     .all(auth.user.id) as unknown as UserBookRow[];
   const ubMap = new Map(ubRows.map((u) => [u.book_id, u]));
 
@@ -126,7 +133,7 @@ export async function handleGetBookDetail(ctx: RouteContext): Promise<void> {
   if (!row) throw new HttpError(404, "not_found", "未找到该书籍");
 
   const ub = ctx.db
-    .prepare("SELECT * FROM user_books WHERE user_id = ? AND book_id = ?")
+    .prepare(personalBooks + " AND u.book_id=?")
     .get(auth.user.id, bookId) as UserBookRow | undefined;
 
   const crCountRow = ctx.db
@@ -314,7 +321,7 @@ export async function handleCreateBook(ctx: RouteContext): Promise<void> {
 
   const created = ctx.db.prepare("SELECT * FROM books WHERE id = ?").get(bookId) as BookRow;
   const ub = ctx.db
-    .prepare("SELECT * FROM user_books WHERE user_id = ? AND book_id = ?")
+    .prepare(personalBooks + " AND u.book_id=?")
     .get(auth.user.id, bookId) as UserBookRow | undefined;
 
   sendJson(ctx.res, 201, { book: serializeBook(created, ub, 0) }, ctx.config);
@@ -388,7 +395,7 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
 
   const updated = ctx.db.prepare("SELECT * FROM books WHERE id = ?").get(bookId) as BookRow;
   const ub = ctx.db
-    .prepare("SELECT * FROM user_books WHERE user_id = ? AND book_id = ?")
+    .prepare(personalBooks + " AND u.book_id=?")
     .get(auth.user.id, bookId) as UserBookRow | undefined;
   const crCnt = ctx.db
     .prepare("SELECT COUNT(*) AS cnt FROM coread_annotations WHERE book_id = ?")

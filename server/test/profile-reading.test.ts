@@ -94,5 +94,17 @@ test("Profile imported WeRead time follows actual shelf membership, never global
     assert.equal(s.bookTimes.find((r: any) => r.bookId === linkedTwo).wereadSeconds, 75);
     await mark(a, linkedTwo, false); assert.equal((await stats(a)).wereadSeconds, 142);
     await mark(a, linkedOne, false); assert.equal((await stats(a)).wereadSeconds, 100);
+    const replace = { bookId: one, wereadBookId: "chosen-version", switchEdition: true,
+      totalWeReadSeconds: 35, wereadDailyMap: { [day]: 20 } };
+    for (let n = 0; n < 2; n++) {
+      assert.equal((await request("POST", "/api/stats/reading", a, replace)).status, 200);
+      assert.deepEqual((await request("GET", `/api/books/${one}/reading-stats`, a)).data,
+        { readerSeconds: 45, wereadSeconds: 35, wereadBookId: "chosen-version" });
+      assert.equal((await stats(a)).wereadSeconds, 35);
+      const books = (await request("GET", "/api/books", a)).data.books;
+      assert.equal(books.find((book: any) => book.id === one).wereadBookId, "chosen-version");
+      assert.notEqual((await request("GET", `/api/books/${one}`, b)).data.book.wereadBookId, "chosen-version");
+      assert.equal((await stats(b)).wereadSeconds, 7000);
+    }
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });

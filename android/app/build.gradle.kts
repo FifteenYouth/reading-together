@@ -51,8 +51,8 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 9
-        versionName = "0.2.7"
+        versionCode = 10
+        versionName = "0.2.8"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -129,6 +129,8 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "1250m"
+            // Windows defaults to a legacy SQLite without the UPSERT syntax used by the app.
+            it.systemProperty("robolectric.sqliteMode", "NATIVE")
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
             // The workflow verifies exact preinstrumented SDK bytes first; no
             // per-test Maven resolver storm or network lookup during tests.

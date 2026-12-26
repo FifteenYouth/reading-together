@@ -43,6 +43,19 @@ import kotlin.math.roundToInt
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ReaderNativeRenderTest {
+    @Test fun optionalLocalEpubRetainsEveryExpectedBadgeThroughNativePagination() {
+        val path = System.getenv("VERSO_TEST_EPUB") ?: return
+        val expected = requireNotNull(System.getenv("VERSO_EXPECTED_NOTES")).toInt()
+        val doc = EpubParser.parseDocument("fixture", File(path)).getOrThrow()
+        val context = RuntimeEnvironment.getApplication()
+        val badges = doc.chapters.flatMap { chapter ->
+            PageLayoutEngine.paginateChapter(doc.bookId, chapter, 936f, 1900f, 3f, 3f,
+                ReaderTypographyConfig(), context, 72f).flatMap { it.footnotes }
+        }
+        assertEquals(expected, badges.size)
+        assertTrue(badges.all { it.content.isNotBlank() && it.hitRect.contains(it.centerX, it.centerY) })
+    }
+
     @Test fun illustrationCacheDropsOlderUnneededImagesWithoutRecyclingActiveCanvases() {
         val old = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
         val adjacent = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
@@ -414,6 +427,8 @@ class ReaderNativeRenderTest {
                 entry("META-INF/container.xml", """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""")
                 entry("content.opf", """<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Native EPUB</dc:title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>""")
                 entry("one.xhtml", "<html><body><h1>Reading test</h1><blockquote><p>引言：书页的灯。</p></blockquote>" +
+                    """<p>行内<sup><small id="ret"><a href="#filepos1">[1]</a></small></sup>注释</p>
+                    <p id="filepos1"><a href="#ret">[1]</a>气泡正文</p>""" +
                     (1..45).joinToString("") { "<p>纸上有字，也有光。A book is open, paragraph $it.</p>" } + "</body></html>")
             }
             val doc = EpubParser.parseDocument(source.name, source).getOrThrow()
@@ -429,6 +444,9 @@ class ReaderNativeRenderTest {
             }
             assertNull(PageLayoutEngine.getCachedPages(doc.bookId, chapter.index, 936f, 1900f, config, 3f, 3f, 72f))
             val pages = PageLayoutEngine.paginateChapter(doc.bookId, chapter, 936f, 1900f, 3f, 3f, config, context, 72f)
+            val badge = pages.flatMap { it.footnotes }.single()
+            assertEquals("气泡正文", badge.content)
+            assertTrue(badge.hitRect.contains(badge.centerX, badge.centerY))
             assertTrue("Actual text must paginate to multiple pages", pages.size > 1)
             val estimatedBytes = PageLayoutEngine.retainedLayoutBytes(pages)
             assertTrue("Glyph coordinate arrays and text must contribute to retained-byte estimate",

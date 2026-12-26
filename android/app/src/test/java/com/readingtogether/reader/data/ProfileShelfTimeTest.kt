@@ -118,7 +118,9 @@ class ProfileShelfTimeTest {
             assertEquals(900L, vm.uiState.value.profileStats.wereadSeconds)
             val owner = readingStatsOwnerKey(server.url, "alice")!!
             until("Offline changed membership must be durably persisted") {
-                runBlocking {
+                // AtomicFile.openRead can restore the backup during an API 28 write.
+                // Do not race a second repository against queued membership saves.
+                !vm.previewLocalWritesPending() && runBlocking {
                     val snap = LocalBookRepository(app).loadCloudShelfSnapshot(owner)
                     snap.books.any { it.id == "bk-current" && it.inShelf } &&
                         snap.books.any { it.id == "bk-outside" && !it.inShelf } &&
@@ -202,13 +204,17 @@ class ProfileShelfTimeTest {
         val server = LoopbackJsonServer { req ->
             val endpoint = JSONObject(req.body.decodeToString()).getString("api_name")
             200 to when (endpoint) {
-                "/book/getprogress" -> if (mode.get() == "missingTime") """{"book":{"progress":30}}"""
+                "/book/getprogress" -> if (mode.get() == "switch") """{"book":{"progress":17,"readingTime":240}}"""
+                    else if (mode.get() == "missingTime") """{"book":{"progress":30}}"""
                     else """{"book":{"progress":35,"readingTime":800}}"""
-                "/book/readinfo" -> if (mode.get() == "missingTime")
+                "/book/readinfo" -> if (mode.get() == "switch") """{"readingTime":240,"underlineCount":1,"reviewCount":0}"""
+                    else if (mode.get() == "missingTime")
                     """{"readDetail":{"data":[{"readDate":1700000000,"readTime":9000}]}}"""
                     else """{"readDetail":{"totalReadingTime":800,"data":[]}}"""
-                "/book/bookmarklist" -> """{"updated":[]}"""
-                "/review/list/mine" -> "{}" // Missing list is not confirmed empty.
+                "/book/bookmarklist" -> if (mode.get() == "switch")
+                    """{"updated":[{"bookmarkId":"new","bookId":"another-edition","chapterUid":1,"markText":"实际测试正文","range":"0-6","type":1}]}"""
+                    else """{"updated":[]}"""
+                "/review/list/mine" -> if (mode.get() == "switch") """{"totalCount":0,"hasMore":0,"reviews":[]}""" else "{}" // Missing list is not confirmed empty.
                 "/shelf/sync" -> """{"books":[{"bookId":"another-edition","title":"导入测试","author":"作者"}]}"""
                 else -> "{}"
             }
@@ -254,6 +260,39 @@ class ProfileShelfTimeTest {
             }
             assertEquals("verified-edition", vm.uiState.value.books.single { it.id == book.id }.wereadBookId)
             assertEquals(800L, vm.uiState.value.profileStats.wereadSeconds)
+            vm.importWeReadRecordForBook("another-edition", 0, "verified-edition")
+            until("Incomplete replacement keeps the original notes") {
+                vm.uiState.value.importingWeReadId == null && vm.uiState.value.wereadImportError?.contains("未完整") == true
+            }
+            assertEquals(listOf("verified-note"), runBlocking { repo.getAnnotationsForBook(book.id).map { it.id } })
+            runBlocking { repo.upsertAnnotation(annotation.copy(id = "mine", source = "LOCAL")) }
+            mode.set("switch")
+            vm.importWeReadRecordForBook("another-edition", 0, "verified-edition")
+            until("Confirmed edition replaces even a higher old verified total") {
+                vm.uiState.value.importingWeReadId == null && vm.uiState.value.profileStats.wereadSeconds == 240L
+            }
+            assertEquals("another-edition", vm.uiState.value.books.single { it.id == book.id }.wereadBookId)
+            val notes = runBlocking { repo.getAnnotationsForBook(book.id) }
+            assertEquals("实际测试正文", notes.single { it.isFromWeRead }.quoteText)
+            assertTrue(notes.any { it.id == "mine" })
+            assertEquals(240L, runBlocking { repo.loadBookReadingStatSummary(book.id).bookWeReadSeconds })
+            val owner = readingStatsOwnerKey("https://example.invalid", "alice")!!
+            val other = readingStatsOwnerKey("https://example.invalid", "bob")!!
+            val public = book.copy(id = "public", isRemoteBook = true, isPrivateImport = false)
+            runBlocking {
+                repo.recordReadingSeconds(public.id, 45, owner)
+                repo.upsertWeReadBookStats(public.id, 5700, mapOf(readingDateKey() to 700L), owner)
+                repo.upsertWeReadBookStats(public.id, 90, emptyMap(), other)
+                repo.switchWeReadEdition(public, owner, "another-edition", 240, mapOf(readingDateKey() to 60L), emptyList())
+                repo.cacheVerifiedCloudBookTimes(owner, mapOf(public.id to BookReadingTime(600, 5700)))
+                val result = repo.loadBookReadingStatSummary(public.id, owner)
+                assertEquals(45L, result.deviceSeconds)
+                assertEquals(240L, result.bookWeReadSeconds)
+                assertEquals(60L, result.last7Days.last().wereadSeconds)
+                assertEquals(90L, repo.loadBookReadingStatSummary(public.id, other).bookWeReadSeconds)
+                repo.cacheVerifiedCloudBookTimes(owner, mapOf(public.id to BookReadingTime(600, 300, "another-edition")))
+                assertEquals(300L, repo.loadBookReadingStatSummary(public.id, owner).bookWeReadSeconds)
+            }
         } finally {
             vm.viewModelScope.cancel()
             runBlocking { prefs.clearWeReadConfig(); prefs.clearAuthSession() }

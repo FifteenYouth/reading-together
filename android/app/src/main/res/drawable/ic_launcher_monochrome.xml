@@ -3,7 +3,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Vreso 三层等距折页剪影：后层背板 + 中央磨砂折射缝 + 前层面板 -->
+    <!-- Verso 三层等距折页剪影：后层背板 + 中央磨砂折射缝 + 前层面板 -->
     <path
         android:fillColor="#FF000000"
         android:pathData="M33.6,37.8 L48.2,30.9 L48.2,68.8 L33.6,75.8 Z" />

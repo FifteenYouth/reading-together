@@ -36,7 +36,7 @@ internal fun editorialBooks(context: android.content.Context): List<BookItem> = 
     val textColor = paint.color
     paint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     paint.textSize = 12f
-    canvas.drawText("VRESO · FICTION", 12f, 22f, paint)
+    canvas.drawText("VERSO · FICTION", 12f, 22f, paint)
     paint.textSize = 26f
     paint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
     title.chunked(5).forEachIndexed { line, text -> canvas.drawText(text, 12f, 67f + line * 33f, paint) }

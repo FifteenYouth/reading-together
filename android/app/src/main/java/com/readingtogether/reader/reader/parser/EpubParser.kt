@@ -53,6 +53,7 @@ object EpubParser {
     private val CSS_CLASS_TOKEN_REGEX = Regex("\\.([a-zA-Z0-9_-]+)")
     private val FOOTNOTE_PREFIX_CLEAN = Regex("^\\s*(?:\\[\\s*\\d+\\s*]|\\(\\s*\\d+\\s*\\)|\\d+[.、)）]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳*†‡]+|注\\s*[:：]?)\\s*")
     private val BACK_LINK_CLEAN = Regex("[↩↑▲⤴]|\\[(?:返回|回正文|back)]|返回正文", RegexOption.IGNORE_CASE)
+    private val NOTE_MARKER = Regex("^\\[?\\d+\\]?$|^[①②③④⑤⑥⑦⑧⑨⑩*†‡]+$")
     private val ATTR_PREFIX_REGEX = Regex("^\\s*(?:——|──|—{1,2}|--)")
 
     private val BLOCK_CONTAINER_TAGS = setOf(
@@ -480,8 +481,9 @@ object EpubParser {
             definitionNodes.forEach { it.remove() }
             referencedIds.forEach { id ->
                 doc.getElementById(id)?.let { target ->
-                    if (target.text().length < 800 && target.select("p").size <= 4) {
-                        localFootnotes.putIfAbsent(id, cleanFootnoteText(target.text()))
+                    val content = cleanFootnoteText(target.text())
+                    if (content.isNotEmpty() && target.text().length < 800 && target.select("p").size <= 4) {
+                        localFootnotes.putIfAbsent(id, content)
                         target.remove()
                     }
                 }
@@ -873,9 +875,9 @@ object EpubParser {
                     val trimmed = text.trim()
                     if (trimmed.isNotEmpty()) {
                         when {
-                            childIsRight && trimmed.length <= 80 -> out.add(ReaderBlock.AttributionBlock(trimmed))
+                            footnotes.isEmpty() && childIsRight && trimmed.length <= 80 -> out.add(ReaderBlock.AttributionBlock(trimmed))
                             childIsQuote -> {
-                                if (ATTR_PREFIX_REGEX.containsMatchIn(trimmed) && trimmed.length <= 64) {
+                                if (footnotes.isEmpty() && ATTR_PREFIX_REGEX.containsMatchIn(trimmed) && trimmed.length <= 64) {
                                     out.add(ReaderBlock.AttributionBlock(trimmed))
                                 } else {
                                     out.add(ReaderBlock.QuoteBlock(trimmed, footnotes))
@@ -898,9 +900,9 @@ object EpubParser {
                         val trimmed = text.trim()
                         if (trimmed.isNotEmpty()) {
                             when {
-                                childIsRight && trimmed.length <= 80 -> out.add(ReaderBlock.AttributionBlock(trimmed))
+                                footnotes.isEmpty() && childIsRight && trimmed.length <= 80 -> out.add(ReaderBlock.AttributionBlock(trimmed))
                                 childIsQuote -> {
-                                    if (ATTR_PREFIX_REGEX.containsMatchIn(trimmed) && trimmed.length <= 64) {
+                                    if (footnotes.isEmpty() && ATTR_PREFIX_REGEX.containsMatchIn(trimmed) && trimmed.length <= 64) {
                                         out.add(ReaderBlock.AttributionBlock(trimmed))
                                     } else {
                                         out.add(ReaderBlock.QuoteBlock(trimmed, footnotes))
@@ -1037,7 +1039,9 @@ object EpubParser {
         val epubType = a.attr("epub:type").lowercase(Locale.ROOT)
         val role = a.attr("role").lowercase(Locale.ROOT)
         val cls = a.className().lowercase(Locale.ROOT)
-        val parentTag = a.parent()?.tagName()?.lowercase(Locale.ROOT).orEmpty()
+        // Calibre often emits sup > small[id] > a > span. The return link
+        // in the definition is a plain a, so it must not remove the small[id].
+        val superscript = a.closest("sup") != null || a.selectFirst("sup") != null
         val href = a.attr("href").trim()
 
         if (epubType.contains("noteref") || epubType.contains("footnote")) return true
@@ -1050,15 +1054,21 @@ object EpubParser {
             val hash = href.substringAfter('#')
             val before = href.substringBefore('#')
             if (before.isEmpty() && localFootnotes.containsKey(hash)) return true
-            if (before.isNotEmpty() && crossFileFootnotes.keys.any { it.endsWith("#$hash") }) return true
+            // An arbitrary paragraph with an id is also a possible TOC target.
+            // Require reference semantics, never the mere existence of a fragment.
+            if (before.isNotEmpty() && !superscript && a.closest("nav, li") == null &&
+                a.text().trim().let { label -> NOTE_MARKER.matches(label) && !label.all(Char::isDigit) }) {
+                val target = normalizeKey(resolveZipPath(chapterKey.substringBeforeLast('/', ""), before))
+                if ("$target#$hash" in crossFileFootnotes) return true
+            }
             val hashLower = hash.lowercase(Locale.ROOT)
             val looksLikeFnId = hashLower.startsWith("fn") || hashLower.contains("note") ||
                 hashLower.contains("footnote") || hashLower.contains("zhushi") ||
                 hashLower.contains("endnote") || hashLower.startsWith("ftn")
-            if (parentTag == "sup" && looksLikeFnId) return true
+            if (superscript && looksLikeFnId) return true
             val anchorText = a.text().trim()
             if (looksLikeFnId && anchorText.length <= 6) return true
-            if (parentTag == "sup" && Regex("^\\[?\\d+\\]?$|^[①②③④⑤⑥⑦⑧⑨⑩*†‡]+$").matches(anchorText)) return true
+            if (superscript && NOTE_MARKER.matches(anchorText)) return true
         }
         return false
     }
@@ -1078,8 +1088,7 @@ object EpubParser {
             val targetPath = normalizeKey(resolveZipPath(ctx.baseDir, beforeHash))
             ctx.crossFileFootnotes["$targetPath#$hash"]?.let { return it }
         }
-        // 兜底：匹配任意后缀为 #$hash 的定义
-        return ctx.crossFileFootnotes.entries.firstOrNull { it.key.endsWith("#$hash") }?.value
+        return null
     }
 
     private fun isQuoteElement(el: Element, css: CssSignals): Boolean {
@@ -1128,7 +1137,7 @@ object EpubParser {
             val attrIdx = ((titleIdx + 1)..minOf(result.lastIndex, titleIdx + 4)).firstOrNull { idx ->
                 val b = result[idx]
                 (b is ReaderBlock.AttributionBlock) ||
-                    (b is ReaderBlock.Paragraph && ATTR_PREFIX_REGEX.containsMatchIn(b.text) && b.text.length <= 64)
+                    (b is ReaderBlock.Paragraph && b.footnotes.isEmpty() && ATTR_PREFIX_REGEX.containsMatchIn(b.text) && b.text.length <= 64)
             }
             if (attrIdx != null && attrIdx > titleIdx + 1) {
                 val candidates = result.subList(titleIdx + 1, attrIdx)

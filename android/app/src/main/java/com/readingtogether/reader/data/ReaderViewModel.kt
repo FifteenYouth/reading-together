@@ -630,11 +630,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val remote = cloud.fetchBookReadingStats(bookId)
                 target.statsOwner?.let { annotationRepo.cacheVerifiedCloudBookTimes(it, mapOf(bookId to remote)) }
+                val verified = annotationRepo.loadBookReadingStatSummary(bookId, target.statsOwner)
                 refreshProfileStats()
                 if (current()) _uiState.update { state ->
-                    val latest = state.activeBookStatSummary.takeIf { state.activeBookStatBookId == bookId } ?: local
                     state.copy(activeBookStatBookId = bookId, activeBookStatOwnerKey = target.ownerKey,
-                        activeBookStatSummary = latest.mergeVerifiedReadingTime(remote),
+                        activeBookStatSummary = verified,
                         activeBookStatSourceLabel = "本机及云端记录")
                 }
             } catch (cancel: CancellationException) { throw cancel }
@@ -1481,7 +1481,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             val allSelected = visibleIds.all { it in state.selectedShelfBookIds }
             state.copy(
-                selectedShelfBookIds = if (allSelected) emptySet() else visibleIds.toSet()
+                selectedShelfBookIds = if (allSelected) state.selectedShelfBookIds - visibleIds.toSet()
+                    else state.selectedShelfBookIds + visibleIds
             )
         }
     }
@@ -2291,18 +2292,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         )
 
     private suspend fun syncSingleBookInternal(
-        book: BookItem, selection: WeReadSelection, origin: ReaderUiState, records: WeReadSourceRecords
+        book: BookItem, selection: WeReadSelection, origin: ReaderUiState, records: WeReadSourceRecords,
+        confirmedPreviousId: String? = null
     ): WeReadImportResult {
         val wereadBookId = selection.id
         val owner = origin.statsOwnerForBook(book)
         val clientAtStart = cloudForBook(book.id)
-        fun stillCurrent() = _uiState.value.let {
+        fun stillCurrent(expectedId: String? = book.wereadBookId) = _uiState.value.let {
             sameWeReadScope(origin, it) && it.books.any { current -> current.id == book.id && current.inShelf &&
-                it.statsOwnerForBook(current) == owner }
+                current.wereadBookId == expectedId && it.statsOwnerForBook(current) == owner }
         }
         if (!stillCurrent()) throw CancellationException("阅读账户或书架已变更")
-        if (wouldChangeVerifiedWeReadBinding(book, wereadBookId, owner)) throw WeReadApiException(
-            WeReadErrorKind.API, "此书已导入原关联版本的读时或笔记，请保留原版本，另建书目导入其他版本")
+        val switching = !confirmedPreviousId.isNullOrBlank() && confirmedPreviousId == book.wereadBookId &&
+            confirmedPreviousId != wereadBookId
+        if (!switching && wouldChangeVerifiedWeReadBinding(book, wereadBookId, owner))
+            throw WeReadApiException(WeReadErrorKind.API, "原关联版本有阅读记录，请手动确认切换版本")
 
         val progress = records.progress.value
         val readInfo = records.readInfo.value
@@ -2327,7 +2331,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         ).maxOrNull()
         val dailyMap = readInfo?.dailyEntries?.associate { it.dateKey to it.readSeconds }.orEmpty()
         val warnings = mutableListOf<String>()
-        if (total == null) warnings += "未取得该书的可核实累计读时，原记录保留"
+        if (total == null) warnings += if (switching) "新版本未返回累计读时" else "未取得该书的可核实累计读时，原记录保留"
         if (!underlinesComplete) warnings += if (expectedUnderlines != null)
             "微信读书报告 ${expectedUnderlines} 条划线，本次仅取得 ${bookmarks.size} 条；已保留原记录"
             else "${records.bookmarks.problem ?: bookmarkBatch?.warning ?: "划线未完整读取"}，原记录保留"
@@ -2335,6 +2339,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             "微信读书报告 ${expectedThoughts} 条想法，本次仅取得 ${thoughtBatch?.returnedCount ?: 0} 条；已保留原记录"
             else "${records.thoughts.problem ?: thoughtBatch?.warning ?: "想法未完整读取"}，原记录保留"
         if (readInfo?.dailyAvailable != true) warnings += "逐日明细未提供，不补为零"
+        if (switching) {
+            for (i in warnings.indices) warnings[i] = warnings[i]
+                .removeSuffix("，原记录保留").removeSuffix("；已保留原记录")
+        }
         if (selection.repairedEmptyBinding) warnings += "已改用唯一匹配的个人记录版本"
 
         if (total == null && dailyMap.isEmpty() && bookmarks.isEmpty() && thoughts.isEmpty())
@@ -2347,6 +2355,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         val previous = annotationRepo.getAnnotationsForBook(book.id, owner)
         val previousImported = previous.filter { it.isFromWeRead }
+        if (switching) {
+            if ((total ?: 0L) <= 0 && dailyMap.values.none { it > 0 } && bookmarks.isEmpty() && thoughts.isEmpty())
+                throw WeReadApiException(WeReadErrorKind.API, "所选版本没有可导入的记录，已保留原版本")
+            if (previousImported.isNotEmpty() && (!notesComplete ||
+                    (bookmarks.isEmpty() && thoughts.isEmpty() && (expectedUnderlines != 0 || expectedThoughts != 0))))
+                throw WeReadApiException(WeReadErrorKind.API, "所选版本的笔记未完整取得，已保留原版本，请重试")
+        }
         // A missing/invalid source document must not downgrade already anchored
         // annotations. Successful notes can still appear as external edge notes.
         val workingBook = if (bookmarks.isNotEmpty() || thoughts.isNotEmpty()) try {
@@ -2367,16 +2382,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         // actually confirm emptiness. An unexpected empty response must not
         // erase good previous records.
         val confirmedEmpty = expectedUnderlines == 0 && expectedThoughts == 0
-        val replaceComplete = notesComplete &&
+        val replaceComplete = switching || notesComplete &&
             (anchorSummary.annotations.isNotEmpty() || previousImported.isEmpty() || confirmedEmpty) &&
             (doc != null || previousImported.none { it.isAnchored })
-        val persisted = if (anchorSummary.annotations.isNotEmpty() || replaceComplete)
+        val persisted = if (switching) {
+            annotationRepo.switchWeReadEdition(workingBook, owner, wereadBookId, total, dailyMap, anchorSummary.annotations)
+        } else if (anchorSummary.annotations.isNotEmpty() || replaceComplete)
             annotationRepo.mergeWeReadAnnotationsForBook(workingBook.id, anchorSummary.annotations, replaceComplete, owner)
         else previousImported
         if (notesComplete && anchorSummary.annotations.isEmpty() && previousImported.isNotEmpty() && !confirmedEmpty)
             warnings += "本次空列表未得到个人计数确认，原笔记保留"
 
-        if (total != null || dailyMap.isNotEmpty())
+        if (!switching && (total != null || dailyMap.isNotEmpty()))
             annotationRepo.upsertWeReadBookStats(workingBook.id, total, dailyMap, owner,
                 bookTitle = workingBook.title, wereadBookId = wereadBookId, bookAuthor = workingBook.author)
         if (!stillCurrent()) throw CancellationException("阅读账户或书架已变更")
@@ -2393,24 +2410,31 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             progress?.hasVerifiedProgress == true -> progress.progress
             else -> readInfo?.readingProgress
         }
-        val nextProgress = reportedProgress ?: workingBook.wereadProgress
+        val changedEdition = workingBook.wereadBookId != wereadBookId
+        val nextProgress = reportedProgress ?: if (changedEdition) 0f else workingBook.wereadProgress
         val existingOv = metaOverrides[workingBook.id] ?: BookMetaOverride()
         metaOverrides[workingBook.id] = existingOv.copy(wereadBookId = wereadBookId,
             wereadProgress = nextProgress, wereadSyncAt = syncLabel,
-            wereadChapterTitle = chapterTitle ?: existingOv.wereadChapterTitle)
+            wereadChapterTitle = chapterTitle ?: existingOv.wereadChapterTitle.takeUnless { changedEdition })
         _uiState.update { state ->
-            if (!sameWeReadScope(origin, state)) state else state.copy(books = state.books.map { b ->
-                if (b.id != workingBook.id) b else b.copy(
-                    localFilePath = workingBook.localFilePath ?: b.localFilePath,
-                    wereadBookId = wereadBookId, wereadProgress = nextProgress,
-                    wereadSyncAt = syncLabel, wereadChapterTitle = chapterTitle ?: b.wereadChapterTitle)
-            })
+            if (!sameWeReadScope(origin, state)) state else state.copy(
+                activeBookStatBookId = state.activeBookStatBookId.takeUnless { switching && it == workingBook.id },
+                books = state.books.map { b ->
+                    if (b.id != workingBook.id) b else b.copy(
+                        localFilePath = workingBook.localFilePath ?: b.localFilePath,
+                        wereadBookId = wereadBookId, wereadProgress = nextProgress,
+                        wereadSyncAt = syncLabel, wereadChapterTitle = chapterTitle ?: b.wereadChapterTitle.takeUnless { changedEdition })
+                })
+        }
+        if (switching) {
+            persistAll()
+            refreshBookStats(workingBook.id)
         }
         updateOwnAnnotationsIfCurrent(workingBook.id, owner, annotationRepo.getAnnotationsForBook(workingBook.id, owner))
         // Local data is real and already committed. Prior server versions
         // could silently skip globally colliding annotation IDs; verify exact
         // read-back and clearly report if remote persistence is incomplete.
-        clientAtStart?.takeIf { stillCurrent() }?.let { cloud ->
+        clientAtStart?.takeIf { stillCurrent(wereadBookId) }?.let { cloud ->
             val ids = anchorSummary.annotations.mapTo(hashSetOf()) { it.id }
             val outgoing = if (replaceComplete) persisted else persisted.filter { it.id in ids }
             if (outgoing.isNotEmpty() || replaceComplete) {
@@ -2423,11 +2447,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { warnings += "云端笔记同步未确认；本机已保存" }
             }
-            if (total != null || dailyMap.isNotEmpty()) try {
-                cloud.recordReadingStats(workingBook.id, totalWeReadSeconds = total, wereadDailyMap = dailyMap)
+            if (switching || total != null || dailyMap.isNotEmpty()) try {
+                cloud.recordReadingStats(workingBook.id, totalWeReadSeconds = total, wereadDailyMap = dailyMap,
+                    wereadBookId = wereadBookId, switchEdition = switching)
                 if (total != null) {
                     val remoteTime = cloud.fetchBookReadingStats(workingBook.id)
-                    if (remoteTime.wereadSeconds < total) warnings += "云端读时未确认；本机已保存"
+                    if (remoteTime.wereadSeconds < total || (switching && remoteTime.wereadBookId != wereadBookId)) warnings += "云端读时未确认；本机已保存"
                     else if (owner != null) annotationRepo.cacheVerifiedCloudBookTimes(owner, mapOf(workingBook.id to remoteTime))
                 }
             } catch (cancel: CancellationException) { throw cancel }
@@ -2579,7 +2604,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importWeReadRecordForBook(wereadBookId: String, finishReading: Int) {
+    fun importWeReadRecordForBook(wereadBookId: String, finishReading: Int, confirmedPreviousId: String? = null) {
         val origin = _uiState.value
         val localBookId = origin.wereadImportBookId ?: return
         val book = origin.books.firstOrNull { it.id == localBookId } ?: return
@@ -2592,10 +2617,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val owner = origin.statsOwnerForBook(book)
-                if (wouldChangeVerifiedWeReadBinding(book, wereadBookId, owner)) throw WeReadApiException(
-                    WeReadErrorKind.API, "此书已导入原关联版本的读时或笔记，请保留原版本，另建书目导入其他版本")
+                if (confirmedPreviousId != null && confirmedPreviousId != book.wereadBookId)
+                    throw WeReadApiException(WeReadErrorKind.API, "关联版本已变化，请重新选择")
+                if (confirmedPreviousId == null && wouldChangeVerifiedWeReadBinding(book, wereadBookId, owner))
+                    throw WeReadApiException(WeReadErrorKind.API, "原关联版本有阅读记录，请手动确认切换版本")
                 val selection = WeReadSelection(wereadBookId, personal?.copy(finishReading = finishReading))
-                val result = syncSingleBookInternal(book, selection, origin, loadWeReadSourceRecords(client, wereadBookId))
+                val records = loadWeReadSourceRecords(client, wereadBookId)
+                if (!currentPicker()) return@launch
+                val result = syncSingleBookInternal(book, selection, origin, records, confirmedPreviousId)
                 persistAll()
                 refreshProfileStats()
                 loadBookExtras(localBookId)
@@ -3126,7 +3155,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isAuthSubmitting = false, showAuthScreen = false, authError = null) }
                 showToast(
                     if (result.user.isAdmin) "注册成功，你已作为首位成员成为管理员"
-                    else "注册成功，欢迎来到 Vreso 云端书房"
+                    else "注册成功，欢迎来到 Verso"
                 )
                 syncWithCloudServer(silent = true)
             }.onFailure { err ->
@@ -3405,7 +3434,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                 }
-                val remoteIds = remoteBooks.map { it.id }.toSet()
+                val remoteById = remoteBooks.associateBy { it.id }
+                val remoteIds = remoteById.keys
                 val remoteOwner = readingStatsOwnerKey(session.serverBaseUrl, me.id)
                 var annotationHydrationIncomplete = false
                 if (remoteOwner != null) {
@@ -3533,6 +3563,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             val latest = state.books.firstOrNull { it.id == merged.id }
                             val previous = existingMap[merged.id]
                             var next = merged
+                            if (latest != null && latest.wereadBookId != null &&
+                                (latest.wereadBookId != previous?.wereadBookId || latest.wereadBookId != remoteById[merged.id]?.wereadBookId)) {
+                                next = next.copy(wereadBookId = latest.wereadBookId, wereadProgress = latest.wereadProgress,
+                                    wereadSyncAt = latest.wereadSyncAt, wereadChapterTitle = latest.wereadChapterTitle)
+                            }
                             val pendingMembership = state.pendingCloudShelfChanges[merged.id]
                             if (pendingMembership != null) next = next.copy(inShelf = pendingMembership)
                             else if (latest != null && shelfVersions[merged.id] != versionsAtRequest[merged.id])

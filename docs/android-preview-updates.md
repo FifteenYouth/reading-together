@@ -4,7 +4,7 @@
 
 公开测试频道只用于 `com.readingtogether.reader.preview3`（V5 测试版的同一应用身份），用于手机持续验收。普通 `debug`、`preview`、`release` 构建默认不启用自动更新，也不声明安装其他 APK 的权限。正式应用 `com.readingtogether.reader` 和此前其他隔离预览包不受影响。
 
-首次启用更新的版本为 `0.2.4`（versionCode 6）；`0.2.5`（versionCode 7）是保持同一包名/签名的启动稳定性修复，必须由 V5 相同的测试签名私钥打包。因此已经安装 V5 `.preview3` 的手机可以不卸载、保留本机书架和阅读数据，直接安装该版本；下一次才可由应用自己取得更新。0.2.7 起测试频道桌面名称统一为 Vreso，原 `.preview3` 包名、安装数据与签名身份保持不变。旧 `.preview` 或正式版不会被这个频道覆盖。私钥仅保存在受控的仓库外位置，不能加入 Git、GitHub Release、公开 CI，也不应以新生成的 debug 证书替代。发布脚本会严格核对已安装测试频道的证书指纹。
+首次启用更新的版本为 `0.2.4`（versionCode 6）；`0.2.5`（versionCode 7）是保持同一包名/签名的启动稳定性修复，必须由 V5 相同的测试签名私钥打包。因此已经安装 V5 `.preview3` 的手机可以不卸载、保留本机书架和阅读数据，直接安装该版本；下一次才可由应用自己取得更新。0.2.8 起桌面名称为 Verso，更新资产沿用原文件名，原 `.preview3` 包名、安装数据与签名身份保持不变。旧 `.preview` 或正式版不会被这个频道覆盖。私钥仅保存在受控的仓库外位置，不能加入 Git、GitHub Release、公开 CI，也不应以新生成的 debug 证书替代。发布脚本会严格核对已安装测试频道的证书指纹。
 
 ## 从 GitHub 获取更新
 
@@ -37,9 +37,9 @@ Android 31+ 使用系统支持的 `PackageInstaller.SessionParams.setRequireUser
    ```bash
    python3 tools/package-preview-release.py \
      --apk app/build/outputs/apk/preview/app-preview.apk \
-     --tag v0.2.7 --out /path/outside/repo/v0.2.7
+     --tag v0.2.8 --out /path/outside/repo/v0.2.8
    ```
 
    不接受原有正式/普通预览包、签名不同的 APK、旧版本、调试包、损坏包或已存在的目标目录。CI 使用独立生成的普通预览证书，只做回归和构建，不能生成正式更新资产。脚本仅校验及生成文件，绝不上传、发版、部署服务器。
-4. 从已验收合并树创建 `v0.2.7` 对应的 GitHub Release，先上传三件文件并核对远端资源名称、字节数与 SHA-256，再公开（GitHub 的 `latest` 需指向此正式 Release）。版本号更新时相同流程。服务端新书评等接口若需部署，应单独实施；APK Release 不会更新服务器。
+4. 从已验收合并树创建 `v0.2.8` 对应的 GitHub Release，先上传三件文件并核对远端资源名称、字节数与 SHA-256，再公开（GitHub 的 `latest` 需指向此正式 Release）。版本号更新时相同流程。服务端新书评等接口若需部署，应单独实施；APK Release 不会更新服务器。
 5. 手机上确认一次应用版本、同一签名覆盖安装及数据保留、开启设置中的自动更新。 下一版本实际发布后，测试无交互自更新及系统要求交互时的确认路径（两种结果都应明确记录）。无真实手机时，不能从模拟器测试声称完全静默或通过厂商所有策略。
