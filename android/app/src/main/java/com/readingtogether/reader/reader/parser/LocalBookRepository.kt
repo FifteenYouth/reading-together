@@ -509,8 +509,19 @@ class LocalBookRepository(private val context: Context) {
         return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 
-    suspend fun loadDocument(book: BookItem): ReaderDocument = withContext(Dispatchers.IO) {
-        documentLock.withLock { readDocument(book) }
+    suspend fun loadDocument(book: BookItem, includePdfOutline: Boolean = true): ReaderDocument = withContext(Dispatchers.IO) {
+        val document = documentLock.withLock { readDocument(book) }
+        // The details screen can request bookmarks without blocking a concurrent quick open.
+        if (!includePdfOutline) return@withContext document
+        val detailed = PdfDocumentParser.withOutline(document)
+        if (detailed !== document) documentLock.withLock {
+            // A different book or edition may have opened while the outline was being read.
+            val cached = lastDocument
+            if (cached != null && cached.document.chapters === document.chapters) {
+                lastDocument = cached.copy(document = detailed)
+            }
+        }
+        detailed
     }
 
     /**
@@ -583,7 +594,8 @@ class LocalBookRepository(private val context: Context) {
         // Release the previous novel before allocating a new one.
         lastDocument = null
         val parsed = try {
-            BookFormatRegistry.parseDocument(format, book.id, book.title, file).getOrThrow()
+            if (format == BookFormat.PDF) PdfDocumentParser.openForReading(book.id, book.title, file)
+            else BookFormatRegistry.parseDocument(format, book.id, book.title, file).getOrThrow()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (memory: OutOfMemoryError) {

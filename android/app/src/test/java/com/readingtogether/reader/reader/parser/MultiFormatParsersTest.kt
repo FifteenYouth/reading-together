@@ -332,6 +332,51 @@ class MultiFormatParsersTest {
         assertTrue(encErr!!.message.orEmpty().contains("加密"))
     }
 
+    @Test fun pdfInfoInMiddleStillSuppliesTheShelfTitle() {
+        val file = temp.newFile("metadata.pdf")
+        val padding = " ".repeat(150_000)
+        file.writeText(buildSyntheticPdf(2).toString(Charsets.ISO_8859_1)
+            .replace("9 0 obj", padding + "9 0 obj").replace("trailer", padding + "trailer"))
+        assertEquals("Sample PDF", PdfDocumentParser.inspectMeta(file, "fallback").getOrThrow().title)
+    }
+
+    @Test fun pdfReaderDefersNamedBookmarksUntilNavigation() {
+        val file = temp.newFile("textbook.pdf")
+        file.writeText(buildSyntheticPdf(2).toString(Charsets.ISO_8859_1).replace("trailer", """
+            12 0 obj <</Title(Section)/Parent 11 0 R/A<</S/GoTo/D(section.1.1)>>>> endobj
+            13 0 obj <</Names[(section.1.1)14 0 R]>> endobj
+            14 0 obj [4 0 R/XYZ 40 65 null] endobj
+            trailer"""))
+        val reader = PdfDocumentParser.openForReading("book", "Test", file)
+        assertEquals(2, reader.totalPageCount)
+        assertTrue(reader.tocNodes.isEmpty())
+        val nav = PdfDocumentParser.withOutline(reader)
+        assertEquals(listOf("Intro", "Section"), nav.tocNodes.map { it.title })
+        assertEquals(1, nav.tocNodes.last().chapterIndex)
+        assertEquals(1, nav.tocNodes.last().depth)
+    }
+
+    @Test(timeout = 5000)
+    fun pdfWithImageAcrossScanBoundaryDoesNotSearchPixelsForObjectIds() {
+        // The old 2 MiB tail sample starts inside image pixels. An unanchored
+        // object regex retried the whole remaining digit run at every offset.
+        val file = temp.newFile("scan-boundary.pdf")
+        val header = buildSyntheticPdf(2).toString(Charsets.ISO_8859_1)
+        val chunk = 2 * 1024 * 1024
+        file.outputStream().buffered().use { out ->
+            val front = header.substringBefore("trailer").padEnd(chunk, ' ')
+            out.write(front.toByteArray())
+            out.write("12 0 obj\n<< /Length 4200000 >>\nstream\n".toByteArray())
+            out.write(ByteArray(4_200_000) { '3'.code.toByte() })
+            out.write("\nendstream\nendobj\ntrailer".toByteArray())
+            out.write(header.substringAfter("trailer").toByteArray())
+        }
+        assertEquals("Sample PDF", PdfDocumentParser.inspectMeta(file, "fallback").getOrThrow().title)
+        val doc = PdfDocumentParser.parseDocument("scan", "", file).getOrThrow()
+        assertEquals(2, doc.totalPageCount)
+        assertEquals("Intro", doc.tocNodes.single().title)
+    }
+
     @Test
     fun comicCbzSortsNaturallyReadsComicInfoAndBuildsChapterToc() {
         val cbz = temp.newFile("manga.cbz")

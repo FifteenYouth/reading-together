@@ -8,7 +8,6 @@ import android.os.ParcelFileDescriptor
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
-import java.util.Locale
 import java.util.zip.Inflater
 
 /**
@@ -22,70 +21,73 @@ object PdfDocumentParser : BookFormatParser {
 
     override val supportedFormats: Set<BookFormat> = setOf(BookFormat.PDF)
 
-    private data class PdfInspection(
-        val pageCount: Int,
-        val title: String?,
-        val author: String?,
-        val subject: String?,
-        val creator: String?,
-        val tocNodes: List<TocNode>
-    )
-
     override fun inspectMeta(file: File, fallbackTitle: String): Result<ImportedBookMeta> = runCatching {
-        val info = inspectPdfStructure(file)
-        val coverBytes = renderFirstPageCoverBytes(file)
-        val finalTitle = info.title?.takeIf { it.isNotBlank() } ?: fallbackTitle
-        val finalAuthor = info.author?.takeIf { it.isNotBlank() } ?: "未知作者"
-        val finalPublisher = info.creator?.takeIf { it.isNotBlank() } ?: "PDF 文档"
-        val intro = info.subject?.takeIf { it.isNotBlank() }
-            ?: "固定版式 PDF 文档，共 ${info.pageCount} 页，支持缩放浏览与大纲跳转。"
+        var coverBytes: ByteArray? = null
+        val pages = validatedPageCount(file) { renderer ->
+            coverBytes = runCatching { renderFirstPageCoverBytes(renderer) }.getOrNull()
+        }
+        // Import needs the Info dictionary, not a page/object index or an outline.
+        val info = readInfo(file)
         ImportedBookMeta(
-            title = finalTitle,
-            author = finalAuthor,
-            publisher = finalPublisher,
-            intro = intro,
-            wordCountText = "${info.pageCount} 页",
-            chapterCount = info.pageCount.coerceAtLeast(1),
+            title = extractPdfDictString(info, "Title") ?: fallbackTitle,
+            author = extractPdfDictString(info, "Author") ?: "未知作者",
+            publisher = extractPdfDictString(info, "Creator") ?: extractPdfDictString(info, "Producer") ?: "PDF 文档",
+            intro = extractPdfDictString(info, "Subject")
+                ?: "固定版式 PDF 文档，共 $pages 页，支持缩放浏览与大纲跳转。",
+            wordCountText = "$pages 页",
+            chapterCount = pages,
             format = BookFormat.PDF.code,
             coverBytes = coverBytes
         )
     }
 
     override fun parseDocument(bookId: String, title: String, file: File): Result<ReaderDocument> = runCatching {
-        val info = inspectPdfStructure(file)
-        val finalTitle = title.ifBlank { info.title ?: file.nameWithoutExtension }
-        val finalAuthor = info.author?.takeIf { it.isNotBlank() } ?: "未知作者"
+        val doc = openForReading(bookId, title, file)
+        val info = readInfo(file)
+        withOutline(doc.copy(
+            title = title.ifBlank { extractPdfDictString(info, "Title") ?: file.nameWithoutExtension },
+            author = extractPdfDictString(info, "Author") ?: "未知作者"
+        ))
+    }
 
-        val chapters = (0 until info.pageCount).map { pageIdx ->
+    /** The repository already has the book metadata. Only validate and count before first paint. */
+    internal fun openForReading(bookId: String, title: String, file: File): ReaderDocument {
+        val pageCount = validatedPageCount(file)
+        val chapters = (0 until pageCount).map { pageIdx ->
             val label = "第 ${pageIdx + 1} 页"
             ParsedChapter(
                 index = pageIdx,
                 title = label,
                 blocks = listOf(
                     ReaderBlock.ChapterTitle(label),
-                    ReaderBlock.Paragraph("PDF 第 ${pageIdx + 1} / ${info.pageCount} 页")
+                    ReaderBlock.Paragraph("PDF 第 ${pageIdx + 1} / $pageCount 页")
                 ),
                 totalChars = label.length + 12,
                 depth = 0
             )
         }
-        val toc = if (info.tocNodes.isNotEmpty()) {
-            info.tocNodes
-        } else {
-            buildGroupedPageToc(info.pageCount)
-        }
-        ReaderDocument(
+        return ReaderDocument(
             bookId = bookId,
-            title = finalTitle,
-            author = finalAuthor,
+            title = title,
+            author = "未知作者",
             chapters = chapters,
-            epubFilePath = null,
-            tocNodes = toc,
             format = BookFormat.PDF.code,
             renderMode = DocumentRenderMode.FIXED_PDF,
             sourceFilePath = file.absolutePath,
-            totalPageCount = info.pageCount
+            totalPageCount = pageCount
         )
+    }
+
+    /** Only used off the main thread, after releasing the book repository lock. */
+    internal fun withOutline(doc: ReaderDocument): ReaderDocument {
+        if (doc.renderMode != DocumentRenderMode.FIXED_PDF || doc.tocNodes.isNotEmpty()) return doc
+        val file = doc.effectiveSourcePath?.let(::File) ?: return doc
+        val outlines = try {
+            extractSimpleOutlines(readSample(file), doc.totalPageCount)
+        } catch (_: java.io.IOException) {
+            emptyList()
+        }
+        return doc.copy(tocNodes = outlines.ifEmpty { buildGroupedPageToc(doc.totalPageCount) })
     }
 
     private fun buildGroupedPageToc(pageCount: Int): List<TocNode> {
@@ -106,7 +108,7 @@ object PdfDocumentParser : BookFormatParser {
         return out
     }
 
-    private fun inspectPdfStructure(file: File): PdfInspection {
+    private fun validatedPageCount(file: File, onOpen: (PdfRenderer) -> Unit = {}): Int {
         require(file.isFile && file.length() >= 64L) { "PDF 文件过小或已损坏" }
         val head = ByteArray(16)
         file.inputStream().use { input ->
@@ -126,23 +128,18 @@ object PdfDocumentParser : BookFormatParser {
         val tailStr = String(tailBytes, Charsets.ISO_8859_1)
         require(tailStr.contains("%%EOF")) { "PDF 文件不完整或已截断（缺少 %%EOF）" }
 
-        // 优先用系统原生 PdfRenderer 验证并获取准确页数；若当前运行于无原生 pdfium 的纯 JVM 单元测试则用结构扫描验证
-        val nativePages = queryNativePageCount(file)
-        val scanResult = scanPdfMetadataAndPages(file)
-        val pageCount = when {
-            nativePages != null && nativePages > 0 -> nativePages
-            nativePages != null && nativePages <= 0 -> throw IllegalArgumentException("PDF 不包含任何可显示页面")
-            else -> scanResult.pageCount
-        }
+        // Android's renderer is authoritative. Never run the JVM fallback scan
+        // just to confirm a count the platform already validated.
+        val pageCount = queryNativePageCount(file, onOpen) ?: fallbackPageCount(readSample(file))
         require(pageCount > 0) { "未能识别到有效的 PDF 页面，文件可能已加密或损坏" }
-
-        return scanResult.copy(pageCount = pageCount)
+        return pageCount
     }
 
-    private fun queryNativePageCount(file: File): Int? {
+    private fun queryNativePageCount(file: File, onOpen: (PdfRenderer) -> Unit): Int? {
         return try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
+                    if (renderer.pageCount > 0) onOpen(renderer)
                     renderer.pageCount
                 }
             }
@@ -155,53 +152,40 @@ object PdfDocumentParser : BookFormatParser {
         }
     }
 
-    private fun renderFirstPageCoverBytes(file: File): ByteArray? {
-        return runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    if (renderer.pageCount <= 0) return null
-                    renderer.openPage(0).use { page ->
-                        val maxW = 640
-                        val scale = (maxW.toFloat() / page.width.coerceAtLeast(1)).coerceIn(0.4f, 2.2f)
-                        val w = (page.width * scale).toInt().coerceIn(120, 960)
-                        val h = (page.height * scale).toInt().coerceIn(160, 1440)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val baos = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-                            baos.toByteArray()
-                        } finally {
-                            bmp.recycle()
-                        }
-                    }
-                }
+    private fun renderFirstPageCoverBytes(renderer: PdfRenderer): ByteArray {
+        return renderer.openPage(0).use { page ->
+            val maxW = 640
+            val scale = (maxW.toFloat() / page.width.coerceAtLeast(1)).coerceIn(0.4f, 2.2f)
+            val w = (page.width * scale).toInt().coerceIn(120, 960)
+            val h = (page.height * scale).toInt().coerceIn(160, 1440)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(bmp).drawColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                baos.toByteArray()
+            } finally {
+                bmp.recycle()
             }
-        }.getOrNull()
+        }
     }
 
-    /**
-     * 轻量扫描 PDF 字典提取页数、/Info 元数据与简易大纲，限制扫描体积以防巨型 PDF 卡顿。
-     */
-    private fun scanPdfMetadataAndPages(file: File): PdfInspection {
-        val maxScan = 6L * 1024L * 1024L
-        val rawStr = if (file.length() <= maxScan) {
-            String(file.readBytes(), Charsets.ISO_8859_1)
-        } else {
-            // 大文件只读首尾各 2MB 提取交叉引用、/Info 与 /Pages 节点
+    private fun readSample(file: File): String {
+        if (file.length() <= 6L * 1024 * 1024) return String(file.readBytes(), Charsets.ISO_8859_1)
+        return RandomAccessFile(file, "r").use { raf ->
             val chunk = 2 * 1024 * 1024
-            val first = ByteArray(chunk)
-            val last = ByteArray(chunk)
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(0)
-                raf.readFully(first)
-                raf.seek(file.length() - chunk)
-                raf.readFully(last)
-            }
-            String(first, Charsets.ISO_8859_1) + "\n" + String(last, Charsets.ISO_8859_1)
+            val bytes = ByteArray(2 * chunk + 1)
+            raf.readFully(bytes, 0, chunk)
+            bytes[chunk] = 10
+            raf.seek(raf.length() - chunk)
+            raf.readFully(bytes, chunk + 1, chunk)
+            String(bytes, Charsets.ISO_8859_1)
         }
+    }
 
+    // JVM-only structural validation when PdfRenderer is unavailable.
+    private fun fallbackPageCount(rawStr: String): Int {
         // 检查 /Encrypt 加密字典
         if (Regex("""/Encrypt\s+\d+\s+\d+\s+R""").containsMatchIn(rawStr)) {
             throw IllegalArgumentException("此 PDF 受密码加密保护，暂不支持打开")
@@ -213,31 +197,42 @@ object PdfDocumentParser : BookFormatParser {
             .mapNotNull { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull() }
             .toList()
         val leafPageMatches = Regex("""/Type\s*/Page(?![a-zA-Z])""").findAll(rawStr).count()
-        val pageCount = (pagesCounts.maxOrNull() ?: 0).coerceAtLeast(leafPageMatches)
+        return (pagesCounts.maxOrNull() ?: 0).coerceAtLeast(leafPageMatches)
+    }
 
-        // /Title can also name an outline entry. Only read the referenced Info dictionary.
-        val ref = Regex("""/Info\s+(\d+)\s+(\d+)\s+R\b""").findAll(rawStr).lastOrNull()
-        val info = ref?.let {
-            val (id, generation) = it.destructured
-            Regex("""\b$id\s+$generation\s+obj\b([\s\S]*?)endobj""")
-                .findAll(rawStr).lastOrNull()?.groupValues?.get(1)
-        }.orEmpty()
-        val title = extractPdfDictString(info, "Title")
-        val author = extractPdfDictString(info, "Author")
-        val subject = extractPdfDictString(info, "Subject")
-        val creator = extractPdfDictString(info, "Creator") ?: extractPdfDictString(info, "Producer")
-
-        // 简易提取显式书签标题（若有 /Outlines）
-        val outlines = extractSimpleOutlines(rawStr, pageCount)
-
-        return PdfInspection(
-            pageCount = pageCount,
-            title = title,
-            author = author,
-            subject = subject,
-            creator = creator,
-            tocNodes = outlines
-        )
+    private fun readInfo(file: File): String = RandomAccessFile(file, "r").use { raf ->
+        val size = minOf(raf.length(), 128L * 1024).toInt()
+        fun window(offset: Long): String {
+            raf.seek(offset)
+            return String(ByteArray(size).also { raf.readFully(it) }, Charsets.ISO_8859_1)
+        }
+        val tail = window(raf.length() - size)
+        val ref = Regex("""/Info\s+(\d{1,10})\s+(\d{1,5})\s+R\b""").findAll(tail).lastOrNull()
+            ?: return@use ""
+        val (id, generation) = ref.destructured
+        val header = Regex("""\b$id\s+$generation\s+obj\b""")
+        fun dictionary(text: String): String? {
+            val start = header.findAll(text).lastOrNull()?.range?.last?.plus(1) ?: return null
+            val end = text.indexOf("endobj", start)
+            return if (end > start) text.substring(start, minOf(end, start + 16384)) else null
+        }
+        dictionary(tail)?.let { return@use it }
+        if (raf.length() <= size) return@use ""
+        dictionary(window(0))?.let { return@use it }
+        // Some producers place Info between page objects. Search for this exact
+        // reference only, in overlapping windows within the original scan budget.
+        val overlap = 16384L
+        val limit = if (raf.length() <= 6L * 1024 * 1024) raf.length() else 2L * 1024 * 1024
+        val ranges = if (limit == raf.length()) listOf(0L) else listOf(0L, raf.length() - limit)
+        for (start in ranges) {
+            var offset = if (start == 0L) size - overlap else start
+            while (offset < start + limit && offset < raf.length() - size) {
+                val chunk = window(offset)
+                if (id in chunk) dictionary(chunk)?.let { return@use it }
+                offset += size - overlap
+            }
+        }
+        ""
     }
 
     private fun extractPdfDictString(raw: String, key: String): String? {
@@ -253,43 +248,75 @@ object PdfDocumentParser : BookFormatParser {
         return null
     }
 
+    // Search for fixed delimiters, never an unbounded digit regex on binary data.
+    // A sampled tail may start inside a multi-megabyte stream of identical pixels.
+    private inline fun forEachObject(raw: String, visit: (Int, String) -> Unit) {
+        var pos = 0
+        while (pos < raw.length) {
+            val marker = raw.indexOf("obj", pos)
+            if (marker < 0) break
+            pos = marker + 3
+            var i = marker - 1
+            if (i < 0 || !raw[i].isWhitespace()) continue
+            while (i >= 0 && raw[i].isWhitespace()) i--
+            if (i < 1 || raw[i] != '0' || !raw[i - 1].isWhitespace()) continue
+            i--
+            while (i >= 0 && raw[i].isWhitespace()) i--
+            val endId = i + 1
+            while (i >= 0 && raw[i] in '0'..'9' && endId - i <= 10) i--
+            if (i >= 0 && raw[i] in '0'..'9') continue
+            val id = raw.substring(i + 1, endId).toIntOrNull() ?: continue
+            val end = raw.indexOf("endobj", pos)
+            if (end < 0) break
+            // Only dictionaries and short destination arrays are relevant, never stream contents.
+            val body = raw.substring(pos, minOf(end, pos + 8192))
+                .substringBefore("stream\n").substringBefore("stream\r").trim()
+            pos = end + 6
+            visit(id, body)
+        }
+    }
+
     private fun extractSimpleOutlines(raw: String, pageCount: Int): List<TocNode> {
         if (pageCount <= 0 || !raw.contains("/Outlines")) return emptyList()
-        // 逐个 obj..endobj 块解析，避免正则跨对象边界误把 Catalog/Pages 映射成第 1 页
-        val objRegex = Regex("""(\d+)\s+0\s+obj\b([\s\S]*?)endobj""")
-        val pageObjIds = mutableListOf<String>()
-        val outlineMatches = mutableListOf<TocNode>()
-        val pageTypeRegex = Regex("""/Type\s*/Page(?![a-zA-Z])""")
-        val destRegex = Regex("""/Title\s*(?:\(((?:\\.|[^()\\])*)\)|<([0-9A-Fa-f\s]+)>)\s*[\s\S]*?/Dest\s*\[\s*(\d+)\s+0\s+R""")
-        val pendingOutlines = mutableListOf<Pair<String, String>>()
-
-        for (match in objRegex.findAll(raw)) {
-            val objId = match.groupValues[1]
-            val body = match.groupValues[2]
-            if (pageTypeRegex.containsMatchIn(body) && objId !in pageObjIds) {
-                pageObjIds.add(objId)
+        val pages = mutableMapOf<Int, Int>()
+        val destinations = mutableMapOf<Int, Int>()
+        val names = mutableMapOf<String, Int>()
+        val entries = mutableMapOf<Int, String>()
+        val pageType = Regex("""/Type\s*/Page\b""")
+        val arrayTarget = Regex("""^\[\s*(\d{1,10})\s+0\s+R\b""")
+        val nameRef = Regex("""\(([^()]{1,256})\)\s*(\d{1,10})\s+0\s+R\b""")
+        val direct = Regex("""/(?:Dest|D)\s*\[\s*(\d{1,10})\s+0\s+R\b""")
+        val named = Regex("""/(?:Dest|D)\s*\(([^()]{1,256})\)""")
+        val parent = Regex("""/Parent\s+(\d{1,10})\s+0\s+R\b""")
+        forEachObject(raw) { id, body ->
+            if ("/Page" in body && pageType.containsMatchIn(body)) pages.putIfAbsent(id, pages.size)
+            if (body.startsWith('[')) {
+                arrayTarget.find(body)?.groupValues?.get(1)?.toIntOrNull()?.let { destinations[id] = it }
             }
-            val outline = destRegex.find(body)
-            if (outline != null) {
-                val label = if (outline.groupValues[1].isNotEmpty()) decodePdfLiteralString(outline.groupValues[1])
-                else decodePdfHexString(outline.groupValues[2])
-                val targetObj = outline.groupValues[3]
-                if (!label.isNullOrBlank()) {
-                    pendingOutlines.add(label.trim() to targetObj)
+            if ("/Names" in body) {
+                for (match in nameRef.findAll(body)) {
+                    val ref = match.groupValues[2].toIntOrNull() ?: continue
+                    names[match.groupValues[1]] = ref
                 }
             }
+            if ("/Title" in body && entries.size < 300) entries[id] = body
         }
-        if (pageObjIds.isEmpty()) return emptyList()
-        val objToPageIdx = pageObjIds.withIndex().associate { it.value to it.index }
-
-        for ((label, targetObj) in pendingOutlines) {
-            val targetPage = objToPageIdx[targetObj] ?: continue
-            if (targetPage in 0 until pageCount) {
-                outlineMatches.add(TocNode(label, targetPage, depth = 0))
+        // A partial sample cannot map object order to reliable page numbers.
+        if (pages.size != pageCount) return emptyList()
+        val depths = mutableMapOf<Int, Int>()
+        return buildList {
+            for ((id, body) in entries) {
+                val directId = direct.find(body)?.groupValues?.get(1)?.toIntOrNull()
+                val name = named.find(body)?.groupValues?.get(1)
+                val target = directId ?: names[name]?.let { destinations[it] } ?: continue
+                val page = pages[target] ?: continue
+                val label = extractPdfDictString(body, "Title") ?: continue
+                val parentId = parent.find(body)?.groupValues?.get(1)?.toIntOrNull()
+                val depth = depths[parentId]?.plus(1) ?: 0
+                depths[id] = depth
+                add(TocNode(label, page, depth))
             }
-            if (outlineMatches.size >= 300) break
         }
-        return outlineMatches
     }
 
     private fun decodePdfLiteralString(raw: String): String? {

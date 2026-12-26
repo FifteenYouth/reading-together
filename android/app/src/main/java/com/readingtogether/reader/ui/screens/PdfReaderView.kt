@@ -67,6 +67,7 @@ import com.readingtogether.reader.data.BookItem
 import com.readingtogether.reader.data.BookReadingStatSummary
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
+import com.readingtogether.reader.reader.parser.PdfDocumentParser
 import com.readingtogether.reader.reader.parser.ReaderDocument
 import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.TocIcon
@@ -269,6 +270,12 @@ fun PdfReaderView(
     var showChrome by remember { mutableStateOf(false) }
     var showDrawer by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
+    var navigationDoc by remember(book.id, filePath) { mutableStateOf(document) }
+    LaunchedEffect(showDrawer, filePath) {
+        if (showDrawer && navigationDoc.tocNodes.isEmpty()) {
+            navigationDoc = withContext(Dispatchers.IO) { PdfDocumentParser.withOutline(document) }
+        }
+    }
 
     var drawing by remember(book.id) { mutableStateOf(false) }
     var editing by remember(book.id) { mutableStateOf<BookAnnotation?>(null) }
@@ -621,7 +628,7 @@ fun PdfReaderView(
         // ===== 目录与书签抽屉 =====
         AnimatedVisibility(visible = showDrawer, enter = fadeIn(), exit = fadeOut()) {
             ReaderLibraryDrawer(
-                doc = document,
+                doc = navigationDoc,
                 allowCoRead = false,
                 onSearch = {},
                 currentChapterIdx = currentPage,

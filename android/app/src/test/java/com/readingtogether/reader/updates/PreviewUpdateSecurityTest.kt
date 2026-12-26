@@ -55,6 +55,19 @@ class PreviewUpdateSecurityTest {
             ReleaseUrls.asset(tag, APK_ASSET) to (binary to binary.size.toLong())))
     }
 
+    @Test fun threePartVersionCanUpgradeToFourPartHotfix() {
+        val next = release.copy(tag = "v0.2.10.1", versionCode = 13, versionName = "0.2.10.1")
+        val parsed = PreviewRelease.fromJson(next.toJson(), next.tag)
+        val current = installed.copy(versionCode = 12, versionName = "0.2.10")
+        verifyIdentities(current, current.copy(versionCode = 13, versionName = next.versionName), parsed)
+        for (name in listOf(APK_ASSET, MANIFEST_ASSET)) {
+            val url = ReleaseUrls.asset(parsed.tag, name)
+            ReleaseUrls.validateStart(url, url)
+        }
+        assertFalse(isNewerVersion(parsed, 13, "0.2.10.1"))
+        assertTrue(isNewerVersion(parsed.copy(versionCode = 14, versionName = "0.2.11"), 13, "0.2.10.1"))
+    }
+
     @Test fun stableReleaseAndDownloadCrossCheckOfficialDigests() = runBlocking {
         val mock = http()
         val client = GithubPreviewRelease(mock)

@@ -375,7 +375,7 @@ fun ReaderScreen(
         hasReadablePage = false
         isLoadingDoc = true
         document = try {
-            repository.loadDocument(book).takeIf { it.chapters.isNotEmpty() }
+            repository.loadDocument(book, includePdfOutline = false).takeIf { it.chapters.isNotEmpty() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

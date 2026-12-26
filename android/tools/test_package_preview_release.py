@@ -53,6 +53,13 @@ class ReleasePackagerTest(unittest.TestCase):
         self.assertEqual(json.loads((self.dest / package.MANIFEST).read_text()), manifest)
         with self.assertRaises(ValueError): self.stage()
 
+    def test_hotfix_version_matches_the_update_client(self):
+        for version in ("0.2", "0.2.10.01", "0.2.10.1.1", "0.2.10.1-beta"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.stage(badge=BADGING.replace("0.2.4", version), tag="v" + version)
+        manifest = self.stage(badge=BADGING.replace("0.2.4", "0.2.10.1"), tag="v0.2.10.1")
+        self.assertEqual("0.2.10.1", manifest["versionName"])
+
     def test_false_or_missing_update_marker_is_rejected(self):
         for tree in (TREE.replace("=true", "=false"), TREE.replace("PREVIEW_UPDATE_CHANNEL", "OTHER")):
             with self.subTest(tree=tree):
