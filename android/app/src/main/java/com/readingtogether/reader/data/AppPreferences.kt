@@ -59,9 +59,11 @@ data class StoredPrefs(
     val readerCustomBgDarkMode: Boolean = false,
     val readerCustomBgScrimAlpha: Float = 0.28f,
     val readerTurnMode: String = "simulation",
+    val readerHeaderOffsetDp: Int = 0,
     val readerShowHeader: Boolean = true,
     val readerHeaderLeft: String = "chapter",
     val readerHeaderRight: String = "book",
+    val readerFooterOffsetDp: Int = 0,
     val readerShowFooter: Boolean = true,
     val readerFooterLeft: String = "percent",
     val readerFooterCenter: String = "page",
@@ -112,9 +114,11 @@ internal fun StoredPrefs.toReaderTypographyConfig(): ReaderTypographyConfig {
         customBgDarkMode = readerCustomBgDarkMode,
         customBgScrimAlpha = readerCustomBgScrimAlpha,
         turnMode = PageTurnMode.fromKey(readerTurnMode),
+        headerOffsetDp = readerHeaderOffsetDp.coerceIn(-14, 6),
         showHeader = readerShowHeader,
         headerLeft = HeaderSlot.fromKey(readerHeaderLeft, HeaderSlot.CHAPTER),
         headerRight = HeaderSlot.fromKey(readerHeaderRight, HeaderSlot.BOOK),
+        footerOffsetDp = readerFooterOffsetDp.coerceIn(-10, 6),
         showFooter = readerShowFooter,
         footerLeft = FooterSlot.fromKey(readerFooterLeft, FooterSlot.PERCENT),
         footerCenter = FooterSlot.fromKey(readerFooterCenter, FooterSlot.PAGE),
@@ -142,9 +146,11 @@ internal fun ReaderTypographyConfig.toJson(): JSONObject = JSONObject().apply {
     put("customBgDarkMode", customBgDarkMode)
     put("customBgScrimAlpha", customBgScrimAlpha.toDouble())
     put("turnMode", turnMode.key)
+    put("headerOffsetDp", headerOffsetDp)
     put("showHeader", showHeader)
     put("headerLeft", headerLeft.key)
     put("headerRight", headerRight.key)
+    put("footerOffsetDp", footerOffsetDp)
     put("showFooter", showFooter)
     put("footerLeft", footerLeft.key)
     put("footerCenter", footerCenter.key)
@@ -180,9 +186,11 @@ internal fun configFromJson(json: JSONObject, base: ReaderTypographyConfig): Rea
         customBgDarkMode = if (json.has("customBgDarkMode")) json.optBoolean("customBgDarkMode") else base.customBgDarkMode,
         customBgScrimAlpha = (if (json.has("customBgScrimAlpha")) json.optDouble("customBgScrimAlpha", base.customBgScrimAlpha.toDouble()).toFloat() else base.customBgScrimAlpha).coerceIn(.05f, .85f),
         turnMode = PageTurnMode.fromKey(json.str("turnMode", base.turnMode.key)),
+        headerOffsetDp = json.optInt("headerOffsetDp", base.headerOffsetDp).coerceIn(-14, 6),
         showHeader = if (json.has("showHeader")) json.optBoolean("showHeader") else base.showHeader,
         headerLeft = HeaderSlot.fromKey(json.str("headerLeft", base.headerLeft.key), HeaderSlot.CHAPTER),
         headerRight = HeaderSlot.fromKey(json.str("headerRight", base.headerRight.key), HeaderSlot.BOOK),
+        footerOffsetDp = json.optInt("footerOffsetDp", base.footerOffsetDp).coerceIn(-10, 6),
         showFooter = if (json.has("showFooter")) json.optBoolean("showFooter") else base.showFooter,
         footerLeft = FooterSlot.fromKey(json.str("footerLeft", base.footerLeft.key), FooterSlot.PERCENT),
         footerCenter = FooterSlot.fromKey(json.str("footerCenter", base.footerCenter.key), FooterSlot.PAGE),
@@ -228,9 +236,11 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val READER_CUSTOM_BG_DARK = booleanPreferencesKey("reader_custom_bg_dark")
         val READER_CUSTOM_BG_SCRIM = floatPreferencesKey("reader_custom_bg_scrim")
         val READER_TURN_MODE = stringPreferencesKey("reader_turn_mode")
+        val READER_HEADER_OFFSET = intPreferencesKey("reader_header_offset_dp")
         val READER_SHOW_HEADER = booleanPreferencesKey("reader_show_header")
         val READER_HEADER_LEFT = stringPreferencesKey("reader_header_left")
         val READER_HEADER_RIGHT = stringPreferencesKey("reader_header_right")
+        val READER_FOOTER_OFFSET = intPreferencesKey("reader_footer_offset_dp")
         val READER_SHOW_FOOTER = booleanPreferencesKey("reader_show_footer")
         val READER_FOOTER_LEFT = stringPreferencesKey("reader_footer_left")
         val READER_FOOTER_CENTER = stringPreferencesKey("reader_footer_center")
@@ -314,9 +324,11 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             readerCustomBgDarkMode = p[Keys.READER_CUSTOM_BG_DARK] ?: false,
             readerCustomBgScrimAlpha = (p[Keys.READER_CUSTOM_BG_SCRIM] ?: 0.28f).coerceIn(0.05f, 0.85f),
             readerTurnMode = p[Keys.READER_TURN_MODE] ?: "simulation",
+            readerHeaderOffsetDp = p[Keys.READER_HEADER_OFFSET] ?: 0,
             readerShowHeader = p[Keys.READER_SHOW_HEADER] ?: true,
             readerHeaderLeft = p[Keys.READER_HEADER_LEFT] ?: "chapter",
             readerHeaderRight = p[Keys.READER_HEADER_RIGHT] ?: "book",
+            readerFooterOffsetDp = p[Keys.READER_FOOTER_OFFSET] ?: 0,
             readerShowFooter = p[Keys.READER_SHOW_FOOTER] ?: true,
             readerFooterLeft = p[Keys.READER_FOOTER_LEFT] ?: "percent",
             readerFooterCenter = p[Keys.READER_FOOTER_CENTER] ?: "page",
@@ -447,9 +459,11 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it[Keys.READER_CUSTOM_BG_DARK] = config.customBgDarkMode
             it[Keys.READER_CUSTOM_BG_SCRIM] = config.customBgScrimAlpha
             it[Keys.READER_TURN_MODE] = config.turnMode.key
+            it[Keys.READER_HEADER_OFFSET] = config.headerOffsetDp.coerceIn(-14, 6)
             it[Keys.READER_SHOW_HEADER] = config.showHeader
             it[Keys.READER_HEADER_LEFT] = config.headerLeft.key
             it[Keys.READER_HEADER_RIGHT] = config.headerRight.key
+            it[Keys.READER_FOOTER_OFFSET] = config.footerOffsetDp.coerceIn(-10, 6)
             it[Keys.READER_SHOW_FOOTER] = config.showFooter
             it[Keys.READER_FOOTER_LEFT] = config.footerLeft.key
             it[Keys.READER_FOOTER_CENTER] = config.footerCenter.key

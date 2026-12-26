@@ -516,6 +516,7 @@ fun ReaderLibraryDrawer(
 ) {
     val fixedPages = doc.renderMode != DocumentRenderMode.FLOW
     val tabs = when {
+        doc.renderMode == DocumentRenderMode.FIXED_PDF -> listOf("目录", "划线", "书签")
         fixedPages -> listOf("目录", "书签")
         allowCoRead -> listOf("目录", "划线", "共读", "书签")
         else -> listOf("目录", "划线", "书签")
@@ -576,7 +577,7 @@ fun ReaderLibraryDrawer(
 
                 "划线" -> if (annotations.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
-                        Text("还没有划线。长按正文可标记或写想法。", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
+                        Text(if (fixedPages) "在阅读工具栏点「划线」，然后在页面上拖动。" else "还没有划线。长按正文可标记或写想法。", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                     }
                 } else {
                     val anchoredList = remember(annotations) { annotations.filter { it.isAnchored } }

@@ -58,31 +58,37 @@ object ComicArchiveParser : BookFormatParser {
             val finalTitle = title.ifBlank { comicInfo.title ?: file.nameWithoutExtension }
             val finalAuthor = comicInfo.writer?.takeIf { it.isNotBlank() } ?: "未知作者"
 
-            val chapters = pages.map { p ->
-                val label = if (p.chapterTitle.isNotBlank()) "${p.chapterTitle} · P${p.pageIndex + 1}" else "第 ${p.pageIndex + 1} 页"
-                ParsedChapter(
-                    index = p.pageIndex,
-                    title = label,
-                    blocks = listOf(ReaderBlock.ImageBlock(zipEntryPath = p.zipEntryPath, caption = label)),
-                    totalChars = 1,
-                    depth = 0
-                )
-            }
-            val toc = buildComicToc(pages)
-            ReaderDocument(
-                bookId = bookId,
-                title = finalTitle,
-                author = finalAuthor,
-                chapters = chapters,
-                epubFilePath = file.absolutePath,
-                tocNodes = toc,
-                format = BookFormat.CBZ.code,
-                renderMode = DocumentRenderMode.COMIC,
-                sourceFilePath = file.absolutePath,
-                totalPageCount = pages.size,
-                comicPages = pages
+            comicDocument(bookId, finalTitle, finalAuthor, pages, file.absolutePath, BookFormat.CBZ.code)
+        }
+    }
+
+    internal fun comicDocument(
+        bookId: String, finalTitle: String, finalAuthor: String, pages: List<ComicPageRef>, path: String, format: String
+    ): ReaderDocument {
+        val chapters = pages.map { p ->
+            val label = if (p.chapterTitle.isNotBlank()) "${p.chapterTitle} · P${p.pageIndex + 1}" else "第 ${p.pageIndex + 1} 页"
+            ParsedChapter(
+                index = p.pageIndex,
+                title = label,
+                blocks = listOf(ReaderBlock.ImageBlock(zipEntryPath = p.zipEntryPath, caption = label)),
+                totalChars = 1,
+                depth = 0
             )
         }
+        val toc = buildComicToc(pages)
+        return ReaderDocument(
+            bookId = bookId,
+            title = finalTitle,
+            author = finalAuthor,
+            chapters = chapters,
+            epubFilePath = if (format == BookFormat.CBZ.code) path else null,
+            tocNodes = toc,
+            format = format,
+            renderMode = DocumentRenderMode.COMIC,
+            sourceFilePath = path,
+            totalPageCount = pages.size,
+            comicPages = pages
+        )
     }
 
     private fun collectSortedImageEntries(zip: ZipFile): List<ComicPageRef> {

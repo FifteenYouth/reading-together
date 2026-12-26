@@ -69,6 +69,7 @@ class ReaderTypographyPreferenceTest {
                 .withPaperPreference(PaperTheme.STARLIGHT)
                 .copy(appAppearanceDark = true, letterSpacingEm = .17f,
                     font = ReaderFont.KAI, customBgImagePath = "saved-paper.png",
+                    headerOffsetDp = -8, footerOffsetDp = 3,
                     headerRight = HeaderSlot.BATTERY, footerCenter = FooterSlot.CHAPTER,
                     footerRight = FooterSlot.BATTERY)
             prefs.saveReaderTypography(config)
@@ -84,6 +85,8 @@ class ReaderTypographyPreferenceTest {
             assertEquals(.17f, reopened.letterSpacingEm, .0001f)
             assertEquals(ReaderFont.KAI, reopened.font)
             assertEquals("saved-paper.png", reopened.customBgImagePath)
+            assertEquals(-8, reopened.headerOffsetDp)
+            assertEquals(3, reopened.footerOffsetDp)
             assertEquals(HeaderSlot.BATTERY, reopened.headerRight)
             assertEquals(FooterSlot.BATTERY, reopened.footerRight)
             assertEquals(FooterSlot.CHAPTER, reopened.footerCenter)
@@ -112,7 +115,7 @@ class ReaderTypographyPreferenceTest {
 
     @Test fun cloudTypographyRoundTripsAndWithCurrentAppearancePaperKeepsSlots() = runBlocking {
         val base = ReaderTypographyConfig().withCurrentAppearancePaper(PaperTheme.SAGE)
-            .copy(fontSizeSp = 19.5f, letterSpacingEm = .15f, lineHeightMultiplier = 1.9f)
+            .copy(fontSizeSp = 19.5f, letterSpacingEm = .15f, lineHeightMultiplier = 1.9f, headerOffsetDp = 4, footerOffsetDp = -6)
         val darkBase = base.copy(appAppearanceDark = true).withCurrentAppearancePaper(PaperTheme.STARLIGHT)
         assertEquals(PaperTheme.SAGE, darkBase.lightPaper)
         assertEquals(PaperTheme.STARLIGHT, darkBase.darkPaper)
@@ -121,6 +124,8 @@ class ReaderTypographyPreferenceTest {
         assertEquals(PaperTheme.STARLIGHT, restored.darkPaper)
         assertEquals(19.5f, restored.fontSizeSp, .001f)
         assertEquals(.15f, restored.letterSpacingEm, .001f)
+        assertEquals(4, restored.headerOffsetDp)
+        assertEquals(-6, restored.footerOffsetDp)
 
         val file = File(temp.newFolder(), "reader.preferences_pb")
         val (scope, store) = open(file)

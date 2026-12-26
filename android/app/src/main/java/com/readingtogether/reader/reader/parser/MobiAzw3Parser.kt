@@ -1,6 +1,7 @@
 package com.readingtogether.reader.reader.parser
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -93,7 +94,7 @@ object MobiAzw3Parser : BookFormatParser {
                 author = author,
                 publisher = publisher,
                 intro = description.ifBlank { firstPara.take(120).ifBlank { "${fmt.code} 电子书，共 ${doc.chapters.size} 节。" } },
-                wordCountText = EpubParser.formatWordCount(totalChars),
+                wordCountText = if (doc.renderMode == DocumentRenderMode.COMIC) "${doc.totalPageCount} 页" else EpubParser.formatWordCount(totalChars),
                 chapterCount = doc.chapters.size.coerceAtLeast(1),
                 format = fmt.code,
                 coverBytes = coverBytes
@@ -161,30 +162,62 @@ object MobiAzw3Parser : BookFormatParser {
             else -> -1
         }
         val jsoupDoc = Jsoup.parse(html, "", Parser.htmlParser())
-        return HtmlParser.parseHtmlDocument(
-            bookId = bookId,
-            doc = jsoupDoc,
-            fallbackTitle = title,
-            sourceFilePath = sourceFilePath,
-            formatCode = formatCode,
-            explicitAuthor = author,
-            imageResolver = { imgEl ->
-                if (firstImgBase < 0) return@parseHtmlDocument null
-                val recAttr = imgEl.attr("recindex").trim().toIntOrNull()
-                    ?: Regex("""kindle:embed:([0-9A-Fa-f]+)""").find(imgEl.attr("src"))
-                        ?.groupValues?.get(1)?.toIntOrNull(16)
-                if (recAttr != null && recAttr >= 1) {
-                    val absRecIdx = firstImgBase + recAttr - 1
-                    if (absRecIdx in 0 until totalRecords) {
-                        return@parseHtmlDocument ReaderBlock.ImageBlock(
-                            zipEntryPath = "$IMAGE_URI_PREFIX$absRecIdx",
-                            caption = imgEl.attr("alt").trim()
-                        )
-                    }
+        val body = jsoupDoc.body()
+        val embed = Regex("""kindle:embed:([0-9a-v]+)""", RegexOption.IGNORE_CASE)
+        fun imageIndex(img: Element): Int? {
+            if (firstImgBase < 0) return null
+            val rel = img.attr("recindex").trim().toIntOrNull()
+                ?: embed.find(img.attr("src").ifBlank { img.attr("xlink:href").ifBlank { img.attr("href") } })
+                    ?.groupValues?.get(1)?.toIntOrNull(32) ?: return null
+            if (rel !in 1..(totalRecords - firstImgBase)) return null
+            return firstImgBase + rel - 1
+        }
+
+        // Preserve markup order (not PalmDB resource order), including repeated pages.
+        val images = body.select("img, image").mapNotNull(::imageIndex)
+        val textLength = body.text().count { !it.isWhitespace() }
+        if (images.size >= 2 && images.distinct().size >= 2 &&
+            (textLength <= 24 || (images.size >= 4 && textLength <= images.size * 18))) {
+            val pages = images.mapIndexed { index, record -> ComicPageRef(index, "$IMAGE_URI_PREFIX$record") }
+            return ComicArchiveParser.comicDocument(bookId, title, author, pages, sourceFilePath, formatCode)
+        }
+
+        // MOBI6 often has a linked contents page, followed by centred bold
+        // paragraphs rather than h1 elements. Don't promote the links themselves.
+        val contents = body.select("a[filepos]").map { it.text().trim() }.filter { it.length in 1..64 }.toSet()
+        val chapter = Regex("""第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回卷部篇集幕](?:[\s　：:·、].*)?""")
+        var frontToc = false
+        for (row in body.select("p")) {
+            if (row.selectFirst("a, img, sup") != null || row.text().length > 64) continue
+            val label = row.text().trim()
+            val decorated = row.attr("align").equals("center", true) || row.selectFirst("b, strong, font[size]") != null
+            if (!decorated) continue
+            if (label == "目录" && contents.size >= 2) {
+                frontToc = true
+                row.tagName("h1")
+            } else if (label in contents || chapter.matches(label)) {
+                row.tagName("h1")
+                val separator = row.previousElementSibling()?.takeIf { it.tagName() == "mbp:pagebreak" }
+                val plate = separator?.previousElementSibling()
+                if (plate != null && plate.text().isBlank() && plate.selectFirst("img") != null &&
+                    plate.previousElementSibling()?.tagName() == "mbp:pagebreak") {
+                    // A frontispiece between page breaks belongs with the chapter, not a new section.
+                    plate.previousElementSibling()?.remove()
+                    row.after(plate)
                 }
-                null
+                separator?.remove()
+            }
+        }
+        val doc = HtmlParser.parseHtmlDocument(
+            bookId = bookId, doc = jsoupDoc, fallbackTitle = title, sourceFilePath = sourceFilePath,
+            formatCode = formatCode, explicitAuthor = author,
+            imageResolver = { img ->
+                imageIndex(img)?.let { ReaderBlock.ImageBlock("$IMAGE_URI_PREFIX$it", caption = img.attr("alt").trim()) }
             }
         )
+        // Keep front matter addressable at its original index for existing bookmarks.
+        val toc = if (frontToc) doc.tocNodes.filterNot { it.title == "目录" } else doc.tocNodes
+        return doc.copy(title = title, tocNodes = toc.ifEmpty { doc.tocNodes })
     }
 
     private fun readPdbRecords(raf: RandomAccessFile): List<RecordEntry> {

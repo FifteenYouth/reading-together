@@ -625,7 +625,7 @@ object PageSheetRenderer {
 
         // 自定义页脚
         drawFooterMetadata(canvas, widthPx, heightPx, bottomMetaPx, horizontalPaddingPx,
-            page.chapterTitle, progressPercent, pageLabel, clockText, batteryPercent, typography, scaledDensity,
+            page.chapterTitle, progressPercent, pageLabel, clockText, batteryPercent, typography, density, scaledDensity,
             includeStatic = true, includeLive = !liveMetadataOverlay)
     }
 
@@ -642,11 +642,13 @@ object PageSheetRenderer {
                 typography.headerRight != HeaderSlot.TIME && typography.headerRight != HeaderSlot.BATTERY))) return
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 11.5f * scaledDensity
-            typeface = ReaderTypefaceProvider.serifTypeface()
+            typeface = Typeface.SANS_SERIF
             color = typography.effectiveMutedColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
-        val baseline = topMetaPx - 5f * density
+        val baseline = (topMetaPx - 5f * density + typography.headerOffsetDp * density)
+            .coerceAtLeast(-paint.ascent() + density)
+            .coerceAtMost(topMetaPx + 5f * density - paint.descent())
         val span = (widthPx - horizontalPaddingPx * 2f).coerceAtLeast(1f)
         fun drawSlot(slot: HeaderSlot, x: Float, maxWidth: Float) {
             if (slot == HeaderSlot.BATTERY) {
@@ -671,7 +673,7 @@ object PageSheetRenderer {
     internal fun drawFooterMetadata(
         canvas: Canvas, widthPx: Float, heightPx: Float, bottomMetaPx: Float, horizontalPaddingPx: Float,
         chapterTitle: String, progressPercent: Float, pageLabel: String, clockText: String, batteryPercent: Int?,
-        typography: ReaderTypographyConfig, scaledDensity: Float,
+        typography: ReaderTypographyConfig, density: Float, scaledDensity: Float,
         includeStatic: Boolean = true, includeLive: Boolean = true
     ) {
         if (!typography.showFooter) return
@@ -685,7 +687,10 @@ object PageSheetRenderer {
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val fm = paint.fontMetrics
-        val baseline = heightPx - bottomMetaPx / 2f - (fm.ascent + fm.descent) / 2f
+        val baseline = (heightPx - bottomMetaPx / 2f - (fm.ascent + fm.descent) / 2f +
+            typography.footerOffsetDp * density)
+            .coerceAtLeast(heightPx - bottomMetaPx - 5f * density - fm.ascent)
+            .coerceAtMost(heightPx - fm.descent - density)
         val span = (widthPx - horizontalPaddingPx * 2f).coerceAtLeast(1f)
         fun drawSlot(slot: FooterSlot, x: Float, alignment: Paint.Align) {
             paint.textAlign = alignment
@@ -719,7 +724,7 @@ object PageSheetRenderer {
         drawHeaderMetadata(canvas, widthPx, topMetaPx, horizontalPaddingPx, "", "", clockText,
             batteryPercent, typography, density, scaledDensity, includeStatic = false)
         drawFooterMetadata(canvas, widthPx, heightPx, bottomMetaPx, horizontalPaddingPx,
-            "", 0f, "", clockText, batteryPercent, typography, scaledDensity, includeStatic = false)
+            "", 0f, "", clockText, batteryPercent, typography, density, scaledDensity, includeStatic = false)
     }
 
     private fun ellipsizeText(text: String, paint: TextPaint, maxW: Float): String {

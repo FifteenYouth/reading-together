@@ -367,6 +367,9 @@ fun ReaderScreen(
     var document by remember(book.id) { mutableStateOf<ReaderDocument?>(null) }
     var isLoadingDoc by remember(book.id) { mutableStateOf(true) }
 
+    var chapterIndex by remember(book.id) {
+        mutableIntStateOf((initialChapterIndex ?: book.currentChapter).coerceAtLeast(0))
+    }
     var openAttempt by remember(book.id) { mutableIntStateOf(0) }
     LaunchedEffect(book.id, book.localFilePath, openAttempt) {
         hasReadablePage = false
@@ -378,12 +381,14 @@ fun ReaderScreen(
         } catch (e: Exception) {
             null
         }
+        val loaded = document
+        if (loaded != null && loaded.format in setOf("MOBI", "AZW3") && chapterIndex == 0 &&
+            book.progress == 0f && book.currentCharOffset == 0 && loaded.chapters.firstOrNull()?.title == "目录" && initialChapterIndex == null) {
+            chapterIndex = loaded.tocNodes.firstOrNull()?.chapterIndex ?: 0
+        }
         isLoadingDoc = false
     }
 
-    var chapterIndex by remember(book.id) {
-        mutableIntStateOf((initialChapterIndex ?: book.currentChapter).coerceAtLeast(0))
-    }
     var anchorCharOffset by remember(book.id) {
         mutableIntStateOf(if (initialChapterIndex != null) 0 else book.currentCharOffset)
     }
@@ -477,6 +482,8 @@ fun ReaderScreen(
                 initialPageIndex = (initialChapterIndex ?: book.currentChapter).coerceAtLeast(0),
                 typography = typography,
                 bookAnnotations = bookAnnotations,
+                onUpsertAnnotation = onUpsertAnnotation,
+                onDeleteAnnotation = onDeleteAnnotation,
                 bookBookmarks = bookBookmarks,
                 bookStatSummary = bookStatSummary,
                 sessionSeconds = sessionAccumSec,
@@ -984,7 +991,7 @@ fun ReaderScreen(
                         val annHash = annotationsByChapter[pg.chapterIndex]?.hashCode() ?: 0
                         val crHash = if (coReadEnabled) coReadByChapter[pg.chapterIndex]?.hashCode() ?: 0 else -1
                         val bgHash = "${typography.customBgImagePath}_${typography.effectiveIsDark}_${typography.effectiveCustomBgScrimAlpha}_${customBgBitmap?.generationId}".hashCode()
-                        val hfHash = "${typography.showHeader}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
+                        val hfHash = "${typography.showHeader}_${typography.headerOffsetDp}_${typography.footerOffsetDp}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
                         return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${pg.startCharOffset}_${pg.endCharOffset}_${pg.totalPagesInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${paper.key}_${typography.effectiveLetterSpacingEm}_${pagePercent(pg)}_${wInt}_${hInt}_${scaledD}_${pageImageHash}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
                     }
 
@@ -2596,7 +2603,7 @@ private fun ReaderMetaBottomRow(
     }) {
         PageSheetRenderer.drawFooterMetadata(drawContext.canvas.nativeCanvas, size.width, size.height, size.height,
             typography.horizontalMarginDp.dp.toPx(), chapterTitle, pct, pageLabel, clockText, battery,
-            typography, density.density * density.fontScale)
+            typography, density.density, density.density * density.fontScale)
     }
 }
 

@@ -274,6 +274,9 @@ data class ReaderTypographyConfig(
     val customBgDarkMode: Boolean = false,
     val customBgScrimAlpha: Float = 0.28f,
     val turnMode: PageTurnMode = PageTurnMode.SIMULATION,
+    // Display offsets only. Positive moves down, without changing pagination.
+    val headerOffsetDp: Int = 0,
+    val footerOffsetDp: Int = 0,
     val showHeader: Boolean = true,
     val headerLeft: HeaderSlot = HeaderSlot.CHAPTER,
     val headerRight: HeaderSlot = HeaderSlot.BOOK,
