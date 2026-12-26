@@ -177,8 +177,12 @@ function Get-OrCreateDraftRelease {
         "release", "create", $TagName, "--repo", $RepoName, "--draft",
         "--target", $TargetSha, "--title", $RelTitle, "--notes-file", $NotesPath
     ) | Out-Null
-    $all = Invoke-NativeQuiet "gh" @("api", "repos/$RepoName/releases?per_page=100") | ConvertFrom-Json
-    $draft = @($all | Where-Object { $_.tag_name -eq $TagName -and $_.draft }) | Select-Object -First 1
+    $draft = $null
+    for ($i = 0; $i -lt 8 -and -not $draft; $i++) {
+        $all = Invoke-NativeQuiet "gh" @("api", "repos/$RepoName/releases?per_page=100") | ConvertFrom-Json
+        $draft = @($all | Where-Object { $_.tag_name -eq $TagName -and $_.draft }) | Select-Object -First 1
+        if (-not $draft) { Start-Sleep -Seconds 3 }
+    }
     if (-not $draft) { throw "草稿创建后未能查询到（tag=$TagName）" }
     return $draft
 }
