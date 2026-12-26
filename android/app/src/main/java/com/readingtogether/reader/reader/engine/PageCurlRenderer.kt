@@ -504,6 +504,28 @@ object PageSheetRenderer {
             color = paper.titleAccentColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
+        val subHeadingPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = typography.fontSizeSp * 1.12f * scaledDensity
+                typeface = Typeface.create(serifType, Typeface.BOLD)
+                color = typography.effectiveTextColor.toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
+        }
+        val codePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = (typography.fontSizeSp * 0.84f * scaledDensity).coerceAtLeast(11f * scaledDensity)
+                typeface = ReaderTypefaceProvider.monoTypeface()
+                color = typography.effectiveTextColor.copy(alpha = 0.90f).toArgb()
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
+        }
+        val codeBoxBgPaint by lazy(LazyThreadSafetyMode.NONE) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = paper.dividerColor.copy(alpha = if (paper.isDark) 0.45f else 0.36f).toArgb()
+            }
+        }
         val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
             TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = typography.fontSizeSp * 0.96f * scaledDensity
@@ -546,6 +568,11 @@ object PageSheetRenderer {
             canvas, page, chapterAnnotations, paper, density, chapterCoReadAnnotations, coReadEnabled
         )
 
+        for (box in page.codeBoxes) {
+            val r = 8f * density
+            canvas.drawRoundRect(box.rect, r, r, codeBoxBgPaint)
+        }
+
         for (div in page.dividers) {
             canvas.drawLine(div.startX, div.y, div.endX, div.y, dividerPaint)
         }
@@ -570,9 +597,11 @@ object PageSheetRenderer {
             }
             val paint = when (line.kind) {
                 LineKind.CHAPTER_TITLE -> titlePaint
-                LineKind.BODY -> bodyPaint
+                LineKind.SUB_HEADING -> subHeadingPaint
+                LineKind.BODY, LineKind.LIST_ITEM -> bodyPaint
                 LineKind.QUOTE -> quotePaint
                 LineKind.ATTRIBUTION -> attrPaint
+                LineKind.CODE -> codePaint
             }
             val txt = line.text
             for (i in txt.indices) {

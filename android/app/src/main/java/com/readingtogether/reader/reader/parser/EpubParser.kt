@@ -712,16 +712,7 @@ object EpubParser {
         }
     }
 
-    private fun blocksTotalChars(blocks: List<ReaderBlock>): Int = blocks.sumOf { block ->
-        when (block) {
-            is ReaderBlock.ChapterTitle -> block.title.length
-            is ReaderBlock.Paragraph -> block.text.length
-            is ReaderBlock.QuoteBlock -> block.text.length
-            is ReaderBlock.AttributionBlock -> block.text.length
-            is ReaderBlock.ImageBlock -> 1
-            ReaderBlock.Divider -> 0
-        }
-    }
+    private fun blocksTotalChars(blocks: List<ReaderBlock>): Int = blocksCharCount(blocks)
 
     private fun pickFallbackTitle(
         blocks: List<ReaderBlock>,

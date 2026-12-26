@@ -19,10 +19,18 @@ import kotlin.math.roundToInt
 
 enum class LineKind {
     CHAPTER_TITLE,
+    SUB_HEADING,
     BODY,
     QUOTE,
-    ATTRIBUTION
+    ATTRIBUTION,
+    LIST_ITEM,
+    CODE
 }
+
+data class LaidOutCodeBox(
+    val rect: RectF,
+    val language: String = ""
+)
 
 data class InlineBadgeRun(
     val id: String,
@@ -79,7 +87,8 @@ data class LaidOutPage(
     val images: List<LaidOutImage>,
     val dividers: List<LaidOutDivider>,
     val footnotes: List<InlineBadgeRun>,
-    val usedHeightPx: Float
+    val usedHeightPx: Float,
+    val codeBoxes: List<LaidOutCodeBox> = emptyList()
 )
 
 data class HitCharResult(
@@ -425,12 +434,15 @@ object PageLayoutEngine {
     ): List<LaidOutPage> {
         val bodySizePx = config.fontSizeSp * scaledDensity
         val titleSizePx = bodySizePx * 1.32f
+        val subHeadingSizePx = bodySizePx * 1.12f
         val quoteSizePx = bodySizePx * 0.96f
         val attrSizePx = bodySizePx * 0.93f
+        val codeSizePx = (bodySizePx * 0.84f).coerceAtLeast(11f * scaledDensity)
 
         val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config)
         val quoteTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, config) }
         val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+        val monoTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.monoTypeface() }
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = bodySizePx
@@ -441,6 +453,13 @@ object PageLayoutEngine {
             textSize = titleSizePx
             typeface = serifBold
             textLocale = Locale.SIMPLIFIED_CHINESE
+        }
+        val subHeadingPaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = subHeadingSizePx
+                typeface = serifBold
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
         }
         val quotePaint by lazy(LazyThreadSafetyMode.NONE) {
             TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -456,16 +475,27 @@ object PageLayoutEngine {
                 textLocale = Locale.SIMPLIFIED_CHINESE
             }
         }
+        val codePaint by lazy(LazyThreadSafetyMode.NONE) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = codeSizePx
+                typeface = monoTypeface
+                textLocale = Locale.SIMPLIFIED_CHINESE
+            }
+        }
 
         val bodyMetricCache = GlyphMetrics(256)
         val titleMetricCache = GlyphMetrics(64)
+        val subHeadingMetricCache = GlyphMetrics(64)
         val quoteMetricCache = GlyphMetrics(128)
         val attrMetricCache = GlyphMetrics(64)
+        val codeMetricCache = GlyphMetrics(128)
 
         val bodyLineHeight = bodySizePx * config.lineHeightMultiplier
         val titleLineHeight = titleSizePx * 1.48f
+        val subHeadingLineHeight = subHeadingSizePx * 1.52f
         val quoteLineHeight = quoteSizePx * (config.lineHeightMultiplier * 0.96f).coerceAtLeast(1.62f)
         val attrLineHeight = attrSizePx * 1.62f
+        val codeLineHeight = codeSizePx * 1.52f
 
         val paraGap = (config.paragraphSpacingDp * density).coerceAtLeast(0f)
         val quoteGap = (config.paragraphSpacingDp * density * 0.72f).coerceAtLeast(2f * density)
@@ -480,6 +510,7 @@ object PageLayoutEngine {
         var curImages = mutableListOf<LaidOutImage>()
         var curDividers = mutableListOf<LaidOutDivider>()
         var curFootnotes = mutableListOf<InlineBadgeRun>()
+        var curCodeBoxes = mutableListOf<LaidOutCodeBox>()
         var curY = 0f
         var pageStartOffset: Int? = null
         var pageEndOffset = 0
@@ -500,13 +531,15 @@ object PageLayoutEngine {
                     images = curImages,
                     dividers = curDividers,
                     footnotes = curFootnotes,
-                    usedHeightPx = curY
+                    usedHeightPx = curY,
+                    codeBoxes = curCodeBoxes
                 )
             )
             curLines = mutableListOf()
             curImages = mutableListOf()
             curDividers = mutableListOf()
             curFootnotes = mutableListOf()
+            curCodeBoxes = mutableListOf()
             curY = 0f
             pageStartOffset = null
             pageEndOffset = 0
@@ -766,6 +799,186 @@ object PageLayoutEngine {
                     }
                     curY += 16f * density
                     runningCharOffset += block.text.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.SubHeading -> {
+                    val topGap = if (curY == 0f) 10f * density else 16f * density
+                    ensureSpace(topGap + subHeadingLineHeight)
+                    curY += if (curY == 0f) 6f * density else topGap
+                    val fm = subHeadingPaint.fontMetrics
+                    val wrapped = wrapTextToLines(
+                        text = block.text,
+                        paint = subHeadingPaint,
+                        metricCache = subHeadingMetricCache,
+                        maxWidthFirstLine = contentWidthPx,
+                        maxWidthNextLine = contentWidthPx,
+                        trackingEm = config.effectiveLetterSpacingEm,
+                        checkCancelled = checkCancelled
+                    )
+                    for (wLine in wrapped) {
+                        ensureSpace(subHeadingLineHeight)
+                        val baseline = curY + subHeadingLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                        val placement = buildPlacement(wLine, subHeadingPaint, leftEdgePx, contentWidthPx, justify = false)
+                        val lineStart = runningCharOffset + wLine.startIdx
+                        val lineEnd = runningCharOffset + wLine.endIdx
+                        curLines.add(
+                            LaidOutLine(
+                                kind = LineKind.SUB_HEADING,
+                                text = wLine.text,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
+                                baselineY = baseline,
+                                topY = curY,
+                                bottomY = curY + subHeadingLineHeight,
+                                fontSizePx = subHeadingSizePx,
+                                charStartOffset = lineStart,
+                                charEndOffset = lineEnd
+                            )
+                        )
+                        includeSpan(lineStart, lineEnd)
+                        curY += subHeadingLineHeight
+                    }
+                    curY += 8f * density
+                    runningCharOffset += block.text.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.ListItem -> {
+                    val fm = bodyPaint.fontMetrics
+                    val fullItemText = "${block.marker} ${block.text}"
+                    val baseIndentPx = (10f + block.indentLevel * 14f) * density
+                    val markerPrefixShift = block.marker.length + 1
+                    val shiftedFns = block.footnotes.associate { fn ->
+                        (fn.charOffset + markerPrefixShift) to fn
+                    }
+                    val itemLeft = leftEdgePx + baseIndentPx
+                    val itemWidth = (contentWidthPx - baseIndentPx).coerceAtLeast(100f)
+                    val hangIndent = (bodySizePx * 1.15f).coerceAtMost(itemWidth * 0.25f)
+                    val wrapped = wrapTextToLines(
+                        text = fullItemText,
+                        paint = bodyPaint,
+                        metricCache = bodyMetricCache,
+                        maxWidthFirstLine = itemWidth,
+                        maxWidthNextLine = (itemWidth - hangIndent).coerceAtLeast(80f),
+                        footnotes = shiftedFns,
+                        trackingEm = config.effectiveLetterSpacingEm,
+                        checkCancelled = checkCancelled
+                    )
+                    for ((idx, wLine) in wrapped.withIndex()) {
+                        ensureSpace(bodyLineHeight)
+                        val lx = if (idx == 0) itemLeft else itemLeft + hangIndent
+                        val lw = if (idx == 0) itemWidth else (itemWidth - hangIndent).coerceAtLeast(80f)
+                        val baseline = curY + bodyLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                        val isLast = idx == wrapped.lastIndex
+                        val placement = buildPlacement(wLine, bodyPaint, lx, lw, justify = !isLast && wLine.text.length >= 6)
+                        val badges = buildBadges(wLine, placement.slotXs, baseline, bodySizePx, density)
+                        curFootnotes.addAll(badges)
+                        val lineStart = runningCharOffset + wLine.startIdx
+                        val lineEnd = runningCharOffset + wLine.endIdx
+                        curLines.add(
+                            LaidOutLine(
+                                kind = LineKind.LIST_ITEM,
+                                text = wLine.text,
+                                charXs = placement.drawXs,
+                                charAdvances = placement.slotWidths,
+                                charSlotXs = placement.slotXs,
+                                glyphEnds = wLine.glyphEnds,
+                                baselineY = baseline,
+                                topY = curY,
+                                bottomY = curY + bodyLineHeight,
+                                fontSizePx = bodySizePx,
+                                badges = badges,
+                                charStartOffset = lineStart,
+                                charEndOffset = lineEnd
+                            )
+                        )
+                        includeSpan(lineStart, lineEnd)
+                        curY += bodyLineHeight
+                    }
+                    curY += paraGap * 0.45f
+                    runningCharOffset += fullItemText.length
+                    prevBlockWasQuote = false
+                }
+
+                is ReaderBlock.CodeBlock -> {
+                    val fm = codePaint.fontMetrics
+                    val padH = 10f * density
+                    val padV = 8f * density
+                    val innerLeft = leftEdgePx + padH
+                    val innerWidth = (contentWidthPx - padH * 2f).coerceAtLeast(100f)
+                    if (curY > 0f) curY += 6f * density
+                    ensureSpace(codeLineHeight + padV * 2f)
+
+                    val rawCodeLines = block.code.split('\n')
+                    var localBase = 0
+                    var boxTopY = curY
+                    curY += padV
+                    var boxHasLines = false
+
+                    fun sealCodeBox() {
+                        if (boxHasLines) {
+                            curCodeBoxes.add(
+                                LaidOutCodeBox(
+                                    rect = RectF(leftEdgePx, boxTopY, rightEdgePx, curY + padV),
+                                    language = block.language
+                                )
+                            )
+                            curY += padV
+                            boxHasLines = false
+                        }
+                    }
+
+                    for (codeLine in rawCodeLines) {
+                        val safeLine = if (codeLine.isEmpty()) " " else codeLine
+                        val wrapped = wrapTextToLines(
+                            text = safeLine,
+                            paint = codePaint,
+                            metricCache = codeMetricCache,
+                            maxWidthFirstLine = innerWidth,
+                            maxWidthNextLine = innerWidth,
+                            trackingEm = 0f,
+                            checkCancelled = checkCancelled
+                        )
+                        for (wLine in wrapped) {
+                            if (curY > 0f && curY + codeLineHeight + padV > contentHeightPx) {
+                                sealCodeBox()
+                                flushPage()
+                                boxTopY = curY
+                                curY += padV
+                            }
+                            val baseline = curY + codeLineHeight / 2f - (fm.ascent + fm.descent) / 2f
+                            val placement = buildPlacement(wLine, codePaint, innerLeft, innerWidth, justify = false)
+                            val lineStart = runningCharOffset + localBase + wLine.startIdx
+                            val lineEnd = (runningCharOffset + localBase + wLine.endIdx)
+                                .coerceAtMost(runningCharOffset + block.code.length)
+                            curLines.add(
+                                LaidOutLine(
+                                    kind = LineKind.CODE,
+                                    text = wLine.text,
+                                    charXs = placement.drawXs,
+                                    charAdvances = placement.slotWidths,
+                                    charSlotXs = placement.slotXs,
+                                    glyphEnds = wLine.glyphEnds,
+                                    baselineY = baseline,
+                                    topY = curY,
+                                    bottomY = curY + codeLineHeight,
+                                    fontSizePx = codeSizePx,
+                                    charStartOffset = lineStart,
+                                    charEndOffset = lineEnd
+                                )
+                            )
+                            includeSpan(lineStart, lineEnd)
+                            curY += codeLineHeight
+                            boxHasLines = true
+                        }
+                        localBase += codeLine.length + 1
+                    }
+                    sealCodeBox()
+                    curY += paraGap * 0.7f
+                    runningCharOffset += block.code.length
                     prevBlockWasQuote = false
                 }
 

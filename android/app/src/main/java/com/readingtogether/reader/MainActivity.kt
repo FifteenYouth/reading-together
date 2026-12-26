@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ChapterPreview
 import com.readingtogether.reader.data.ReaderViewModel
+import com.readingtogether.reader.reader.parser.BookFormatRegistry
 import com.readingtogether.reader.data.ReaderCrashReceipt
 import com.readingtogether.reader.ui.components.DengyeSplashOverlay
 import com.readingtogether.reader.ui.components.shouldPlayBrandLaunch
@@ -653,7 +654,7 @@ private fun DengyeApp(
                         ) },
                         onImportLocalBook = {
                             viewModel.clearShelfImportFeedback()
-                            directImportLauncher.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
+                            directImportLauncher.launch(BookFormatRegistry.PICKER_MIME_TYPES)
                         },
                         onOpenCustomize = { viewModel.setShowShelfCustomizeSheet(true) },
                         onEnterManage = viewModel::enterShelfManageMode,
@@ -979,7 +980,7 @@ private fun DengyeApp(
             stagedName = state.stagedUploadName,
             stagedMeta = state.stagedUploadMeta,
             onPickFile = {
-                uploadStageLauncher.launch(arrayOf("application/epub+zip", "text/plain", "application/octet-stream"))
+                uploadStageLauncher.launch(BookFormatRegistry.PICKER_MIME_TYPES)
             },
             onScrapeInfo = { query -> viewModel.openMetadataScraper(null, query) },
             onDismiss = { viewModel.setShowUploadSheet(false) },

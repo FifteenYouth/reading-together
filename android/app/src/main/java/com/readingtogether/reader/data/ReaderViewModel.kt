@@ -1963,7 +1963,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 throw cancelled
             } catch (err: Exception) {
                 val reason = when (err) {
-                    is java.util.zip.ZipException -> "这不是可读取的 EPUB 文件"
+                    is java.util.zip.ZipException -> "这不是可读取的压缩电子书或文档文件"
                     is SecurityException, is java.io.FileNotFoundException -> "无法读取所选文件，请重新选择"
                     else -> err.message ?: "不支持的电子书"
                 }
@@ -2267,7 +2267,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val draft = _uiState.value
         if (draft.isPublishingBook) return
-        val uri = draft.stagedUploadUri ?: return showToast("请先选择要共享的 EPUB 或 TXT 文件")
+        val uri = draft.stagedUploadUri ?: return showToast("请先选择要共享的电子书或文档文件")
         val cloud = getCloudClient() ?: return showToast("共享书库需要先登录；仅在本机阅读请从书架导入")
         if (!draft.isCurrentUserAdmin) return showToast("只有管理员可以上传至共享书库")
         _uiState.update { it.copy(isPublishingBook = true) }

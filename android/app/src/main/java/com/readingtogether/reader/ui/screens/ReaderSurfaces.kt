@@ -3,6 +3,11 @@ package com.readingtogether.reader.ui.screens
 import com.readingtogether.reader.ui.theme.VresoSans
 import android.os.Build
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.LazyListState
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.Dp
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.MochiGlassSurface
@@ -281,6 +286,58 @@ internal fun ReaderCitation(quote: String, source: String, paper: PaperTheme) {
             Text(quote, color = paper.textColor, fontFamily = VresoSans, fontSize = 15.sp, lineHeight = 23.sp,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (source.isNotBlank()) Text(source, color = paper.mutedColor, fontFamily = VresoSans, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// Loading placeholders and decoded pages have different heights. A remeasure alone
+// must never move the saved position. Track the page under the viewport while scrolling.
+internal fun LazyListState.scrollingPage(): Int? {
+    if (!isScrollInProgress) return null
+    val layout = layoutInfo
+    val center = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
+    return when {
+        !canScrollBackward -> 0
+        !canScrollForward -> layout.totalItemsCount - 1
+        else -> layout.visibleItemsInfo.lastOrNull { it.offset <= center }?.index
+    }
+}
+
+@Composable
+internal fun FixedPageControls(
+    current: Int,
+    total: Int,
+    paper: PaperTheme,
+    haze: HazeState,
+    backdrop: MochiBackdrop?,
+    onSeek: (Int) -> Unit,
+    tools: @Composable ColumnScope.() -> Unit
+) {
+    var draft by remember(current) { mutableStateOf<Float?>(null) }
+    val page = draft?.roundToInt() ?: current
+    ReaderOpticSurface(paper, haze, backdrop, Modifier.navigationBarsPadding().widthIn(max = 540.dp)
+        .fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), radius = 28.dp, frosted = true) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("第 ${page + 1} / $total 页", color = paper.textColor, fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = VresoSans)
+                Text(java.lang.String.format(java.util.Locale.US, "%.1f%%", (page + 1) * 100f / total),
+                    color = paper.titleAccentColor, fontSize = 12.sp, fontFamily = VresoSans)
+            }
+            if (total > 1) {
+                ReaderMochiSlider(
+                    value = draft ?: current.toFloat(), onValueChange = { draft = it },
+                    valueRange = 0f..(total - 1).toFloat(), paper = paper, keyboardStep = 1f,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "阅读进度" },
+                    onValueChangeFinished = {
+                        val target = draft?.roundToInt()
+                        draft = null
+                        if (target != null && target != current) onSeek(target)
+                    }
+                )
+            }
+            tools()
         }
     }
 }

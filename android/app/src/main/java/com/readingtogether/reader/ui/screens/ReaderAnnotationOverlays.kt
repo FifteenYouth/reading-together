@@ -88,6 +88,7 @@ import com.readingtogether.reader.data.SearchHit
 import com.readingtogether.reader.data.rangesOverlap
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.parser.ReaderDocument
+import com.readingtogether.reader.reader.parser.DocumentRenderMode
 import androidx.compose.runtime.mutableStateMapOf
 import com.readingtogether.reader.ui.components.CloseIcon
 import com.readingtogether.reader.ui.components.DengyeUserAvatar
@@ -513,7 +514,12 @@ fun ReaderLibraryDrawer(
     onDeleteBookmark: (String) -> Unit,
     onClose: () -> Unit
 ) {
-    val tabs = if (allowCoRead) listOf("目录", "划线", "共读", "书签") else listOf("目录", "划线", "书签")
+    val fixedPages = doc.renderMode != DocumentRenderMode.FLOW
+    val tabs = when {
+        fixedPages -> listOf("目录", "书签")
+        allowCoRead -> listOf("目录", "划线", "共读", "书签")
+        else -> listOf("目录", "划线", "书签")
+    }
     var tabIndex by rememberSaveable(doc.bookId, allowCoRead) { mutableIntStateOf(0) }
     val selectedIndex = tabIndex.coerceIn(tabs.indices)
     val activeTab = tabs[selectedIndex]
@@ -547,10 +553,10 @@ fun ReaderLibraryDrawer(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(doc.title, color = paper.textColor, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
                         fontFamily = VresoSans, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                    Text(listOf(doc.author, "${doc.chapters.size} 章").filter(String::isNotBlank).joinToString(" · "),
+                    Text(listOf(doc.author, if (fixedPages) "${doc.totalPageCount} 页" else "${doc.chapters.size} 章").filter(String::isNotBlank).joinToString(" · "),
                         color = paper.mutedColor, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                ReaderRaisedIconAction("搜索本书", paper, onSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
+                if (!fixedPages) ReaderRaisedIconAction("搜索本书", paper, onSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
                 ReaderRaisedIconAction("关闭书内导航", paper, onClose) {
                     CloseIcon(tint = paper.mutedColor, size = 17.dp)
                 }

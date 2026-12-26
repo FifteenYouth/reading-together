@@ -428,6 +428,54 @@ test("Dengye server full end-to-end API workflow", async () => {
     hotBackupSqlite(app.db, backupFile);
     assert.equal(fs.existsSync(backupFile), true);
     assert.ok(fs.statSync(backupFile).size > 0);
+
+    // 15. A format field must not turn an unsupported extension into an EPUB.
+    for (const fileName of ["unknown.bin", "unknown.constructor", "unknown.zip"]) {
+      const invalid = new FormData();
+      invalid.append("title", "Unknown");
+      invalid.append("format", "EPUB");
+      invalid.append("file", new Blob(["unsupported"]), fileName);
+      const response = await fetch(`${baseUrl}/api/books`, {
+        method: "POST", headers: { Authorization: `Bearer ${adminToken}` }, body: invalid,
+      });
+      assert.equal(response.status, 400);
+      assert.equal((await response.json() as { error: string }).error, "unsupported_format");
+    }
+    // Exercise the transport independently of Android's document validation.
+    for (const sample of [
+      { fileName: "notes.mdown", format: "MD", mime: "text/plain", expectedMime: "text/markdown", bytes: Buffer.from("## Notes") },
+      { fileName: "book.txt", format: "TXT", mime: "text/plain", expectedMime: "text/plain", bytes: Buffer.from("text") },
+      { fileName: "book.prc", format: "MOBI", mime: "application/octet-stream", expectedMime: "application/x-mobipocket-ebook", bytes: Buffer.from("BOOKMOBI") },
+      { fileName: "book.kf8", format: "AZW3", mime: "application/octet-stream", expectedMime: "application/vnd.amazon.ebook", bytes: Buffer.from("BOOKMOBI") },
+      { fileName: "book.docx", format: "DOCX", mime: "application/zip", expectedMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytes: Buffer.from("PK") },
+      { fileName: "book.fb2.zip", format: "FB2", mime: "application/zip", expectedMime: "application/x-fictionbook+xml", bytes: Buffer.from("PK") },
+      { fileName: "book.xhtml", format: "HTML", mime: "text/html", expectedMime: "application/octet-stream", bytes: Buffer.from("<p>html</p>") },
+      { fileName: "book.RTF", format: "RTF", mime: "text/rtf", expectedMime: "application/rtf", bytes: Buffer.from("rtf") },
+      { fileName: "notes.md", format: "MD", mime: "text/markdown", expectedMime: "text/markdown", bytes: Buffer.from("# Title\nBody", "utf8") },
+      { fileName: "paper.pdf", format: "PDF", mime: "application/pdf", expectedMime: "application/pdf", bytes: Buffer.from("%PDF-1.4\n%%EOF", "latin1") },
+      { fileName: "vol1.cbz", format: "CBZ", mime: "application/vnd.comicbook+zip", expectedMime: "application/vnd.comicbook+zip", bytes: Buffer.from("PK\x03\x04cbz-sample", "latin1") },
+    ]) {
+      const mf = new FormData();
+      mf.append("title", `Multi ${sample.format}`);
+      mf.append("author", "测试作者");
+      mf.append("format", sample.format);
+      mf.append("file", new Blob([sample.bytes], { type: sample.mime }), sample.fileName);
+      const up = await fetch(`${baseUrl}/api/books`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: mf,
+      });
+      assert.equal(up.status, 201);
+      const upJson = (await up.json()) as { book: { id: string; format: string } };
+      assert.equal(upJson.book.format, sample.format);
+
+      const dl = await fetch(`${baseUrl}/api/books/${upJson.book.id}/file`, {
+        headers: { Authorization: `Bearer ${memberToken}` },
+      });
+      assert.equal(dl.status, 200);
+      assert.ok((dl.headers.get("content-type") ?? "").includes(sample.expectedMime));
+      assert.deepEqual(Buffer.from(await dl.arrayBuffer()), sample.bytes);
+    }
   } finally {
     await app.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
