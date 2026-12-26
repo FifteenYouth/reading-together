@@ -21,6 +21,12 @@ import org.junit.After
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.readingtogether.reader.data.AppTab
+import com.readingtogether.reader.data.BookReadingStatSummary
+import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
+import com.readingtogether.reader.reader.parser.ComicArchiveParser
+import com.readingtogether.reader.reader.parser.LocalBookRepository
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import com.readingtogether.reader.data.ChapterPreview
 import com.readingtogether.reader.data.ReaderUiState
 import com.readingtogether.reader.data.ProfileReadingStats
@@ -288,6 +294,47 @@ class EditorialRenderTest {
         // Scroll the actual nested list above the floating read-action bar.
         list.performTouchInput { swipeUp(startY = height * .72f, endY = height * .33f, durationMillis = 350) }
         shot("05-detail-toc")
+    }
+
+    @Test fun comicOnlyRecordsDecodedPagesAndKeepsPositionOnModeChange() {
+        val book = editorialBooks(ui.activity).first()
+        val file = File(ui.activity.cacheDir, "sample.cbz")
+        val repo = LocalBookRepository(ui.activity)
+        ZipOutputStream(file.outputStream()).use { zip ->
+            for (i in 1..3) {
+                zip.putNextEntry(ZipEntry("第 $i 话/page.png"))
+                if (i == 3) zip.write(byteArrayOf(1, 2, 3)) else {
+                    val bitmap = Bitmap.createBitmap(360, 840, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(0xfffaf5e8.toInt())
+                    android.graphics.Canvas(bitmap).drawText("Page $i", 92f, 420f,
+                        android.graphics.Paint().apply { textSize = 42f })
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                    bitmap.recycle()
+                }
+                zip.closeEntry()
+            }
+        }
+        val doc = ComicArchiveParser.parseDocument(book.id, book.title, file).getOrThrow()
+        val saved = mutableListOf<Int>()
+        var readable = false
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ComicReaderView(book, doc, 1, ReaderTypographyConfig(), repo, emptyList(),
+                    BookReadingStatSummary(), 0, {}, { readable = it },
+                    { page, _, _ -> saved.add(page) }, { _, _, _, _ -> }, {}, {})
+            }
+        }
+        ui.waitUntil(10000) { readable }
+        ui.onNodeWithContentDescription("漫画第 2 页").performTouchInput { click() }
+        ui.onNodeWithText("普通左翻").assertIsDisplayed()
+        shot("36-comic-controls")
+        ui.onNodeWithText("普通左翻").performTouchInput { click() }
+        ui.waitForIdle()
+        assertEquals(listOf(1), saved.distinct())
+        ui.onNodeWithContentDescription("漫画第 2 页").performTouchInput { swipeLeft() }
+        ui.waitUntil(10000) { !readable }
+        ui.onNodeWithText("第 3 页图片无法显示").assertIsDisplayed()
+        assertEquals(listOf(1), saved.distinct())
     }
 
     @Test fun actualReaderHierarchy() {

@@ -1,8 +1,8 @@
 package com.readingtogether.reader.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Canvas
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,20 +34,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +74,6 @@ import com.readingtogether.reader.data.BookReadingStatSummary
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.ReaderDocument
-import com.readingtogether.reader.ui.components.BackIcon
-import com.readingtogether.reader.ui.components.BookmarkIcon
 import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.TocIcon
 import com.readingtogether.reader.ui.components.tapScale
@@ -89,7 +87,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class PdfViewMode(val label: String) {
@@ -107,14 +104,20 @@ private enum class PdfFilterMode(val label: String) {
  * 线程安全的原生 PdfRenderer 包装器：
  * Android PdfRenderer 同时只允许打开 1 个 Page 且非线程安全，通过 Mutex 串行化所有光栅化请求。
  */
-private class SafePdfSession(file: File) : AutoCloseable {
+private class SafePdfSession(file: File) {
     private val mutex = Mutex()
-    private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val renderer: PdfRenderer = PdfRenderer(pfd)
+    private val renderer = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).let { fd ->
+        try {
+            PdfRenderer(fd) // Takes ownership of fd on success.
+        } catch (error: Throwable) {
+            fd.close()
+            throw error
+        }
+    }
     @Volatile
     private var closed = false
 
-    val pageCount: Int get() = if (closed) 0 else renderer.pageCount
+    val pageCount = renderer.pageCount
 
     suspend fun renderPage(
         index: Int,
@@ -177,11 +180,11 @@ private class SafePdfSession(file: File) : AutoCloseable {
         return cropped
     }
 
-    override fun close() {
-        if (closed) return
-        closed = true
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
+    suspend fun close() = mutex.withLock {
+        if (!closed) {
+            closed = true
+            renderer.close()
+        }
     }
 }
 
@@ -225,6 +228,7 @@ fun PdfReaderView(
     bookStatSummary: BookReadingStatSummary,
     sessionSeconds: Int,
     onRefreshBookStats: () -> Unit,
+    onPageReadable: (Boolean) -> Unit,
     onProgressSave: (chapterIndex: Int, charOffset: Int, percent: Float) -> Unit,
     onToggleBookmark: (chapterIndex: Int, chapterTitle: String, charOffset: Int, excerpt: String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
@@ -234,12 +238,22 @@ fun PdfReaderView(
     val scope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
 
-    val session = remember(filePath) {
-        filePath?.let { path -> runCatching { SafePdfSession(File(path)) }.getOrNull() }
+    var activeSession by remember(filePath) { mutableStateOf<SafePdfSession?>(null) }
+    var opening by remember(filePath) { mutableStateOf(true) }
+    LaunchedEffect(filePath) {
+        var opened: SafePdfSession? = null
+        try {
+            withContext(Dispatchers.IO) {
+                opened = filePath?.let { runCatching { SafePdfSession(File(it)) }.getOrNull() }
+            }
+            activeSession = opened
+            opening = false
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
+        }
     }
-    DisposableEffect(session) {
-        onDispose { session?.close() }
-    }
+    val session = activeSession
 
     val totalPages = (session?.pageCount ?: document.totalPageCount).coerceAtLeast(1)
     var currentPage by remember(book.id) { mutableIntStateOf(initialPageIndex.coerceIn(0, totalPages - 1)) }
@@ -256,7 +270,7 @@ fun PdfReaderView(
     var panOffset by remember(currentPage, viewMode) { mutableStateOf(Offset.Zero) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val pageCache = remember(book.id, cropMargins) { mutableStateMapOf<Int, Bitmap>() }
+    val pageCache = remember(book.id, cropMargins) { mutableStateMapOf<Int, Bitmap?>() }
     val paper = if (filterMode == PdfFilterMode.DARK_INVERT) PaperTheme.INK else typography.effectivePaper
     val canvasBg = when (filterMode) {
         PdfFilterMode.ORIGINAL -> Color(0xFFEAE7DF)
@@ -280,7 +294,10 @@ fun PdfReaderView(
     }
 
     // 保存阅读进度
-    LaunchedEffect(currentPage, totalPages) {
+    val readable = pageCache[currentPage] != null
+    LaunchedEffect(currentPage, totalPages, readable) {
+        onPageReadable(readable)
+        if (!readable) return@LaunchedEffect
         val pct = ((currentPage + 1).toFloat() / totalPages.toFloat() * 100f).coerceIn(0f, 100f)
         onProgressSave(currentPage, 0, pct)
     }
@@ -288,28 +305,35 @@ fun PdfReaderView(
     // 预加载当前页与相邻页，并限制内存缓存最多保留 6 页
     LaunchedEffect(session, currentPage, stageSize.width, cropMargins) {
         val s = session ?: return@LaunchedEffect
+        pageCache.keys.filter { it !in (currentPage - 2)..(currentPage + 2) }.forEach { pageCache.remove(it) }
         val targetW = (stageSize.width.takeIf { it > 0 } ?: 1080) * 14 / 10
         val targets = listOf(currentPage, currentPage + 1, currentPage - 1)
             .filter { it in 0 until totalPages }
         for (p in targets) {
             if (!pageCache.containsKey(p)) {
                 val bmp = s.renderPage(p, targetW, cropMargins)
-                if (bmp != null) pageCache[p] = bmp
+                pageCache[p] = bmp
             }
         }
-        val keep = ((currentPage - 2)..(currentPage + 2)).toSet()
-        val stale = pageCache.keys.filter { it !in keep }
-        stale.forEach { pageCache.remove(it) }
     }
 
+    val controlsVisible = showChrome && !showStats && !showDrawer
+    val pageBackdrop = rememberMochiBackdrop(paper.bgColor)
+    val backdrop = pageBackdrop.takeIf { controlsVisible && android.os.Build.VERSION.SDK_INT >= 33 }
+    val sampling = when {
+        backdrop != null -> Modifier.mochiBackdropSource(backdrop)
+        controlsVisible || showStats || showDrawer -> Modifier.hazeSource(hazeState)
+        else -> Modifier
+    }
     val isBookmarked = bookBookmarks.any { it.chapterIndex == currentPage }
     val scrollListState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
     LaunchedEffect(viewMode, scrollListState) {
         if (viewMode != PdfViewMode.SCROLL) return@LaunchedEffect
-        snapshotFlow { scrollListState.firstVisibleItemIndex }
+        scrollListState.scrollToItem(currentPage)
+        snapshotFlow { scrollListState.scrollingPage() }
             .distinctUntilChanged()
             .collect { idx ->
-                if (idx in 0 until totalPages) currentPage = idx
+                if (idx != null && idx in 0 until totalPages) currentPage = idx
             }
     }
 
@@ -319,8 +343,10 @@ fun PdfReaderView(
             .background(canvasBg)
             .onSizeChanged { stageSize = it }
     ) {
-        Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
-            if (session == null) {
+        Box(modifier = Modifier.fillMaxSize().then(sampling)) {
+            if (opening) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = paper.titleAccentColor)
+            } else if (session == null) {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -405,6 +431,8 @@ fun PdfReaderView(
                                     translationY = panOffset.y
                                 }
                         )
+                    } else if (pageCache.containsKey(currentPage)) {
+                        Text("第 ${currentPage + 1} 页无法显示", color = paper.textColor)
                     } else {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -433,7 +461,7 @@ fun PdfReaderView(
                             if (!pageCache.containsKey(pageIdx)) {
                                 val targetW = (stageSize.width.takeIf { it > 0 } ?: 1080) * 12 / 10
                                 val bmp = session.renderPage(pageIdx, targetW, cropMargins)
-                                if (bmp != null) pageCache[pageIdx] = bmp
+                                pageCache[pageIdx] = bmp
                             }
                         }
                         val bmp = pageCache[pageIdx]
@@ -455,10 +483,10 @@ fun PdfReaderView(
                                 )
                             } else {
                                 Box(
-                                    modifier = Modifier.fillMaxWidth().height(420.dp),
+                                    modifier = Modifier.fillMaxWidth().fillParentMaxHeight(),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("第 ${pageIdx + 1} 页", color = paper.mutedColor, fontSize = 13.sp)
+                                    Text(if (pageCache.containsKey(pageIdx)) "本页无法显示" else "第 ${pageIdx + 1} 页", color = paper.mutedColor, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -483,127 +511,41 @@ fun PdfReaderView(
 
         // ===== 顶部液态玻璃栏 =====
         AnimatedVisibility(
-            visible = showChrome && !showDrawer && !showStats,
+            visible = controlsVisible,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(paper.popoverBgColor.copy(alpha = 0.94f))
-                    .border(0.8.dp, paper.popoverBorderColor, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(34.dp).clip(CircleShape).tapScale(onBack),
-                    contentAlignment = Alignment.Center
-                ) { BackIcon(tint = paper.textColor, size = 18.dp) }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = book.title,
-                        color = paper.textColor,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = VresoSans,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "PDF · 第 ${currentPage + 1} / $totalPages 页",
-                        color = paper.mutedColor,
-                        fontSize = 11.sp,
-                        fontFamily = VresoSans
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .tapScale {
-                            onToggleBookmark(
-                                currentPage,
-                                "第 ${currentPage + 1} 页",
-                                0,
-                                "PDF 第 ${currentPage + 1} / $totalPages 页"
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BookmarkIcon(
-                        tint = if (isBookmarked) paper.titleAccentColor else paper.textColor,
-                        filled = isBookmarked,
-                        size = 18.dp
-                    )
-                }
+            Box(Modifier.statusBarsPadding()) {
+                ReaderGlassTopBar(
+                    title = book.title, chapterTitle = "PDF · 第 ${currentPage + 1} / $totalPages 页",
+                    allowCoRead = false, coReadEnabled = false, paper = paper, isBookmarked = isBookmarked,
+                    hazeState = hazeState, backdrop = backdrop, onBack = onBack, onToggleCoRead = {},
+                    onOpenSearch = null, onToggleBookmark = {
+                        onToggleBookmark(
+                            currentPage,
+                            "第 ${currentPage + 1} 页",
+                            0,
+                            "PDF 第 ${currentPage + 1} / $totalPages 页"
+                        )
+                    }
+                )
             }
         }
 
         // ===== 底部 PDF 专属控制岛 =====
         AnimatedVisibility(
-            visible = showChrome && !showDrawer && !showStats,
+            visible = controlsVisible,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(paper.popoverBgColor.copy(alpha = 0.95f))
-                    .border(0.9.dp, paper.popoverBorderColor, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            FixedPageControls(currentPage, totalPages, paper, hazeState, backdrop,
+                onSeek = { target ->
+                    currentPage = target
+                    if (viewMode == PdfViewMode.SCROLL) scope.launch { scrollListState.scrollToItem(target) }
+                }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "第 ${currentPage + 1} / $totalPages 页",
-                        color = paper.textColor,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = VresoSans
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.1f%%", (currentPage + 1).toFloat() / totalPages * 100f),
-                        color = paper.titleAccentColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = VresoSans
-                    )
-                }
-
-                if (totalPages > 1) {
-                    Slider(
-                        value = currentPage.toFloat(),
-                        onValueChange = { target ->
-                            val idx = target.roundToInt().coerceIn(0, totalPages - 1)
-                            currentPage = idx
-                            if (viewMode == PdfViewMode.SCROLL) {
-                                scope.launch { scrollListState.scrollToItem(idx) }
-                            }
-                        },
-                        valueRange = 0f..(totalPages - 1).toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = paper.titleAccentColor,
-                            activeTrackColor = paper.titleAccentColor,
-                            inactiveTrackColor = paper.dividerColor
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(26.dp)
-                    )
-                }
-
-                // 快捷模式/滤镜/裁边胶囊行
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -619,9 +561,6 @@ fun PdfReaderView(
                         viewMode = next
                         zoomScale = 1f
                         panOffset = Offset.Zero
-                        if (next == PdfViewMode.SCROLL) {
-                            scope.launch { scrollListState.scrollToItem(currentPage) }
-                        }
                     }
                     PdfModePill(
                         label = "滤镜:${filterMode.label}",
@@ -750,7 +689,7 @@ private fun PdfModePill(
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(if (active) paper.titleAccentColor.copy(alpha = 0.18f) else paper.dividerColor.copy(alpha = 0.65f))
+            .background(if (active) paper.titleAccentColor.copy(alpha = 0.18f) else paper.textColor.copy(alpha = 0.08f))
             .border(0.75.dp, if (active) paper.titleAccentColor else Color.Transparent, CircleShape)
             .tapScale(onClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),

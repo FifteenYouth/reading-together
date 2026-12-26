@@ -11,7 +11,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,21 +31,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +57,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,8 +67,6 @@ import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.LocalBookRepository
 import com.readingtogether.reader.reader.parser.ReaderDocument
-import com.readingtogether.reader.ui.components.BackIcon
-import com.readingtogether.reader.ui.components.BookmarkIcon
 import com.readingtogether.reader.ui.components.StatsIcon
 import com.readingtogether.reader.ui.components.TocIcon
 import com.readingtogether.reader.ui.components.tapScale
@@ -78,8 +75,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import java.util.Locale
-import kotlin.math.roundToInt
 
 private enum class ComicReadMode(val label: String) {
     WEBTOON("条漫滚动"),
@@ -105,6 +100,7 @@ fun ComicReaderView(
     bookStatSummary: BookReadingStatSummary,
     sessionSeconds: Int,
     onRefreshBookStats: () -> Unit,
+    onPageReadable: (Boolean) -> Unit,
     onProgressSave: (chapterIndex: Int, charOffset: Int, percent: Float) -> Unit,
     onToggleBookmark: (chapterIndex: Int, chapterTitle: String, charOffset: Int, excerpt: String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
@@ -124,7 +120,7 @@ fun ComicReaderView(
     var showStats by remember { mutableStateOf(false) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val imageCache = remember(book.id) { mutableStateMapOf<Int, Bitmap>() }
+    val imageCache = remember(book.id) { mutableStateMapOf<Int, Bitmap?>() }
     val paper = if (darkCanvas) PaperTheme.INK else PaperTheme.PAPER
     val bgColor = if (darkCanvas) Color(0xFF0A0B0E) else Color(0xFFF2EFE7)
 
@@ -142,36 +138,40 @@ fun ComicReaderView(
 
     LaunchedEffect(readMode, listState) {
         if (readMode != ComicReadMode.WEBTOON) return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex }
+        listState.scrollToItem(currentPage)
+        snapshotFlow { listState.scrollingPage() }
             .distinctUntilChanged()
-            .collect { idx -> if (idx in 0 until totalPages) currentPage = idx }
+            .collect { idx -> if (idx != null && idx in 0 until totalPages) currentPage = idx }
     }
 
     LaunchedEffect(readMode, pagerState) {
         if (readMode == ComicReadMode.WEBTOON) return@LaunchedEffect
-        snapshotFlow { pagerState.currentPage }
+        pagerState.scrollToPage(currentPage)
+        snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { idx -> if (idx in 0 until totalPages) currentPage = idx }
     }
 
-    LaunchedEffect(currentPage, totalPages) {
+    val readable = imageCache[currentPage] != null
+    LaunchedEffect(currentPage, totalPages, readable) {
+        onPageReadable(readable)
+        if (!readable) return@LaunchedEffect
         val pct = ((currentPage + 1).toFloat() / totalPages.toFloat() * 100f).coerceIn(0f, 100f)
         onProgressSave(currentPage, 0, pct)
     }
 
     // 预加载当前页及前后 2 页并控制内存驻留上限
     LaunchedEffect(currentPage, stageSize.width, sourcePath) {
+        imageCache.keys.filter { it !in (currentPage - 2)..(currentPage + 3) }.forEach { imageCache.remove(it) }
         val targetW = (stageSize.width.takeIf { it > 0 } ?: 1080).coerceAtMost(1800)
         val targets = listOf(currentPage, currentPage + 1, currentPage + 2, currentPage - 1)
             .filter { it in pages.indices }
         for (idx in targets) {
             if (!imageCache.containsKey(idx)) {
                 val bmp = repository.loadBookImage(sourcePath, pages[idx].zipEntryPath, null, targetW)
-                if (bmp != null) imageCache[idx] = bmp
+                imageCache[idx] = bmp
             }
         }
-        val keep = ((currentPage - 3)..(currentPage + 4)).toSet()
-        imageCache.keys.filter { it !in keep }.forEach { imageCache.remove(it) }
     }
 
     fun jumpToPage(target: Int) {
@@ -183,6 +183,14 @@ fun ComicReaderView(
         }
     }
 
+    val controlsVisible = showChrome && !showStats && !showDrawer
+    val pageBackdrop = rememberMochiBackdrop(paper.bgColor)
+    val backdrop = pageBackdrop.takeIf { controlsVisible && android.os.Build.VERSION.SDK_INT >= 33 }
+    val sampling = when {
+        backdrop != null -> Modifier.mochiBackdropSource(backdrop)
+        controlsVisible || showStats || showDrawer -> Modifier.hazeSource(hazeState)
+        else -> Modifier
+    }
     val isBookmarked = bookBookmarks.any { it.chapterIndex == currentPage }
     val curFolder = pages.getOrNull(currentPage)?.chapterTitle.orEmpty()
 
@@ -192,7 +200,7 @@ fun ComicReaderView(
             .background(bgColor)
             .onSizeChanged { stageSize = it }
     ) {
-        Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
+        Box(modifier = Modifier.fillMaxSize().then(sampling)) {
             if (readMode == ComicReadMode.WEBTOON) {
                 LazyColumn(
                     state = listState,
@@ -210,12 +218,12 @@ fun ComicReaderView(
                             if (!imageCache.containsKey(idx) && idx in pages.indices) {
                                 val w = (stageSize.width.takeIf { it > 0 } ?: 1080).coerceAtMost(1600)
                                 val bmp = repository.loadBookImage(sourcePath, pages[idx].zipEntryPath, null, w)
-                                if (bmp != null) imageCache[idx] = bmp
+                                imageCache[idx] = bmp
                             }
                         }
                         val bmp = imageCache[idx]
                         if (bmp != null) {
-                            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 3f)
+                            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = "漫画第 ${idx + 1} 页",
@@ -224,10 +232,11 @@ fun ComicReaderView(
                             )
                         } else {
                             Box(
-                                modifier = Modifier.fillMaxWidth().height(380.dp),
+                                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                if (imageCache.containsKey(idx)) Text("第 ${idx + 1} 页图片无法显示", color = paper.textColor)
+                                else CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -273,22 +282,18 @@ fun ComicReaderView(
                                     }
                                 )
                             }
-                            .pointerInput(idx) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val next = (scale * zoom).coerceIn(1f, 3.5f)
-                                    scale = next
-                                    if (next <= 1.02f) {
-                                        offset = Offset.Zero
-                                    } else {
-                                        val maxX = size.width * (next - 1f) * 0.55f
-                                        val maxY = size.height * (next - 1f) * 0.55f
-                                        offset = Offset(
-                                            (offset.x + pan.x).coerceIn(-maxX, maxX),
-                                            (offset.y + pan.y).coerceIn(-maxY, maxY)
-                                        )
-                                    }
+                            .transformable(
+                                canPan = { scale > 1.02f },
+                                state = rememberTransformableState { zoom, pan, _ ->
+                                    scale = (scale * zoom).coerceIn(1f, 3.5f)
+                                    val maxX = stageSize.width * (scale - 1f) / 2
+                                    val maxY = stageSize.height * (scale - 1f) / 2
+                                    offset = Offset(
+                                        (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                        (offset.y + pan.y).coerceIn(-maxY, maxY)
+                                    )
                                 }
-                            },
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         if (bmp != null) {
@@ -305,6 +310,8 @@ fun ComicReaderView(
                                         translationY = offset.y
                                     }
                             )
+                        } else if (imageCache.containsKey(idx)) {
+                            Text("第 ${idx + 1} 页图片无法显示", color = paper.textColor)
                         } else {
                             CircularProgressIndicator(color = paper.titleAccentColor, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                         }
@@ -328,114 +335,38 @@ fun ComicReaderView(
 
         // ===== 顶栏 =====
         AnimatedVisibility(
-            visible = showChrome && !showDrawer && !showStats,
+            visible = controlsVisible,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(paper.popoverBgColor.copy(alpha = 0.94f))
-                    .border(0.8.dp, paper.popoverBorderColor, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(34.dp).clip(CircleShape).tapScale(onBack),
-                    contentAlignment = Alignment.Center
-                ) { BackIcon(tint = paper.textColor, size = 18.dp) }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = book.title,
-                        color = paper.textColor,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = VresoSans,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "CBZ · 第 ${currentPage + 1} / $totalPages 页",
-                        color = paper.mutedColor,
-                        fontSize = 11.sp,
-                        fontFamily = VresoSans
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .tapScale {
-                            onToggleBookmark(
-                                currentPage,
-                                curFolder.ifBlank { "第 ${currentPage + 1} 页" },
-                                0,
-                                "漫画第 ${currentPage + 1} / $totalPages 页"
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BookmarkIcon(
-                        tint = if (isBookmarked) paper.titleAccentColor else paper.textColor,
-                        filled = isBookmarked,
-                        size = 18.dp
-                    )
-                }
+            Box(Modifier.statusBarsPadding()) {
+                ReaderGlassTopBar(
+                    title = book.title, chapterTitle = "CBZ · 第 ${currentPage + 1} / $totalPages 页",
+                    allowCoRead = false, coReadEnabled = false, paper = paper, isBookmarked = isBookmarked,
+                    hazeState = hazeState, backdrop = backdrop, onBack = onBack, onToggleCoRead = {},
+                    onOpenSearch = null, onToggleBookmark = {
+                        onToggleBookmark(
+                            currentPage,
+                            curFolder.ifBlank { "第 ${currentPage + 1} 页" },
+                            0,
+                            "漫画第 ${currentPage + 1} / $totalPages 页"
+                        )
+                    }
+                )
             }
         }
 
         // ===== 底栏 =====
         AnimatedVisibility(
-            visible = showChrome && !showDrawer && !showStats,
+            visible = controlsVisible,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(paper.popoverBgColor.copy(alpha = 0.95f))
-                    .border(0.9.dp, paper.popoverBorderColor, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            FixedPageControls(currentPage, totalPages, paper, hazeState, backdrop,
+                onSeek = ::jumpToPage
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("第 ${currentPage + 1} / $totalPages 页", color = paper.textColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = VresoSans)
-                    Text(
-                        text = String.format(Locale.US, "%.1f%%", (currentPage + 1).toFloat() / totalPages * 100f),
-                        color = paper.titleAccentColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = VresoSans
-                    )
-                }
-
-                if (totalPages > 1) {
-                    Slider(
-                        value = currentPage.toFloat(),
-                        onValueChange = { jumpToPage(it.roundToInt()) },
-                        valueRange = 0f..(totalPages - 1).toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = paper.titleAccentColor,
-                            activeTrackColor = paper.titleAccentColor,
-                            inactiveTrackColor = paper.dividerColor
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(26.dp)
-                    )
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -446,11 +377,10 @@ fun ComicReaderView(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(CircleShape)
-                                .background(if (active) paper.titleAccentColor.copy(alpha = 0.18f) else paper.dividerColor.copy(alpha = 0.65f))
+                                .background(if (active) paper.titleAccentColor.copy(alpha = 0.18f) else paper.textColor.copy(alpha = 0.08f))
                                 .border(0.75.dp, if (active) paper.titleAccentColor else Color.Transparent, CircleShape)
                                 .tapScale {
                                     readMode = mode
-                                    jumpToPage(currentPage)
                                 }
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center

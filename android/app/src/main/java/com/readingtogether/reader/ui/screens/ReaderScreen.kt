@@ -471,7 +471,6 @@ fun ReaderScreen(
         val doc = document!!
         // 固定版式 PDF 与漫画画册自动路由至对应原生渲染引擎，同时共享前台读时心跳
         if (doc.renderMode == DocumentRenderMode.FIXED_PDF) {
-            LaunchedEffect(doc.bookId) { hasReadablePage = true }
             PdfReaderView(
                 book = book,
                 document = doc,
@@ -482,6 +481,7 @@ fun ReaderScreen(
                 bookStatSummary = bookStatSummary,
                 sessionSeconds = sessionAccumSec,
                 onRefreshBookStats = onRefreshBookStats,
+                onPageReadable = { hasReadablePage = it },
                 onProgressSave = onProgressSave,
                 onToggleBookmark = onToggleBookmark,
                 onDeleteBookmark = onDeleteBookmark,
@@ -490,7 +490,6 @@ fun ReaderScreen(
             return@Box
         }
         if (doc.renderMode == DocumentRenderMode.COMIC) {
-            LaunchedEffect(doc.bookId) { hasReadablePage = true }
             ComicReaderView(
                 book = book,
                 document = doc,
@@ -501,6 +500,7 @@ fun ReaderScreen(
                 bookStatSummary = bookStatSummary,
                 sessionSeconds = sessionAccumSec,
                 onRefreshBookStats = onRefreshBookStats,
+                onPageReadable = { hasReadablePage = it },
                 onProgressSave = onProgressSave,
                 onToggleBookmark = onToggleBookmark,
                 onDeleteBookmark = onDeleteBookmark,
@@ -2850,7 +2850,7 @@ internal fun ReaderGlassTopBar(
     backdrop: MochiBackdrop? = null,
     onBack: () -> Unit,
     onToggleCoRead: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (() -> Unit)?,
     onToggleBookmark: () -> Unit
 ) {
     val accent = paper.titleAccentColor
@@ -2877,7 +2877,7 @@ internal fun ReaderGlassTopBar(
                             CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
                         }
                     }
-                    ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 20.dp) }
+                    if (onOpenSearch != null) ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 20.dp) }
                     ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
                         BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 20.dp)
                     }
