@@ -298,7 +298,8 @@ try {
     if ($TargetSha) {
         Invoke-Native "git" @("fetch", "origin", "main") $repoRoot | Out-Null
         $releaseSha = (Invoke-NativeQuiet "git" @("rev-parse", $TargetSha) $repoRoot).Trim()
-        if ($releaseSha -ne (Invoke-NativeQuiet "git" @("rev-parse", $TargetSha + "^{commit}") $repoRoot).Trim()) { throw "TargetSha 无效" }
+        $commitRef = $TargetSha + "^{commit}"
+        $releaseSha = (Invoke-NativeQuiet "git" @("rev-parse", $commitRef) $repoRoot).Trim()
         Invoke-NativeQuiet "git" @("merge-base", "--is-ancestor", $releaseSha, "origin/main") $repoRoot | Out-Null
         Write-Host "[release] 使用指定的已合并目标提交：$releaseSha" -ForegroundColor Cyan
     } elseif (-not $AlreadyMerged) {
