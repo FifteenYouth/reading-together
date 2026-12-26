@@ -446,6 +446,32 @@ class MultiFormatParsersTest {
         assertTrue(runCatching { BookFormatRegistry.detectFormat("other.zip", "application/zip") }.isFailure)
     }
 
+    @Test fun mobiGuideAndBoldHeadingsDoNotMakeTheBookTitleChapterOne() {
+        val html = """<html><body><p><b>目录</b></p>
+            <p><a filepos="0000123">第一章</a></p><p><a filepos="0000456">第二章</a></p>
+            <mbp:pagebreak/><p align="center"><font size="7"><b>第一章</b></font></p><p>第一段</p>
+            <mbp:pagebreak/><p align="center"><b>　第二章</b></p><p>第二段</p></body></html>"""
+        val file = temp.newFile("chapter.mobi")
+        file.writeBytes(buildSyntheticMobi("样书", "作者", "社", html.toByteArray(), 1, 0, null))
+        val doc = MobiAzw3Parser.parseDocument("sample", "样书", file).getOrThrow()
+        assertEquals("样书", doc.title)
+        assertEquals(listOf("第一章", "第二章"), doc.tocNodes.map { it.title })
+        assertEquals(1, doc.chapters.last().blocks.filterIsInstance<ReaderBlock.ChapterTitle>().size)
+    }
+
+    @Test fun imageLedMobiUsesComicPagesInMarkupOrder() {
+        val file = temp.newFile("album.mobi")
+        val html = """<body><p><img recindex="00002"/></p><mbp:pagebreak/>
+            <p><img recindex="00001"/></p><img src="kindle:embed:0003?mime=image/png"/></body>"""
+        file.writeBytes(buildSyntheticMobi("图册", "作者", "社", html.toByteArray(), 1, 0, tinyPngBytes,
+            extraImages = listOf(tinyPngBytes, tinyPngBytes)))
+        val doc = MobiAzw3Parser.parseDocument("album", "图册", file).getOrThrow()
+        assertEquals(DocumentRenderMode.COMIC, doc.renderMode)
+        assertEquals(listOf("mobi-img://3", "mobi-img://2", "mobi-img://4"), doc.comicPages.map { it.zipEntryPath })
+        assertEquals(3, MobiAzw3Parser.inspectMeta(file, "图册").getOrThrow().chapterCount)
+        assertArrayEquals(tinyPngBytes, MobiAzw3Parser.readImageRecord(file, doc.comicPages.last().zipEntryPath))
+    }
+
     private fun buildSyntheticMobi(
         title: String,
         author: String,
@@ -454,7 +480,8 @@ class MultiFormatParsersTest {
         compression: Int,
         encryption: Int,
         coverBytes: ByteArray?,
-        huffRecords: List<ByteArray> = emptyList()
+        huffRecords: List<ByteArray> = emptyList(),
+        extraImages: List<ByteArray> = emptyList()
     ): ByteArray {
         val fullNameBytes = title.toByteArray(Charsets.UTF_8)
         val exthOut = ByteArrayOutputStream()
@@ -513,6 +540,7 @@ class MultiFormatParsersTest {
         val records = mutableListOf(rec0, htmlBytes)
         records.addAll(huffRecords)
         if (coverBytes != null) records.add(coverBytes)
+        records.addAll(extraImages)
 
         val pdbHeaderLen = 78 + records.size * 8
         val out = ByteArrayOutputStream()

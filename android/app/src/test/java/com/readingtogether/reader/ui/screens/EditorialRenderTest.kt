@@ -337,6 +337,120 @@ class EditorialRenderTest {
         assertEquals(listOf(1), saved.distinct())
     }
 
+    @Test fun numberedEpubBacklinkOpensTheNoteBubbleOnTap() {
+        val file = File(ui.activity.cacheDir, "numbered-note.epub")
+        ZipOutputStream(file.outputStream()).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+            entry("mimetype", "application/epub+zip")
+            entry("META-INF/container.xml", """<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>""")
+            entry("book.opf", """<package><metadata/><manifest>
+                <item id="a" href="a.html" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="a"/></spine></package>""")
+            entry("a.html", """<body><h1>第一章</h1><p>在桥边<sup><a id="fhzs1" href="a.html#zhushi1">〔1〕</a></sup>，远处亮起了一盏灯。</p>
+                <p class="note">注释</p><p class="note1"><a id="zhushi1" href="a.html#fhzs1">〔1〕</a>　这里曾有一座木桥。</p></body>""")
+        }
+        val repo = LocalBookRepository(ui.activity)
+        val book = kotlinx.coroutines.runBlocking {
+            repo.importPrivateFromUri(android.net.Uri.fromFile(file), emptyList()).getOrThrow()
+        }
+        val config = ReaderTypographyConfig()
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderScreen(book = book, initialChapterIndex = null, typography = config, repository = repo,
+                    bookAnnotations = emptyList(), bookBookmarks = emptyList(),
+                    onTypographyChange = {}, onProgressSave = { _, _, _ -> }, onUpsertAnnotation = {},
+                    onDeleteAnnotation = {}, onToggleBookmark = { _, _, _, _ -> }, onDeleteBookmark = {},
+                    onRecordReadingSeconds = {}, onBack = {}, onShowToast = {},
+                    renderDispatcher = kotlinx.coroutines.Dispatchers.Main.immediate)
+            }
+        }
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("阅读正文").fetchSemanticsNodes().isNotEmpty() }
+        val body = ui.onNodeWithContentDescription("阅读正文")
+        val size = body.fetchSemanticsNode().size
+        val density = ui.activity.resources.displayMetrics.density
+        val padding = density * config.horizontalMarginDp
+        val pages = com.readingtogether.reader.reader.engine.PageLayoutEngine.getCachedPages(
+            book.id, 0, size.width - padding * 2, size.height - (62 + config.verticalMarginDp * 2) * density,
+            config, density, density, padding)
+        val badge = requireNotNull(pages).first().footnotes.single()
+        body.performTouchInput { click(Offset(badge.centerX, badge.centerY + (34 + config.verticalMarginDp) * density)) }
+        ui.onNodeWithText("这里曾有一座木桥。").assertIsDisplayed()
+        shot("38-reader-note-bubble")
+        ui.onNodeWithContentDescription("关闭注释").performClick()
+        ui.onNodeWithText("这里曾有一座木桥。").assertDoesNotExist()
+    }
+
+    @Test fun pdfMarksRemainAlignedAcrossCropZoomAndPan() {
+        val view = PdfViewport().apply {
+            size = androidx.compose.ui.geometry.Size(720f, 1584f)
+            aspect = 2f / 3f
+        }
+        val full = androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
+        val crop = androidx.compose.ui.geometry.Rect(.1f, .12f, .9f, .92f)
+        val origin = view.original(Offset(180f, 792f), full)
+        val trimmed = view.project(origin, crop)
+        assertEquals(135f, trimmed.x, .01f)
+        assertEquals(765f, trimmed.y, .01f)
+        view.transform(2f, trimmed, Offset(45f, 30f))
+        val zoomed = view.project(origin, crop)
+        assertEquals(180f, zoomed.x, .01f)
+        assertEquals(795f, zoomed.y, .01f)
+        assertTrue((view.original(zoomed, crop) - origin).getDistance() < .0001f)
+    }
+
+    @Test fun scannedPageSwipesZoomsAndStoresMarksInPageCoordinates() {
+        val frame = PdfFrame(Bitmap.createBitmap(360, 540, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            val paint = android.graphics.Paint().apply { textSize = 16f }
+            android.graphics.Canvas(this).drawText("A scanned page", 76f, 270f, paint)
+        })
+        val viewport = PdfViewport()
+        var page by mutableIntStateOf(0)
+        var drawing by mutableStateOf(false)
+        var mark by mutableStateOf<com.readingtogether.reader.data.BookAnnotation?>(null)
+        var picked: String? = null
+        ui.setContent {
+            PdfPageSurface(frame, viewport, page, "test", true, drawing, listOfNotNull(mark), null,
+                Modifier.fillMaxSize(), onTurn = { page += it }, onTap = {}, onMark = { mark = it },
+                onSelect = { picked = it.id })
+        }
+        fun pageNode() = ui.onNodeWithContentDescription("PDF 第 ${page + 1} 页")
+        pageNode().performTouchInput { swipeLeft() }
+        ui.runOnIdle { assertEquals(1, page) }
+        pageNode().performTouchInput { swipeRight() }
+        ui.runOnIdle { assertEquals(0, page) }
+        pageNode().performTouchInput { doubleClick(center) }
+        ui.runOnIdle { assertTrue(viewport.scale > 1f) }
+        pageNode().performTouchInput {
+            down(0, center - Offset(160f, 0f))
+            down(1, center + Offset(160f, 0f))
+            updatePointerTo(0, center - Offset(80f, 0f))
+            updatePointerTo(1, center + Offset(80f, 0f))
+            move()
+            up(1)
+            up(0)
+        }
+        ui.runOnIdle { assertTrue(viewport.scale < 1.5f); viewport.reset(); drawing = true }
+        pageNode().performTouchInput { swipe(center.copy(x = width * .2f), center.copy(x = width * .8f)) }
+        ui.runOnIdle {
+            val saved = requireNotNull(mark)
+            assertTrue(saved.isAnchored)
+            assertEquals(0, saved.chapterIndex)
+            val line = requireNotNull(saved.pdfLine())
+            assertEquals(.2f, line.first.x, .015f)
+            assertEquals(.8f, line.second.x, .015f)
+            assertEquals(.5f, line.first.y, .015f)
+            drawing = false
+        }
+        pageNode().performTouchInput { click(center) }
+        ui.waitUntil(3000) { picked != null }
+        assertEquals(mark?.id, picked)
+    }
+
     @Test fun actualReaderHierarchy() {
         val doc = ReaderDocument("fixture-reader", "纸灯小径", "林舟",
             (0..7).map { n ->

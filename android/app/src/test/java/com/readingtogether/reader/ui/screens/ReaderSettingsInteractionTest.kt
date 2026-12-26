@@ -140,6 +140,15 @@ class ReaderSettingsInteractionTest {
         }
         assertCompactSheet()
         reviewFrame("27-reader-layout-compact")
+        ui.onNodeWithContentDescription("页眉位置").performScrollTo()
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(-8f) }
+        ui.onNodeWithContentDescription("页脚位置").performScrollTo()
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(4f) }
+        ui.runOnIdle {
+            assertEquals(-8, config.headerOffsetDp)
+            assertEquals(4, config.footerOffsetDp)
+        }
+        reviewFrame("37-reader-offsets")
         val header = ui.onNodeWithContentDescription("页眉左")
         header.performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "章名")).performClick()
         ui.onNodeWithContentDescription("页眉左：章名").performScrollTo().assertIsSelected()

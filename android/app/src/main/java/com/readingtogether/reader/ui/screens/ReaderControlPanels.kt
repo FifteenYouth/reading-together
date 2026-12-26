@@ -476,6 +476,12 @@ fun ReaderLayoutPanel(
             MacSwitch(checked = config.showHeader, onCheckedChange = { expandedSlot = null; onChange(config.copy(showHeader = !config.showHeader)) }, modifier = Modifier.semantics { contentDescription = "显示页眉" })
         }
         if (config.showHeader) {
+            LayoutSliderRow(
+                label = "页眉位置", value = config.headerOffsetDp.toFloat(),
+                range = -14f..6f, keyboardStep = 1f, accent = accent, paper = paper,
+                valueLabel = { if (it == 0f) "默认" else (if (it < 0) "上移 " else "下移 ") + kotlin.math.abs(it.roundToInt()) + " dp" },
+                onValueChange = { onChange(config.copy(headerOffsetDp = it.roundToInt())) }
+            )
             SlotSelectorRow("页眉左", HeaderSlot.entries.map { it.label }, HeaderSlot.entries.indexOf(config.headerLeft), accent, paper,
                 expanded = expandedSlot == "页眉左", onExpandedChange = { expandedSlot = if (it) "页眉左" else null }) {
                 onChange(config.copy(headerLeft = HeaderSlot.entries[it]))
@@ -494,6 +500,12 @@ fun ReaderLayoutPanel(
             MacSwitch(checked = config.showFooter, onCheckedChange = { expandedSlot = null; onChange(config.copy(showFooter = !config.showFooter)) }, modifier = Modifier.semantics { contentDescription = "显示页脚" })
         }
         if (config.showFooter) {
+            LayoutSliderRow(
+                label = "页脚位置", value = config.footerOffsetDp.toFloat(),
+                range = -10f..6f, keyboardStep = 1f, accent = accent, paper = paper,
+                valueLabel = { if (it == 0f) "默认" else (if (it < 0) "上移 " else "下移 ") + kotlin.math.abs(it.roundToInt()) + " dp" },
+                onValueChange = { onChange(config.copy(footerOffsetDp = it.roundToInt())) }
+            )
             SlotSelectorRow("页脚左", FooterSlot.entries.map { it.label }, FooterSlot.entries.indexOf(config.footerLeft), accent, paper,
                 expanded = expandedSlot == "页脚左", onExpandedChange = { expandedSlot = if (it) "页脚左" else null }) {
                 onChange(config.copy(footerLeft = FooterSlot.entries[it]))

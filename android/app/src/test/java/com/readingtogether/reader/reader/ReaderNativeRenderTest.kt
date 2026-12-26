@@ -258,6 +258,7 @@ class ReaderNativeRenderTest {
         val w = 480; val h = 620; val top = 102f; val bottom = 84f; val padding = 36f
         for (dark in listOf(false, true)) {
             val config = ReaderTypographyConfig(appAppearanceDark = dark,
+                headerOffsetDp = if (dark) -9 else 0, footerOffsetDp = if (dark) 5 else 0,
                 headerLeft = HeaderSlot.BATTERY, headerRight = HeaderSlot.BATTERY,
                 footerLeft = FooterSlot.BATTERY, footerCenter = FooterSlot.BATTERY, footerRight = FooterSlot.BATTERY)
             fun snapshot(value: Int?, live: Boolean = false) = PageSheetRenderer.renderPageToBitmap(
@@ -276,7 +277,7 @@ class ReaderNativeRenderTest {
                 PageSheetRenderer.drawHeaderMetadata(vectorCanvas, w.toFloat(), top, padding,
                     "", "", "", 74, config, 3f, 3f)
                 PageSheetRenderer.drawFooterMetadata(vectorCanvas, w.toFloat(), h.toFloat(), bottom, padding,
-                    "", 0f, "", "", 74, config, 3f)
+                    "", 0f, "", "", 74, config, 3f, 3f)
                 assertTrue("Settled overlay exactly matches the static snapshot (dark=$dark)", static.sameAs(settled))
                 assertTrue("Vector metadata uses the exact same icon/text geometry (dark=$dark)", static.sameAs(vector))
             } finally { unknown.recycle(); static.recycle(); settled.recycle(); vector.recycle() }

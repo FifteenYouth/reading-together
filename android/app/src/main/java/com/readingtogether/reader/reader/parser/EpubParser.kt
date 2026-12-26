@@ -53,7 +53,7 @@ object EpubParser {
     private val CSS_CLASS_TOKEN_REGEX = Regex("\\.([a-zA-Z0-9_-]+)")
     private val FOOTNOTE_PREFIX_CLEAN = Regex("^\\s*(?:\\[\\s*\\d+\\s*]|\\(\\s*\\d+\\s*\\)|\\d+[.、)）]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳*†‡]+|注\\s*[:：]?)\\s*")
     private val BACK_LINK_CLEAN = Regex("[↩↑▲⤴]|\\[(?:返回|回正文|back)]|返回正文", RegexOption.IGNORE_CASE)
-    private val NOTE_MARKER = Regex("^\\[?\\d+\\]?$|^[①②③④⑤⑥⑦⑧⑨⑩*†‡]+$")
+    private val NOTE_MARKER = Regex("^〔\\d+〕$|^\\[?\\d+\\]?$|^[①②③④⑤⑥⑦⑧⑨⑩*†‡]+$")
     private val ATTR_PREFIX_REGEX = Regex("^\\s*(?:——|──|—{1,2}|--)")
 
     private val BLOCK_CONTAINER_TAGS = setOf(
@@ -762,9 +762,9 @@ object EpubParser {
         out: MutableMap<String, String>
     ): List<Element> {
         val toRemove = mutableListOf<Element>()
-        fun put(id: String, text: String) {
+        fun put(id: String, text: String, hasMarker: Boolean = true) {
             if (id.isBlank() || text.isBlank()) return
-            val cleaned = cleanFootnoteText(text)
+            val cleaned = if (hasMarker) cleanFootnoteText(text) else text.trim()
             if (cleaned.isBlank()) return
             val key = if (pathPrefixKey != null) "$pathPrefixKey#$id" else id
             out.putIfAbsent(key, cleaned)
@@ -801,6 +801,27 @@ object EpubParser {
                     if (child.text().length < 900) put(child.id(), child.text())
                 }
             }
+
+        // A numbered backlink can own the fragment while the actual note is
+        // its sibling text. Only consume a leading marker in a note paragraph.
+        doc.select("p > a[id][href]").forEach { link ->
+            val row = link.parent() ?: return@forEach
+            val marker = link.text().trim()
+            if (row.children().firstOrNull() != link || !NOTE_MARKER.matches(marker) ||
+                !row.text().startsWith(marker) || link.closest("sup") != null) return@forEach
+            val target = link.attr("href").substringAfter('#', "")
+            val reciprocal = target.isNotBlank() && doc.getElementById(target)?.let { ref ->
+                ref.closest("sup") != null && ref.attr("href").substringAfter('#', "") == link.id()
+            } == true
+            if (!reciprocal && !(row.classNames().any { it.matches(Regex("(?i)note[0-9]*")) } &&
+                    link.id().startsWith("zhushi", ignoreCase = true))) return@forEach
+            val content = row.text().removePrefix(marker).trim()
+            if (content.isBlank()) return@forEach
+            put(link.id(), content, hasMarker = false)
+            toRemove.add(row)
+            row.previousElementSibling()?.takeIf { it.hasClass("note") && it.text().trim() == "注释" }
+                ?.let(toRemove::add)
+        }
 
         // 4. 经典 HTML 尾注兜底：收集所有 id 较短的 p/li/div 供跨文件匹配
         if (pathPrefixKey != null) {

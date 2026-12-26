@@ -342,7 +342,7 @@ fun ComicReaderView(
         ) {
             Box(Modifier.statusBarsPadding()) {
                 ReaderGlassTopBar(
-                    title = book.title, chapterTitle = "CBZ · 第 ${currentPage + 1} / $totalPages 页",
+                    title = book.title, chapterTitle = "${document.format} · 第 ${currentPage + 1} / $totalPages 页",
                     allowCoRead = false, coReadEnabled = false, paper = paper, isBookmarked = isBookmarked,
                     hazeState = hazeState, backdrop = backdrop, onBack = onBack, onToggleCoRead = {},
                     onOpenSearch = null, onToggleBookmark = {
