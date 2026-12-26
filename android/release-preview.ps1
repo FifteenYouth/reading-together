@@ -36,6 +36,8 @@ $AssetSha = "$AssetApk.sha256"
 function Invoke-Native {
     param([string]$Exe, [string[]]$ArgList, [string]$WorkingDir = "")
     $prev = Get-Location
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
         $lines = @(& $Exe @ArgList 2>&1 | ForEach-Object { "$_" })
@@ -46,12 +48,15 @@ function Invoke-Native {
         return ,$lines
     } finally {
         Set-Location -LiteralPath $prev.Path
+        $ErrorActionPreference = $prevEap
     }
 }
 
 function Invoke-NativeQuiet {
     param([string]$Exe, [string[]]$ArgList, [string]$WorkingDir = "")
     $prev = Get-Location
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
         if ($WorkingDir) { Set-Location -LiteralPath $WorkingDir }
         $out = @(& $Exe @ArgList 2>&1)
@@ -62,6 +67,7 @@ function Invoke-NativeQuiet {
         return ($out -join "`n").Trim()
     } finally {
         Set-Location -LiteralPath $prev.Path
+        $ErrorActionPreference = $prevEap
     }
 }
 
