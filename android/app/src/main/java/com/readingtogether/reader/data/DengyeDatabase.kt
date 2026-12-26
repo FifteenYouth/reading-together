@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 
 class DengyeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "dengye_reader.db", null, 8) {
+    SQLiteOpenHelper(context, "dengye_reader.db", null, 9) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -82,6 +82,7 @@ class DengyeDatabaseHelper(context: Context) :
 
         createWeReadDailyTable(db)
         createScopedReadingStatsTables(db)
+        createEditionTable(db)
         ReadingHistoryStore.createTables(db)
         ScopedAnnotationStore.createTables(db)
         createCoReadTables(db)
@@ -107,11 +108,18 @@ class DengyeDatabaseHelper(context: Context) :
             runCatching { db.execSQL("ALTER TABLE coread_annotations ADD COLUMN author_avatar_url TEXT") }
             runCatching { db.execSQL("ALTER TABLE coread_replies ADD COLUMN author_avatar_url TEXT") }
         }
+        if (oldVersion < 9) createEditionTable(db)
         if (oldVersion < 7) createScopedReadingStatsTables(db)
         if (oldVersion < 8) {
             ReadingHistoryStore.createTables(db)
             ScopedAnnotationStore.createTables(db)
         }
+    }
+
+    private fun createEditionTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS selected_weread_edition (
+            owner_key TEXT NOT NULL, book_id TEXT NOT NULL, edition_id TEXT NOT NULL,
+            PRIMARY KEY(owner_key, book_id))""")
     }
 
     private fun createScopedReadingStatsTables(db: SQLiteDatabase) {
@@ -289,6 +297,10 @@ class DengyeDatabaseHelper(context: Context) :
     }
 }
 
+internal fun selectedEdition(db: SQLiteDatabase, owner: String, bookId: String): String? =
+    db.rawQuery("SELECT edition_id FROM selected_weread_edition WHERE owner_key=? AND book_id=?",
+        arrayOf(owner, bookId)).use { if (it.moveToFirst()) it.getString(0) else null }
+
 class AnnotationRepository(context: Context) {
     private val dbHelper = DengyeDatabaseHelper(context.applicationContext)
 
@@ -332,6 +344,48 @@ class AnnotationRepository(context: Context) {
         wereadBookId: String? = null,
         bookAuthor: String? = null
     ) = withContext(Dispatchers.IO) {
+        writeWeReadStats(bookId, totalWeReadSeconds, dailySecondsByDate, cloudOwnerKey, bookTitle, wereadBookId, bookAuthor)
+    }
+
+    /** One account, one book, one transaction. MAX is only meaningful within an edition. */
+    suspend fun switchWeReadEdition(
+        book: BookItem, owner: String?, editionId: String, total: Long?, days: Map<String, Long>,
+        notes: List<BookAnnotation>
+    ): List<BookAnnotation> = withContext(Dispatchers.IO) {
+        owner?.let(::requireReadingStatsOwner)
+        require(editionId.isNotBlank() && editionId != book.wereadBookId)
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (owner == null) {
+                db.execSQL("UPDATE book_reading_stats SET weread_seconds=0 WHERE book_id=?", arrayOf(book.id))
+                db.delete("weread_book_daily", "book_id=?", arrayOf(book.id))
+                if (book.isPrivateImport && !book.contentSha256.isNullOrBlank())
+                    db.delete("private_import_reading_receipts", "content_sha256=?", arrayOf(book.contentSha256.lowercase(Locale.ROOT)))
+            } else {
+                val args = arrayOf(owner, book.id)
+                db.execSQL("UPDATE scoped_book_reading_stats SET weread_seconds=0,cloud_weread_seconds=0 WHERE owner_key=? AND book_id=?", args)
+                db.delete("scoped_weread_book_daily", "owner_key=? AND book_id=?", args)
+                db.delete("verified_cloud_weread_daily", "owner_key=? AND book_id=?", args)
+                db.execSQL("INSERT OR REPLACE INTO selected_weread_edition VALUES(?,?,?)", arrayOf(owner, book.id, editionId))
+            }
+            ReadingHistoryStore.rememberMetadata(db, owner, book.id, book.title, book.author, editionId, verifiedSource = true)
+            writeWeReadStats(book.id, total, days, owner, book.title, editionId, book.author)
+            val saved = ScopedAnnotationStore.mergeWeRead(db, book.id, notes, true, owner)
+            db.setTransactionSuccessful()
+            saved
+        } finally { db.endTransaction() }
+    }
+
+    private fun writeWeReadStats(
+        bookId: String,
+        totalWeReadSeconds: Long?,
+        dailySecondsByDate: Map<String, Long>,
+        cloudOwnerKey: String? = null,
+        bookTitle: String? = null,
+        wereadBookId: String? = null,
+        bookAuthor: String? = null
+    ) {
         cloudOwnerKey?.let(::requireReadingStatsOwner)
         val db = dbHelper.writableDatabase
         val now = System.currentTimeMillis()
@@ -388,6 +442,8 @@ class AnnotationRepository(context: Context) {
         try {
             for ((id, time) in bookTimes) {
                 if (id.isBlank()) continue
+                val selected = selectedEdition(db, cloudOwnerKey, id)
+                val imported = if (selected == null || selected == time.wereadBookId) time.wereadSeconds else 0L
                 db.execSQL("""
                     INSERT INTO scoped_book_reading_stats(owner_key, book_id, cloud_reader_seconds, cloud_weread_seconds, updated_at)
                     VALUES (?, ?, ?, ?, ?)
@@ -395,7 +451,7 @@ class AnnotationRepository(context: Context) {
                         cloud_reader_seconds = MAX(cloud_reader_seconds, excluded.cloud_reader_seconds),
                         cloud_weread_seconds = MAX(cloud_weread_seconds, excluded.cloud_weread_seconds),
                         updated_at = excluded.updated_at
-                """.trimIndent(), arrayOf<Any>(cloudOwnerKey, id, time.readerSeconds.coerceAtLeast(0), time.wereadSeconds.coerceAtLeast(0), now))
+                """.trimIndent(), arrayOf<Any>(cloudOwnerKey, id, time.readerSeconds.coerceAtLeast(0), imported.coerceAtLeast(0), now))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -972,7 +1028,11 @@ class AnnotationRepository(context: Context) {
                     history.readerByDate[dk] ?: 0L, history.wereadByDate[dk] ?: 0L))
                 cal.add(Calendar.DAY_OF_YEAR, 1)
             }
-            BookReadingStatSummary(bookLocalSeconds = book.readerSeconds, bookWeReadSeconds = book.wereadSeconds,
+            val device = if (cloudOwnerKey == null) book.readerSeconds else db.rawQuery(
+                "SELECT reader_seconds FROM scoped_book_reading_stats WHERE owner_key=? AND book_id=?",
+                arrayOf(cloudOwnerKey, bookId)
+            ).use { if (it.moveToFirst()) it.getLong(0).coerceAtLeast(0L) else 0L }
+            BookReadingStatSummary(bookLocalSeconds = book.readerSeconds, bookWeReadSeconds = book.wereadSeconds, deviceSeconds = device,
                 allLocalSeconds = history.readerByDate.values.sum(), allWeReadSeconds = locals.values.sum(),
                 todaySeconds = (history.readerByDate[todayKey] ?: 0L) + (history.wereadByDate[todayKey] ?: 0L), last7Days = points)
         }

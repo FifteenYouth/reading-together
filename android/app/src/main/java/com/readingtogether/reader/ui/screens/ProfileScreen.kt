@@ -160,13 +160,13 @@ fun ProfileScreen(
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ProfileSource("灯页本机", formatDuration(local), Modifier.weight(1f), c.accent)
+                                ProfileSource("本机", formatDuration(local), Modifier.weight(1f), c.accent)
                                 ProfileSource("微信读书 · 已导入", formatDuration(remote), Modifier.weight(1f), c.friend)
                             }
                             MochiProgressBar(progress = if (total > 0) local.toDouble().div(total.toDouble()).toFloat() else 0f,
                                 color = c.accent, trackColor = if (total > 0) c.friend.copy(alpha = .25f) else c.chipBg,
                                 height = 3.dp, modifier = Modifier.padding(horizontal = 3.dp)
-                                    .semantics { contentDescription = "灯页本机与微信读书已导入读时比例" })
+                                    .semantics { contentDescription = "本机与微信读书已导入读时比例" })
                             HorizontalDivider(thickness = .5.dp, color = c.divider)
                             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

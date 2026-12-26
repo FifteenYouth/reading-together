@@ -31,7 +31,7 @@ import com.readingtogether.reader.reader.parser.ReaderDocument
 import com.readingtogether.reader.reader.parser.TocNode
 import com.readingtogether.reader.ui.components.DengyeSplashOverlay
 import com.readingtogether.reader.ui.components.LiteraryBookCover
-import com.readingtogether.reader.ui.components.VresoBrandFrame
+import com.readingtogether.reader.ui.components.VersoBrandFrame
 import com.readingtogether.reader.ui.theme.AccentLamp
 import com.readingtogether.reader.ui.theme.DengyeTheme
 import dev.chrisbanes.haze.HazeState
@@ -121,6 +121,38 @@ class EditorialRenderTest {
         }
         ui.waitForIdle()
         ui.onNodeWithText(item).assertDoesNotExist()
+    }
+
+    @Test fun groupedBooksShareOneFolderAndOpenInBothShelfLayouts() {
+        val books = editorialBooks(ui.activity)
+        val membership = books.drop(2).mapIndexed { i, book ->
+            book.id to if (i < 4) "现代小说" else if (i < 6) "随笔" else "1"
+        }.toMap()
+        var layout by mutableStateOf("grid")
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.SHELF) {
+                    ShelfScreen(ReaderUiState(books = books, shelfGroups = membership.values.distinct(),
+                        bookShelfGroupMap = membership, shelfViewMode = layout), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        awaitCover(books[5].title)
+        ui.onAllNodesWithText("现代小说").assertCountEquals(1)
+        ui.onAllNodesWithText("1").assertCountEquals(1)
+        ui.onNodeWithTag("shelf-cover-editorial-2", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithTag("shelf-cover-editorial-1", useUnmergedTree = true).assertIsDisplayed()
+        shot("shelf-grouped")
+        ui.onNodeWithTag("shelf-folder-现代小说").performClick()
+        ui.onNodeWithTag("shelf-cover-editorial-2", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithTag("shelf-cover-editorial-0", useUnmergedTree = true).assertDoesNotExist()
+        awaitCover(books[2].title)
+        shot("shelf-open-folder")
+        ui.onNodeWithContentDescription("返回书架").performClick()
+        ui.runOnIdle { layout = "spine" }
+        ui.onNodeWithTag("shelf-folder-现代小说").performClick()
+        ui.onNodeWithTag("shelf-list-editorial-2").assertIsDisplayed()
+        ui.onNodeWithTag("shelf-list-editorial-0").assertDoesNotExist()
     }
 
     @Test fun actualPopulatedShelfAndRectangularCovers() {
@@ -287,11 +319,11 @@ class EditorialRenderTest {
     @Test fun actualBrandMotionRepresentativeFrames() {
         var fraction by mutableFloatStateOf(.36f)
         ui.setContent {
-            DengyeTheme(false, AccentLamp.MAPLE) { VresoBrandFrame(fraction, isDark = false) }
+            DengyeTheme(false, AccentLamp.MAPLE) { VersoBrandFrame(fraction, isDark = false) }
         }
         shot("07-brand-unfold")
         ui.runOnIdle { fraction = .78f }
-        ui.onNodeWithText("Vreso").assertIsDisplayed()
+        ui.onNodeWithText("Verso").assertIsDisplayed()
         shot("08-brand-finish")
     }
     @Test fun actualBrandPlaybackRevealsTheRealShelf() {

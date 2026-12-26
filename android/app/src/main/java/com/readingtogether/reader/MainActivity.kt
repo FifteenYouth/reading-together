@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                                 val clipboard = getSystemService(ClipboardManager::class.java)
                                 val report = receipt
                                 if (clipboard != null && report != null) {
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Vreso 异常报告", report))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Verso 异常报告", report))
                                     ReaderCrashReceipt.clear(applicationContext)
                                     receipt = null
                                 }
@@ -1048,7 +1048,9 @@ private fun DengyeApp(
             onDismiss = viewModel::closeWeReadRecordImport,
             onFilterQuery = viewModel::filterWeReadImportCandidates,
             onSearchStore = viewModel::searchWeReadStoreForImport,
-            onImport = viewModel::importWeReadRecordForBook,
+            linkedId = state.books.firstOrNull { it.id == state.wereadImportBookId }?.wereadBookId,
+            onImport = { id, finish -> viewModel.importWeReadRecordForBook(id, finish) },
+            onSwitch = viewModel::importWeReadRecordForBook,
             onOpenWeReadConfig = viewModel::openWeReadConfigSheet
         )
 

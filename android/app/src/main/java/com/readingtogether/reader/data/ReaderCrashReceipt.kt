@@ -57,7 +57,7 @@ object ReaderCrashReceipt {
         val threadKind = if (thread == "main") "main" else "worker"
         val stage = if (phase == "reader-preparing" || phase == "reader-open") phase else "application"
         return buildString {
-            appendLine("Vreso Android error / API $api / ${identifier(version)}")
+            appendLine("Verso Android error / API $api / ${identifier(version)}")
             appendLine("Thread: $threadKind / stage: $stage")
             var cursor: Throwable? = failure
             repeat(4) {
@@ -79,7 +79,7 @@ object ReaderCrashReceipt {
         file.openRead().bufferedReader().use { reader ->
             val chars = CharArray(MAX_CHARS)
             val count = reader.read(chars)
-            if (count > 0) String(chars, 0, count).takeIf { it.startsWith("Vreso Android error") } else null
+            if (count > 0) String(chars, 0, count).replaceFirst("Vreso Android error", "Verso Android error").takeIf { it.startsWith("Verso Android error") } else null
         }
     }.getOrNull()
 

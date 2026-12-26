@@ -178,7 +178,9 @@ data class BookReadingStatSummary(
     val allLocalSeconds: Long = 0L,
     val allWeReadSeconds: Long = 0L,
     val todaySeconds: Long = 0L,
-    val last7Days: List<DailyStatPoint> = emptyList()
+    val last7Days: List<DailyStatPoint> = emptyList(),
+    // A verified server maximum can include another device's reading.
+    val deviceSeconds: Long = bookLocalSeconds
 )
 
 /** Both histories may contain the same synchronized reading events. Merge per

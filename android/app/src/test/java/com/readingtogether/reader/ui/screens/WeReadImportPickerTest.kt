@@ -36,7 +36,11 @@ class WeReadImportPickerTest {
                 WeReadRecordImportSheet(true, "纸灯", true, false, null,
                     listOf(historical, unread), listOf(store), null, remember { HazeState() },
                     onDismiss = {}, onFilterQuery = {}, onSearchStore = {},
-                    onImport = { id, finish -> imported = id to finish }, onOpenWeReadConfig = {})
+                    onImport = { id, finish -> imported = id to finish }, onOpenWeReadConfig = {},
+                    linkedId = "wr-shelf", onSwitch = { id, finish, old ->
+                        assertEquals("wr-shelf", old)
+                        imported = id to finish
+                    })
             }
         }
         ui.onNodeWithText("个人记录").assertIsDisplayed()
@@ -45,10 +49,12 @@ class WeReadImportPickerTest {
         ui.onNodeWithText("个人书架").assertIsDisplayed()
         ui.onNodeWithText("划线 0", substring = true).assertDoesNotExist()
         ui.onNodeWithContentDescription("导入版本 wr-history").performScrollTo().performClick()
+        ui.onNodeWithText("确认切换并导入").performScrollTo().performClick()
         ui.runOnIdle { assertEquals("wr-history" to 1, imported) }
-        ui.onNodeWithText("查询书城").performClick()
+        ui.onNodeWithText("查询书城").performScrollTo().performClick()
         ui.onNodeWithText("书城版本不代表此账号有阅读记录。").assertIsDisplayed()
         ui.onNodeWithContentDescription("导入版本 wr-store").performScrollTo().performClick()
+        ui.onNodeWithText("确认切换并导入").performScrollTo().performClick()
         ui.runOnIdle { assertEquals("wr-store" to 0, imported) }
     }
 }

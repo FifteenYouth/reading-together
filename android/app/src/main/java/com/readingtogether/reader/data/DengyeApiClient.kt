@@ -138,7 +138,7 @@ data class ServerCoReadItemDto(
     val authorAvatarUrl: String? = null
 )
 
-data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long)
+data class BookReadingTime(val readerSeconds: Long, val wereadSeconds: Long, val wereadBookId: String? = null)
 
 data class ServerProfileStatsDto(
     val localSeconds: Long,
@@ -548,7 +548,7 @@ class DengyeApiClient(
     suspend fun fetchBookReadingStats(bookId: String): BookReadingTime {
         val json = requestJson("GET", "/api/books/${encodeSegment(bookId)}/reading-stats", null, authRequired = true)
         return try {
-            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L))
+            BookReadingTime(json.getLong("readerSeconds").coerceAtLeast(0L), json.getLong("wereadSeconds").coerceAtLeast(0L), json.optNullableString("wereadBookId"))
         } catch (err: Exception) {
             throw DengyeApiException(0, "invalid_reading_stats", "服务器返回的本书阅读时长不完整")
         }
@@ -715,12 +715,16 @@ class DengyeApiClient(
         readerDeltaSeconds: Int = 0,
         totalWeReadSeconds: Long? = null,
         wereadDailyMap: Map<String, Long>? = null,
-        dateKey: String? = null
+        dateKey: String? = null,
+        wereadBookId: String? = null,
+        switchEdition: Boolean = false
     ) {
         val body = JSONObject().apply {
             put("bookId", bookId)
             if (readerDeltaSeconds > 0) put("readerDeltaSeconds", readerDeltaSeconds)
             dateKey?.let { require(isReadingDateKey(it)); put("dateKey", it) }
+            wereadBookId?.let { put("wereadBookId", it) }
+            if (switchEdition) put("switchEdition", true)
             if (totalWeReadSeconds != null) put("totalWeReadSeconds", totalWeReadSeconds)
             if (wereadDailyMap != null) {
                 put("wereadDailyMap", JSONObject().apply {
@@ -746,7 +750,7 @@ class DengyeApiClient(
                     val row = rows.getJSONObject(i)
                     val id = row.getString("bookId")
                     require(id.isNotBlank() && id !in this) { "云端单书读时标识无效" }
-                    put(id, BookReadingTime(row.getLong("readerSeconds").coerceAtLeast(0L), row.getLong("wereadSeconds").coerceAtLeast(0L)))
+                    put(id, BookReadingTime(row.getLong("readerSeconds").coerceAtLeast(0L), row.getLong("wereadSeconds").coerceAtLeast(0L), row.optNullableString("wereadBookId")))
                 }
             }
         }

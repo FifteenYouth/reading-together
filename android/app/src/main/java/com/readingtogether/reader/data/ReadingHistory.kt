@@ -136,6 +136,8 @@ internal object ReadingHistoryStore {
         db.beginTransaction()
         try {
             for (row in history.bookTimes) {
+                val selected = selectedEdition(db, owner, row.bookId)
+                if (selected != null && selected != row.wereadBookId) continue
                 rememberMetadata(db, owner, row.bookId, row.title, row.author, row.wereadBookId, verifiedSource = row.wereadSeconds > 0)
                 // Server reader rows include the phone's uploaded heartbeat. They are
                 // not independent device events and must never be added to device reading.

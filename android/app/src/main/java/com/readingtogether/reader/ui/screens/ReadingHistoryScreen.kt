@@ -120,7 +120,7 @@ internal fun ReadingHistoryScreen(
                             })
                             Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp),
                                 horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                                HistoryLegend("灯页", c.accent)
+                                HistoryLegend("本机", c.accent)
                                 Spacer(Modifier.width(12.dp))
                                 HistoryLegend("微信读书", c.friend)
                             }
@@ -291,7 +291,7 @@ private fun ReadingHistoryBookRow(dateKey: String, entry: ReadingHistoryBook, kn
 }
 
 private fun sourceBreakdown(reader: Long, imported: Long): String = listOfNotNull(
-    if (reader > 0) "灯页 ${historyDuration(reader)}" else null,
+    if (reader > 0) "本机 ${historyDuration(reader)}" else null,
     if (imported > 0) "微信读书 ${historyDuration(imported)}" else null
 ).joinToString(" · ")
 

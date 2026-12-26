@@ -106,7 +106,11 @@ class BookReviewInteractionTest {
         scrollReviewRow(hasTestTag("detail-reading-duration"))
         ui.onNodeWithTag("detail-reading-duration").assertTextEquals("暂未取得")
         ui.runOnIdle { statsReady = true }
-        ui.onNodeWithTag("detail-reading-duration").assertTextEquals("1小时15分").assertIsDisplayed()
+        ui.onNodeWithTag("detail-reading-duration").assertTextEquals("45分").assertIsDisplayed()
+        ui.onNodeWithTag("detail-weread-duration").assertTextEquals("30分").assertIsDisplayed()
+        ui.onNodeWithText("阅读记录").performClick()
+        scrollReviewRow(hasText("从微信读书导入记录…"))
+        ui.onNodeWithText("本书阅读时长").assertDoesNotExist()
         screenshot("18-detail-with-reading-time")
         openReviews()
         scrollReviewRow(hasTestTag("review-preview-long"))
