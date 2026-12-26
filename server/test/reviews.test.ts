@@ -32,6 +32,7 @@ test("Book reviews are durable, book-scoped, authenticated, author-owned and sep
     assert.equal(admin.status, 201);
     const a = admin.data.token as string;
     const aId = admin.data.user.id;
+    app.db.prepare("UPDATE users SET is_admin=2 WHERE id=?").run(aId);
     const invite = await request("PUT", "/api/admin/invite", a, { inviteCode: "BOOK-REVIEWS-TEST" });
     assert.equal(invite.status, 200);
     const member = await request("POST", "/api/auth/register", undefined,

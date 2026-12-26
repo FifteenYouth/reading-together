@@ -3,6 +3,8 @@ import {
   getEffectiveInviteCode,
   readJsonBody,
   requireAdmin,
+  safeUnlink,
+  sendEmpty,
   requireAuth,
   sendJson,
   asTrimmedString,
@@ -30,6 +32,13 @@ export async function handleListMembers(ctx: RouteContext): Promise<void> {
     )
     .all() as unknown as MemberRow[];
 
+  const me = auth.user.id;
+  const blocks = ctx.db.prepare("SELECT owner, peer FROM friend_blocks WHERE owner=? OR peer=?").all(me, me);
+  const blocked = new Set(blocks.filter(b => b.owner === me).map(b => b.peer));
+  const unavailable = new Set(blocks.map(b => b.owner));
+  const unread = new Map(ctx.db.prepare(
+    "SELECT sender, COUNT(*) AS n FROM direct_messages WHERE recipient=? AND seen=0 GROUP BY sender"
+  ).all(me).map(r => [r.sender, r.n]));
   const members = rows.map((r) => ({
     id: r.id,
     username: r.username,
@@ -39,6 +48,10 @@ export async function handleListMembers(ctx: RouteContext): Promise<void> {
     avatarUrl: r.avatar_filename ? `/api/avatars/${r.avatar_filename}` : null,
     accentLamp: r.accent_lamp,
     isAdmin: r.is_admin !== 0,
+    isSuperAdmin: r.is_admin === 2,
+    blocked: blocked.has(r.id),
+    isFriend: r.id !== me && !blocked.has(r.id) && !unavailable.has(r.id),
+    unread: blocked.has(r.id) || unavailable.has(r.id) ? 0 : unread.get(r.id) ?? 0,
     isMe: r.id === auth.user.id,
     createdAt: r.created_at,
   }));
@@ -46,36 +59,41 @@ export async function handleListMembers(ctx: RouteContext): Promise<void> {
   sendJson(ctx.res, 200, { members }, ctx.config);
 }
 
-export async function handleUpdateMemberRole(ctx: RouteContext): Promise<void> {
-  requireAdmin(ctx);
-  const targetId = ctx.params.id ?? "";
+function requireSuper(ctx: RouteContext) {
+  const auth = requireAdmin(ctx);
+  if (auth.user.is_admin !== 2) throw new HttpError(403, "forbidden", "仅超级管理员可操作");
+  return auth.user.id;
+}
+
+function otherMember(ctx: RouteContext) {
+  const me = requireSuper(ctx);
+  const id = ctx.params.id ?? "";
+  if (id === me) throw new HttpError(400, "self", "不能管理自己的账号");
+  const member = ctx.db.prepare("SELECT id, avatar_filename FROM users WHERE id = ?").get(id) as
+    Pick<MemberRow, "id" | "avatar_filename"> | undefined;
+  if (!member) throw new HttpError(404, "not_found", "未找到该成员");
+  return member;
+}
+
+export async function handleUpdateMemberRole(ctx: RouteContext) {
+  requireSuper(ctx);
   const body = await readJsonBody(ctx.req);
-  if (typeof body.isAdmin !== "boolean") {
-    throw new HttpError(400, "invalid_role", "请提供布尔类型的 isAdmin 字段");
-  }
+  const { id } = otherMember(ctx);
+  if (typeof body.isAdmin !== "boolean" ||
+      (body.isSuperAdmin !== undefined && typeof body.isSuperAdmin !== "boolean") ||
+      (body.isSuperAdmin === true && !body.isAdmin)) throw new HttpError(400, "invalid_role", "无效权限");
+  const current = ctx.db.prepare("SELECT is_admin FROM users WHERE id=?").get(id) as { is_admin: number };
+  const superAdmin = body.isSuperAdmin ?? current.is_admin === 2;
+  const role = superAdmin ? 2 : body.isAdmin ? 1 : 0;
+  ctx.db.prepare("UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?").run(role, Date.now(), id);
+  sendJson(ctx.res, 200, { id, isAdmin: role > 0, isSuperAdmin: role === 2 }, ctx.config);
+}
 
-  const target = ctx.db.prepare("SELECT id, is_admin FROM users WHERE id = ?").get(targetId) as
-    | { id: string; is_admin: number }
-    | undefined;
-  if (!target) {
-    throw new HttpError(404, "not_found", "未找到该成员");
-  }
-
-  if (!body.isAdmin && target.is_admin !== 0) {
-    const adminCount = ctx.db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE is_admin != 0")
-      .get() as { cnt: number };
-    if (adminCount.cnt <= 1) {
-      throw new HttpError(400, "last_admin", "至少需要保留一位管理员");
-    }
-  }
-
-  const now = Date.now();
-  ctx.db
-    .prepare("UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?")
-    .run(body.isAdmin ? 1 : 0, now, targetId);
-
-  sendJson(ctx.res, 200, { id: targetId, isAdmin: body.isAdmin }, ctx.config);
+export function handleDeleteMember(ctx: RouteContext) {
+  const member = otherMember(ctx);
+  ctx.db.prepare("DELETE FROM users WHERE id = ?").run(member.id);
+  safeUnlink(ctx.config.avatarsDir, member.avatar_filename);
+  sendEmpty(ctx.res, 204, ctx.config);
 }
 
 export async function handleGetInviteCode(ctx: RouteContext): Promise<void> {

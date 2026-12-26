@@ -33,7 +33,9 @@ data class ServerUserDto(
     val accentLamp: String,
     val themeMode: String,
     val defaultCoreadOn: Boolean,
+    val readerPrefs: JSONObject = JSONObject(),
     val isAdmin: Boolean,
+    val isSuperAdmin: Boolean,
     val wereadConnected: Boolean,
     val wereadGatewayUrl: String,
     val wereadUserName: String
@@ -53,8 +55,14 @@ data class ServerMemberDto(
     val avatarUrl: String?,
     val accentLamp: String,
     val isAdmin: Boolean,
+    val isSuperAdmin: Boolean,
+    val isFriend: Boolean,
+    val blocked: Boolean,
+    val unread: Int,
     val isMe: Boolean
 )
+
+data class DirectMessageDto(val id: Long, val sender: String, val content: String, val createdAt: Long)
 
 data class ServerBookDto(
     val id: String,
@@ -70,6 +78,8 @@ data class ServerBookDto(
     val chapterCount: Int,
     val coreadFeatured: Boolean,
     val wereadBookId: String?,
+    val uploadedBy: String? = null,
+    val progressUpdatedAt: Long = 0L,
     val hasFile: Boolean,
     val fileUrl: String?,
     val coverUrl: String?,
@@ -234,6 +244,11 @@ class DengyeApiClient(
         return parseUser(json.getJSONObject("user"))
     }
 
+    suspend fun fetchWeReadConfig(): Triple<String, String, String> {
+        val json = requestJson("GET", "/api/me/weread", null, authRequired = true)
+        return Triple(json.optString("apiKey", ""), json.optString("gatewayUrl", StoredPrefs.DEFAULT_WEREAD_GATEWAY), json.optString("userName", ""))
+    }
+
     // ==================== Profile & Avatar & WeRead ====================
 
     suspend fun updateProfile(
@@ -241,7 +256,8 @@ class DengyeApiClient(
         motto: String? = null,
         accentLamp: String? = null,
         themeMode: String? = null,
-        defaultCoreadOn: Boolean? = null
+        defaultCoreadOn: Boolean? = null,
+        readerPrefs: JSONObject? = null
     ): ServerUserDto {
         val body = JSONObject().apply {
             if (displayName != null) put("displayName", displayName.trim())
@@ -249,6 +265,7 @@ class DengyeApiClient(
             if (accentLamp != null) put("accentLamp", accentLamp)
             if (themeMode != null) put("themeMode", themeMode)
             if (defaultCoreadOn != null) put("defaultCoreadOn", defaultCoreadOn)
+            if (readerPrefs != null) put("readerPrefs", readerPrefs)
         }
         val json = requestJson("PATCH", "/api/me/profile", body, authRequired = true)
         return parseUser(json.getJSONObject("user"))
@@ -310,6 +327,10 @@ class DengyeApiClient(
                         avatarUrl = o.optNullableString("avatarUrl"),
                         accentLamp = o.optString("accentLamp", "maple"),
                         isAdmin = o.optBoolean("isAdmin", false),
+                        isSuperAdmin = o.optBoolean("isSuperAdmin", false),
+                        isFriend = o.optBoolean("isFriend", false),
+                        blocked = o.optBoolean("blocked", false),
+                        unread = o.optInt("unread", 0),
                         isMe = o.optBoolean("isMe", false)
                     )
                 )
@@ -317,9 +338,25 @@ class DengyeApiClient(
         }
     }
 
-    suspend fun updateMemberRole(memberId: String, isAdmin: Boolean) {
-        val body = JSONObject().apply { put("isAdmin", isAdmin) }
+    suspend fun updateMemberRole(memberId: String, isAdmin: Boolean, isSuperAdmin: Boolean = false) {
+        val body = JSONObject().apply { put("isAdmin", isAdmin); put("isSuperAdmin", isSuperAdmin) }
         requestJson("PATCH", "/api/members/${encodeSegment(memberId)}/role", body, authRequired = true)
+    }
+
+    suspend fun deleteMember(memberId: String) { requestJson("DELETE", "/api/members/${encodeSegment(memberId)}", null, authRequired = true) }
+
+    suspend fun fetchConversation(memberId: String): List<DirectMessageDto> {
+        val json = requestJson("GET", "/api/friends/${encodeSegment(memberId)}/messages", null, authRequired = true)
+        val rows = json.optJSONArray("messages") ?: JSONArray()
+        return buildList { for (i in 0 until rows.length()) { val o = rows.getJSONObject(i); add(DirectMessageDto(o.optLong("id"), o.optString("sender"), o.optString("content"), o.optLong("createdAt"))) } }
+    }
+    suspend fun sendDirectMessage(memberId: String, content: String) {
+        requestJson("POST", "/api/friends/${encodeSegment(memberId)}/messages", JSONObject().put("content", content), authRequired = true)
+    }
+
+    suspend fun setFriendBlocked(memberId: String, blocked: Boolean) {
+        requestJson("PUT", "/api/friends/${encodeSegment(memberId)}/block",
+            JSONObject().put("blocked", blocked), authRequired = true)
     }
 
     suspend fun fetchInviteCode(): String {
@@ -566,17 +603,20 @@ class DengyeApiClient(
         progress: Float,
         wereadProgress: Float? = null,
         wereadChapterTitle: String? = null,
-        wereadSyncAt: String? = null
-    ) {
+        wereadSyncAt: String? = null,
+        updatedAt: Long? = null
+    ): Long {
         val body = JSONObject().apply {
             put("currentChapter", currentChapter)
             put("currentCharOffset", currentCharOffset)
             put("progress", progress.toDouble())
+            if (updatedAt != null) put("updatedAt", updatedAt)
             if (wereadProgress != null) put("wereadProgress", wereadProgress.toDouble())
             if (wereadChapterTitle != null) put("wereadChapterTitle", wereadChapterTitle)
             if (wereadSyncAt != null) put("wereadSyncAt", wereadSyncAt)
         }
-        requestJson("PUT", "/api/books/${encodeSegment(bookId)}/progress", body, authRequired = true)
+        val result = requestJson("PUT", "/api/books/${encodeSegment(bookId)}/progress", body, authRequired = true)
+        return result.optLong("lastReadAt", updatedAt ?: System.currentTimeMillis())
     }
 
     suspend fun fetchAnnotations(bookId: String): List<BookAnnotation> {
@@ -660,6 +700,7 @@ class DengyeApiClient(
                     put("color", a.color.key)
                     put("source", a.source)
                     put("createdAt", a.createdAt)
+                    put("updatedAt", a.updatedAt)
                 }
             )
         }
@@ -717,11 +758,13 @@ class DengyeApiClient(
         wereadDailyMap: Map<String, Long>? = null,
         dateKey: String? = null,
         wereadBookId: String? = null,
-        switchEdition: Boolean = false
+        switchEdition: Boolean = false,
+        operationId: String? = null
     ) {
         val body = JSONObject().apply {
             put("bookId", bookId)
             if (readerDeltaSeconds > 0) put("readerDeltaSeconds", readerDeltaSeconds)
+            if (operationId != null && readerDeltaSeconds > 0) put("operationId", operationId)
             dateKey?.let { require(isReadingDateKey(it)); put("dateKey", it) }
             wereadBookId?.let { put("wereadBookId", it) }
             if (switchEdition) put("switchEdition", true)
@@ -1065,7 +1108,9 @@ class DengyeApiClient(
         accentLamp = o.optString("accentLamp", "maple"),
         themeMode = o.optString("themeMode", AppThemeMode.SYSTEM.wireKey),
         defaultCoreadOn = o.optBoolean("defaultCoreadOn", true),
+        readerPrefs = o.optJSONObject("readerPrefs") ?: JSONObject(),
         isAdmin = o.optBoolean("isAdmin", false),
+        isSuperAdmin = o.optBoolean("isSuperAdmin", false),
         wereadConnected = o.optBoolean("wereadConnected", false),
         wereadGatewayUrl = o.optString("wereadGatewayUrl", StoredPrefs.DEFAULT_WEREAD_GATEWAY),
         wereadUserName = o.optString("wereadUserName", "")
@@ -1085,6 +1130,8 @@ class DengyeApiClient(
         chapterCount = o.optInt("chapterCount", 1),
         coreadFeatured = o.optBoolean("coreadFeatured", false),
         wereadBookId = o.optNullableString("wereadBookId"),
+        uploadedBy = o.optNullableString("uploadedBy"),
+        progressUpdatedAt = o.optLong("progressUpdatedAt", 0L).coerceAtLeast(0L),
         hasFile = o.optBoolean("hasFile", false),
         fileUrl = o.optNullableString("fileUrl"),
         coverUrl = o.optNullableString("coverUrl"),

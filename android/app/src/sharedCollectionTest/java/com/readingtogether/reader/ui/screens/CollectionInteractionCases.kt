@@ -38,7 +38,7 @@ abstract class CollectionInteractionCases {
     )
 
     private val local = book("local-test", "私藏札记", true)
-    private val shared = book("store-test", "公开书目", false)
+    private val shared = book("store-test", "公开书目", false).copy(uploadedBy = "fixture-admin")
 
     @Test fun liquidBarSupportsLabeledClicksAndDragToReleaseWithoutChangingTabOrder() {
         var current by mutableStateOf(AppTab.SHELF)
@@ -108,7 +108,8 @@ abstract class CollectionInteractionCases {
                                 sharedBackdrop = shelf, captureBackdrop = capture)
                         } else {
                             LibraryScreen(ReaderUiState(books = listOf(local, shared), activeTab = AppTab.LIBRARY,
-                                serverBaseUrl = "https://example.invalid", authToken = "fixture", isAdmin = true),
+                                serverBaseUrl = "https://example.invalid", authToken = "fixture", isAdmin = true,
+                                currentUserId = "fixture-admin"),
                                 onQueryChange = {}, onSelectCategory = {}, onOpenDetail = {}, onToggleShelf = {},
                                 sharedBackdrop = library, captureBackdrop = capture)
                         }
@@ -260,7 +261,7 @@ abstract class CollectionInteractionCases {
         screen.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 LibraryScreen(ReaderUiState(books = listOf(local, shared), serverBaseUrl = "https://example.invalid",
-                    authToken = "fixture", isAdmin = true), onQueryChange = {}, onSelectCategory = {},
+                    authToken = "fixture", isAdmin = true, currentUserId = "fixture-admin"), onQueryChange = {}, onSelectCategory = {},
                     onOpenDetail = {}, onToggleShelf = {}, onManageBook = { target = it })
             }
         }

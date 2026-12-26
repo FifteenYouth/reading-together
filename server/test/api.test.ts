@@ -60,6 +60,7 @@ test("Dengye server full end-to-end API workflow", async () => {
     });
     assert.equal(reg1.status, 201);
     assert.equal(reg1.data.user.isAdmin, true);
+    assert.equal(reg1.data.user.isSuperAdmin, true);
     const adminToken: string = reg1.data.token;
     const adminId: string = reg1.data.user.id;
 
@@ -85,6 +86,21 @@ test("Dengye server full end-to-end API workflow", async () => {
     assert.equal(reg2.data.user.isAdmin, false);
     const memberToken: string = reg2.data.token;
     const memberId: string = reg2.data.user.id;
+
+    // Same-room members are friends by default, with direct messages available.
+    const memberList = await reqJson("GET", "/api/members", undefined, memberToken);
+    assert.equal(memberList.status, 200);
+    assert.equal(memberList.data.members.find((m: any) => m.id === adminId)?.isFriend, true);
+    const sent = await reqJson("POST", `/api/friends/${adminId}/messages`, { content: "你好，书友" }, memberToken);
+    assert.equal(sent.status, 201);
+    const inbox = await reqJson("GET", `/api/friends/${memberId}/messages`, undefined, adminToken);
+    assert.equal(inbox.data.messages.some((m: any) => m.content === "你好，书友"), true);
+    const regularRoleChange = await reqJson("PATCH", `/api/members/${adminId}/role`, { isAdmin: false }, memberToken);
+    assert.equal(regularRoleChange.status, 403);
+    await reqJson("PUT", `/api/friends/${adminId}/block`, { blocked: true }, memberToken);
+    const blockedMessage = await reqJson("POST", `/api/friends/${adminId}/messages`, { content: "should fail" }, memberToken);
+    assert.equal(blockedMessage.status, 403);
+    await reqJson("PUT", `/api/friends/${adminId}/block`, { blocked: false }, memberToken);
 
     // 4. Profile & settings update
     const updProf = await reqJson(
@@ -155,6 +171,11 @@ test("Dengye server full end-to-end API workflow", async () => {
     assert.equal("weread_key_enc" in wrSave.data.user, false);
     assert.equal(JSON.stringify(wrSave.data).includes("wrk-super-secret-1234"), false);
 
+    const login = await reqJson("POST", "/api/auth/login", {username:"zhouyuan", password:"password123"});
+    const restored = await reqJson("GET", "/api/me/weread", undefined, login.data.token);
+    assert.equal(restored.status, 200);
+    assert.ok(restored.data.apiKey === "wrk-super-secret-1234");
+    assert.ok(!(await reqJson("GET", "/api/me/weread", undefined, memberToken)).data.apiKey);
     const rawRow = app.db.prepare("SELECT weread_key_enc FROM users WHERE id = ?").get(adminId) as {
       weread_key_enc: string;
     };
@@ -186,7 +207,7 @@ test("Dengye server full end-to-end API workflow", async () => {
     // 8. Role guards: non-admin rejected, cannot demote last admin
     const badRole = await reqJson("PATCH", `/api/members/${memberId}/role`, { isAdmin: true }, memberToken);
     assert.equal(badRole.status, 403);
-    const demoteLast = await reqJson("PATCH", `/api/members/${adminId}/role`, { isAdmin: false }, adminToken);
+    const demoteLast = await reqJson("PATCH", `/api/members/${adminId}/role`, { isAdmin: false, isSuperAdmin: false }, adminToken);
     assert.equal(demoteLast.status, 400);
 
     // 9. Shared library upload: non-admin rejected, admin uploads EPUB + cover

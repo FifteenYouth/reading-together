@@ -199,10 +199,11 @@ fun LibraryScreen(
                                 else com.readingtogether.reader.ui.components.PlusIcon(c.text, 13.dp)
                             }
                             Spacer(Modifier.weight(1f))
-                            if (admin || (round != null && !round.hasMeJoined)) {
+                            val canManage = state.canManageBook(book)
+                            if (canManage || (round != null && !round.hasMeJoined)) {
                                 val actions = buildList<Pair<MochiItem, () -> Unit>> {
                                     if (round != null && !round.hasMeJoined) add(MochiItem("加入共读", icon = { tint -> com.readingtogether.reader.ui.components.FlagSparkIcon(tint = tint, size = 18.dp) }) to { onJoinCoReadRound(round.id) })
-                                    if (admin) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
+                                    if (canManage) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
                                 }
                                 CollectionMenu("更多书目操作", menuOpen, { openMenuId = if (it) book.id else null }, actions.map { it.first },
                                     { index -> actions.getOrNull(index)?.second?.invoke(); openMenuId = null }) { MoreDotsIcon(c.text2, size = 18.dp) }

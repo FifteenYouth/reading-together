@@ -29,7 +29,7 @@ export async function handleUpdateShelf(ctx: RouteContext): Promise<void> {
     .prepare(
       `INSERT INTO user_books (user_id, book_id, in_shelf, updated_at)
        VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id, book_id) DO UPDATE SET in_shelf = excluded.in_shelf, updated_at = excluded.updated_at`
+       ON CONFLICT(user_id, book_id) DO UPDATE SET in_shelf = excluded.in_shelf`
     )
     .run(auth.user.id, bookId, inShelf, now);
 
@@ -41,7 +41,9 @@ export async function handleUpdateProgress(ctx: RouteContext): Promise<void> {
   const bookId = ctx.params.id ?? "";
   ensureBookExists(ctx, bookId);
   const body = await readJsonBody(ctx.req);
-  const now = Date.now();
+  const now = typeof body.updatedAt === "number" && Number.isFinite(body.updatedAt) && body.updatedAt > 0
+    ? Math.floor(body.updatedAt)
+    : Date.now();
 
   const existing = ctx.db
     .prepare("SELECT * FROM user_books WHERE user_id = ? AND book_id = ?")
@@ -95,7 +97,8 @@ export async function handleUpdateProgress(ctx: RouteContext): Promise<void> {
          weread_chapter_title = excluded.weread_chapter_title,
          weread_sync_at = excluded.weread_sync_at,
          last_read_at = excluded.last_read_at,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at
+       WHERE excluded.updated_at >= user_books.updated_at`
     )
     .run(
       auth.user.id,
@@ -215,7 +218,7 @@ export async function handleUpsertAnnotations(ctx: RouteContext): Promise<void> 
          color_key = excluded.color_key,
          source = excluded.source,
          updated_at = excluded.updated_at
-       WHERE annotations.user_id = excluded.user_id`
+       WHERE annotations.user_id = excluded.user_id AND excluded.updated_at >= annotations.updated_at`
     );
 
     for (const item of items) {
@@ -230,6 +233,9 @@ export async function handleUpsertAnnotations(ctx: RouteContext): Promise<void> 
       const colorKey = asTrimmedString(item.color) || "lamp";
       const source = (asTrimmedString(item.source) || "LOCAL").toUpperCase();
       const createdAt = typeof item.createdAt === "number" && item.createdAt > 0 ? Math.floor(item.createdAt) : now;
+      const updatedAt = typeof item.updatedAt === "number" && item.updatedAt > 0
+        ? Math.floor(item.updatedAt)
+        : now;
       // A standalone imported thought has no source quotation. Only allow
       // this exact unanchored WeRead form, never invent a quote or anchor.
       if (!quoteText && !(source === "WEREAD" && noteText && chapterIndex < 0 && startOffset < 0 && endOffset < 0)) continue;
@@ -250,7 +256,7 @@ export async function handleUpsertAnnotations(ctx: RouteContext): Promise<void> 
         colorKey,
         source,
         createdAt,
-        now
+        updatedAt
       );
     }
   });
@@ -399,6 +405,12 @@ export async function handleRecordReadingStats(ctx: RouteContext): Promise<void>
     throw new HttpError(400, "invalid_edition", "缺少要切换的版本或记录");
   }
   withTransaction(ctx.db, () => {
+    const operation=asTrimmedString(body.operationId);
+    if(operation && readerDelta>0) {
+      if(operation.length>100) throw new HttpError(400,"operation","记录标识过长");
+      const receipt=ctx.db.prepare("INSERT OR IGNORE INTO reading_receipts VALUES(?,?,?)").run(auth.user.id,bookId,operation);
+      if(!receipt.changes) return;
+    }
     if (readerDelta > 0 || totalWeRead !== null || wereadDailyRaw !== null) {
       ctx.db.prepare(`INSERT INTO reading_history_book_metadata(user_id,book_id,title,author,weread_book_id)
         SELECT ?,id,title,author,weread_book_id FROM books WHERE id=?

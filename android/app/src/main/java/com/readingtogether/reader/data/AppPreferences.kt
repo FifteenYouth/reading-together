@@ -41,6 +41,7 @@ data class StoredPrefs(
     val bookShelfGroupMap: Map<String, String> = emptyMap(),
     val defaultCoreadOn: Boolean = true,
     val isAdmin: Boolean = false,
+    val isSuperAdmin: Boolean = false,
     val readerFontSizeSp: Float = 18.5f,
     val readerLetterSpacingEm: Float = 0f,
     val readerLineHeight: Float = 1.9f,
@@ -125,6 +126,71 @@ internal fun StoredPrefs.toReaderTypographyConfig(): ReaderTypographyConfig {
 private fun validReaderLetterSpacing(value: Float): Float =
     if (value.isFinite()) value.coerceIn(0f, .24f) else 0f
 
+internal fun ReaderTypographyConfig.toJson(): JSONObject = JSONObject().apply {
+    put("version", 1)
+    put("fontSizeSp", fontSizeSp.toDouble())
+    put("letterSpacingEm", effectiveLetterSpacingEm.toDouble())
+    put("lineHeightMultiplier", lineHeightMultiplier.toDouble())
+    put("paragraphSpacingDp", paragraphSpacingDp.toDouble())
+    put("horizontalMarginDp", horizontalMarginDp.toDouble())
+    put("verticalMarginDp", verticalMarginDp.toDouble())
+    put("font", font.key)
+    put("quoteFont", quoteFont.key)
+    put("paper", lightPaper.key)
+    put("darkPaper", darkPaper.key)
+    put("customBgImagePath", customBgImagePath)
+    put("customBgDarkMode", customBgDarkMode)
+    put("customBgScrimAlpha", customBgScrimAlpha.toDouble())
+    put("turnMode", turnMode.key)
+    put("showHeader", showHeader)
+    put("headerLeft", headerLeft.key)
+    put("headerRight", headerRight.key)
+    put("showFooter", showFooter)
+    put("footerLeft", footerLeft.key)
+    put("footerCenter", footerCenter.key)
+    put("footerRight", footerRight.key)
+    put("pageNumberMode", pageNumberMode.key)
+}
+
+private fun JSONObject.str(key: String, fallback: String): String = optString(key, fallback).trim().ifBlank { fallback }
+
+internal fun configFromJson(json: JSONObject, base: ReaderTypographyConfig): ReaderTypographyConfig {
+    // Custom font and background files are device-local. Only restore their
+    // reference when the file still exists on this phone.
+    val customBg = json.optString("customBgImagePath", "").trim().takeIf {
+        it.isNotBlank() && java.io.File(it).isFile
+    }
+    val restoredPaper = PaperTheme.fromKey(json.str("paper", base.lightPaper.key)).takeUnless { it.isDark } ?: base.lightPaper
+    val restoredDark = PaperTheme.fromKey(json.str("darkPaper", base.darkPaper.key)).takeIf { it.isDark } ?: base.darkPaper
+    val requestedFont = ReaderFont.fromKey(json.str("font", base.font.key))
+    val resolvedFont = if (requestedFont == ReaderFont.CUSTOM && base.customFontPath == null) base.font else requestedFont
+    return base.copy(
+        fontSizeSp = (if (json.has("fontSizeSp")) json.optDouble("fontSizeSp", base.fontSizeSp.toDouble()).toFloat() else base.fontSizeSp).coerceIn(12f, 32f),
+        letterSpacingEm = validReaderLetterSpacing(if (json.has("letterSpacingEm")) json.optDouble("letterSpacingEm", base.letterSpacingEm.toDouble()).toFloat() else base.letterSpacingEm),
+        lineHeightMultiplier = (if (json.has("lineHeightMultiplier")) json.optDouble("lineHeightMultiplier", base.lineHeightMultiplier.toDouble()).toFloat() else base.lineHeightMultiplier).coerceIn(1.2f, 2.8f),
+        paragraphSpacingDp = (if (json.has("paragraphSpacingDp")) json.optDouble("paragraphSpacingDp", base.paragraphSpacingDp.toDouble()).toFloat() else base.paragraphSpacingDp).coerceIn(0f, 24f),
+        horizontalMarginDp = (if (json.has("horizontalMarginDp")) json.optDouble("horizontalMarginDp", base.horizontalMarginDp.toDouble()).toFloat() else base.horizontalMarginDp).coerceIn(8f, 56f),
+        verticalMarginDp = (if (json.has("verticalMarginDp")) json.optDouble("verticalMarginDp", base.verticalMarginDp.toDouble()).toFloat() else base.verticalMarginDp).coerceIn(8f, 64f),
+        font = resolvedFont,
+        quoteFont = QuoteFont.fromKey(json.str("quoteFont", base.quoteFont.key)),
+        paper = restoredPaper,
+        lightPaper = restoredPaper,
+        darkPaper = restoredDark,
+        customBgImagePath = customBg ?: if (json.has("customBgImagePath")) null else base.customBgImagePath,
+        customBgDarkMode = if (json.has("customBgDarkMode")) json.optBoolean("customBgDarkMode") else base.customBgDarkMode,
+        customBgScrimAlpha = (if (json.has("customBgScrimAlpha")) json.optDouble("customBgScrimAlpha", base.customBgScrimAlpha.toDouble()).toFloat() else base.customBgScrimAlpha).coerceIn(.05f, .85f),
+        turnMode = PageTurnMode.fromKey(json.str("turnMode", base.turnMode.key)),
+        showHeader = if (json.has("showHeader")) json.optBoolean("showHeader") else base.showHeader,
+        headerLeft = HeaderSlot.fromKey(json.str("headerLeft", base.headerLeft.key), HeaderSlot.CHAPTER),
+        headerRight = HeaderSlot.fromKey(json.str("headerRight", base.headerRight.key), HeaderSlot.BOOK),
+        showFooter = if (json.has("showFooter")) json.optBoolean("showFooter") else base.showFooter,
+        footerLeft = FooterSlot.fromKey(json.str("footerLeft", base.footerLeft.key), FooterSlot.PERCENT),
+        footerCenter = FooterSlot.fromKey(json.str("footerCenter", base.footerCenter.key), FooterSlot.PAGE),
+        footerRight = FooterSlot.fromKey(json.str("footerRight", base.footerRight.key), FooterSlot.TIME),
+        pageNumberMode = PageNumberMode.fromKey(json.str("pageNumberMode", base.pageNumberMode.key))
+    )
+}
+
 class AppPreferences internal constructor(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.dengyeDataStore)
 
@@ -144,6 +210,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val BOOK_SHELF_GROUPS_JSON = stringPreferencesKey("book_shelf_groups_json")
         val COREAD_ON = booleanPreferencesKey("default_coread_on")
         val IS_ADMIN = booleanPreferencesKey("is_admin")
+        val IS_SUPER_ADMIN = booleanPreferencesKey("is_super_admin")
         val READER_FONT_SIZE = floatPreferencesKey("reader_font_size_sp")
         val READER_LETTER_SPACING = floatPreferencesKey("reader_letter_spacing_em")
         val READER_LINE_HEIGHT = floatPreferencesKey("reader_line_height")
@@ -229,6 +296,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             bookShelfGroupMap = groupMap,
             defaultCoreadOn = p[Keys.COREAD_ON] ?: true,
             isAdmin = p[Keys.IS_ADMIN] ?: false,
+            isSuperAdmin = p[Keys.IS_SUPER_ADMIN] ?: false,
             readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18.5f).coerceIn(12f, 32f),
             readerLetterSpacingEm = validReaderLetterSpacing(p[Keys.READER_LETTER_SPACING] ?: 0f),
             readerLineHeight = (p[Keys.READER_LINE_HEIGHT] ?: 1.9f).coerceIn(1.2f, 2.8f),
@@ -352,6 +420,13 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         dataStore.edit { it[Keys.IS_ADMIN] = value }
     }
 
+    suspend fun setSuperAdmin(value: Boolean) {
+        dataStore.edit {
+            it[Keys.IS_SUPER_ADMIN] = value
+            it[Keys.IS_ADMIN] = value || (it[Keys.IS_ADMIN] ?: false)
+        }
+    }
+
     suspend fun saveReaderTypography(config: ReaderTypographyConfig) {
         dataStore.edit {
             it[Keys.READER_FONT_SIZE] = config.fontSizeSp.coerceIn(12f, 32f)
@@ -381,6 +456,13 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it[Keys.READER_FOOTER_RIGHT] = config.footerRight.key
             it[Keys.READER_PAGE_NUM_MODE] = config.pageNumberMode.key
         }
+    }
+
+    suspend fun restoreCloudReaderTypography(remote: JSONObject?, current: ReaderTypographyConfig): ReaderTypographyConfig? {
+        if (remote == null || remote.length() == 0) return null
+        val resolved = runCatching { configFromJson(remote, current) }.getOrNull() ?: return null
+        saveReaderTypography(resolved)
+        return resolved
     }
 
     suspend fun setWeReadConfig(apiKey: String, gatewayUrl: String, userName: String) {
@@ -423,6 +505,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         motto: String,
         avatarUrl: String,
         isAdmin: Boolean,
+        isSuperAdmin: Boolean = false,
         serverUrl: String? = null,
         expectedToken: String? = null
     ): Boolean {
@@ -443,6 +526,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             p[Keys.CURRENT_MOTTO] = motto
             p[Keys.CURRENT_AVATAR_URL] = avatarUrl
             p[Keys.IS_ADMIN] = isAdmin
+            p[Keys.IS_SUPER_ADMIN] = isSuperAdmin
             saved = true
         }
         return saved
@@ -468,6 +552,10 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it.remove(Keys.CURRENT_USER_ID)
             it.remove(Keys.CURRENT_USERNAME)
             it.remove(Keys.CURRENT_AVATAR_URL)
+            it[Keys.IS_ADMIN] = false
+            it[Keys.IS_SUPER_ADMIN] = false
+            // WeRead access and imported history are local user data. Cloud logout
+            // must not silently disconnect it or make the reader ask for the key again.
         }
     }
 }

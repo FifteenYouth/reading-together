@@ -172,6 +172,24 @@ internal object ScopedAnnotationStore {
         """.trimIndent(),owner?.let { arrayOf(it) }).use { it.moveToFirst() }
     }
 
+    fun tombstones(db: SQLiteDatabase, owner: String, bookId: String): Set<String> {
+        requireReadingStatsOwner(owner)
+        return buildSet {
+            db.rawQuery("SELECT id FROM scoped_annotation_deletions WHERE owner_key=? AND book_id=?",
+                arrayOf(owner, bookId)).use { c -> while (c.moveToNext()) add(c.getString(0)) }
+        }
+    }
+
+    fun clearTombstones(db: SQLiteDatabase, owner: String, bookId: String, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        db.beginTransaction()
+        try {
+            for (id in ids) db.delete("scoped_annotation_deletions",
+                "owner_key=? AND book_id=? AND id=?", arrayOf(owner, bookId, id))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun counts(db:SQLiteDatabase,owner:String?):Pair<Int,Int> {
         var total=0;var notes=0
         db.rawQuery("""SELECT SUM(CASE WHEN TRIM(quote_text)!='' THEN 1 ELSE 0 END),SUM(CASE WHEN TRIM(note_text)!='' THEN 1 ELSE 0 END)

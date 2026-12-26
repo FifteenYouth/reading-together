@@ -69,6 +69,24 @@ class ReaderSettingsInteractionTest {
         }
     }
 
+    @Test fun fontSizeStepButtonsCommitNewSizeImmediately() {
+        var config by mutableStateOf(ReaderTypographyConfig(fontSizeSp = 18f))
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderAppearancePanel(config.copy(appAppearanceDark = false), null, HazeState(),
+                    onChange = { config = it.copy(appAppearanceDark = null) },
+                    onPickCustomBackground = {}, onClearCustomBackground = {}, onPickCustomFont = {},
+                    onSwitchToLayout = {}, onDone = {})
+            }
+        }
+        ui.onNodeWithContentDescription("增大字号").performScrollTo().performClick()
+        ui.waitForIdle()
+        assertEquals(18.5f, config.fontSizeSp, .0001f)
+        ui.onNodeWithContentDescription("缩小字号").performScrollTo().performClick()
+        ui.waitForIdle()
+        assertEquals(18f, config.fontSizeSp, .0001f)
+    }
+
     @Test fun realLetterSpacingSliderCommitsOnlyAtReleaseAndSupportsAccessibility() {
         var config by mutableStateOf(ReaderTypographyConfig())
         val writes = AtomicInteger()

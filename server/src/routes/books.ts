@@ -15,6 +15,8 @@ import {
 import type { RouteContext } from "../http.ts";
 import { detectImageType, randomId, sha256Hex } from "../crypto.ts";
 
+import { visiblePeers } from "./friends.ts";
+
 interface BookRow {
   id: string;
   title: string;
@@ -49,6 +51,7 @@ interface UserBookRow {
   weread_chapter_title: string | null;
   weread_sync_at: string | null;
   last_read_at: number;
+  updated_at: number;
 }
 
 function serializeBook(row: BookRow, ub: UserBookRow | undefined, coreadCount: number) {
@@ -64,6 +67,7 @@ function serializeBook(row: BookRow, ub: UserBookRow | undefined, coreadCount: n
     intro: row.intro,
     format: row.format,
     chapterCount: row.chapter_count,
+    uploadedBy: row.uploaded_by,
     coreadFeatured: row.coread_featured !== 0,
     wereadBookId: ub?.personal_edition ?? row.weread_book_id,
     hasFile: Boolean(row.file_name),
@@ -79,6 +83,7 @@ function serializeBook(row: BookRow, ub: UserBookRow | undefined, coreadCount: n
     wereadChapterTitle: ub?.weread_chapter_title ?? null,
     wereadSyncAt: ub?.weread_sync_at ?? null,
     lastReadAt: ub?.last_read_at ?? 0,
+    progressUpdatedAt: ub?.updated_at ?? 0,
     coreadThoughtCount: coreadCount,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -107,8 +112,8 @@ export async function handleListBooks(ctx: RouteContext): Promise<void> {
   const ubMap = new Map(ubRows.map((u) => [u.book_id, u]));
 
   const crCounts = ctx.db
-    .prepare("SELECT book_id, COUNT(*) AS cnt FROM coread_annotations GROUP BY book_id")
-    .all() as unknown as { book_id: string; cnt: number }[];
+    .prepare(visiblePeers + "SELECT book_id, COUNT(*) AS cnt FROM coread_annotations WHERE user_id NOT IN excluded GROUP BY book_id")
+    .all(auth.user.id, auth.user.id) as unknown as { book_id: string; cnt: number }[];
   const crMap = new Map(crCounts.map((c) => [c.book_id, c.cnt]));
 
   const filtered = rows
@@ -137,18 +142,18 @@ export async function handleGetBookDetail(ctx: RouteContext): Promise<void> {
     .get(auth.user.id, bookId) as UserBookRow | undefined;
 
   const crCountRow = ctx.db
-    .prepare("SELECT COUNT(*) AS cnt FROM coread_annotations WHERE book_id = ?")
-    .get(bookId) as { cnt: number };
+    .prepare(visiblePeers + "SELECT COUNT(*) AS cnt FROM coread_annotations WHERE user_id NOT IN excluded AND book_id = ?")
+    .get(auth.user.id, auth.user.id, bookId) as { cnt: number };
 
   const readers = ctx.db
-    .prepare(
+    .prepare(visiblePeers +
       `SELECT u.id, u.display_name, u.avatar_filename, u.accent_lamp, ub.progress, ub.last_read_at
        FROM user_books ub
        JOIN users u ON u.id = ub.user_id
-       WHERE ub.book_id = ? AND (ub.progress > 0 OR ub.in_shelf != 0)
+       WHERE u.id NOT IN excluded AND ub.book_id = ? AND (ub.progress > 0 OR ub.in_shelf != 0)
        ORDER BY ub.progress DESC, ub.last_read_at DESC`
     )
-    .all(bookId) as unknown as {
+    .all(auth.user.id, auth.user.id, bookId) as unknown as {
       id: string;
       display_name: string;
       avatar_filename: string | null;
@@ -158,14 +163,14 @@ export async function handleGetBookDetail(ctx: RouteContext): Promise<void> {
     }[];
 
   const chapterCounts = ctx.db
-    .prepare(
+    .prepare(visiblePeers +
       `SELECT chapter_index, COUNT(*) AS cnt FROM (
          SELECT chapter_index FROM annotations WHERE user_id = ? AND book_id = ? AND chapter_index >= 0
          UNION ALL
-         SELECT chapter_index FROM coread_annotations WHERE book_id = ? AND chapter_index >= 0
+         SELECT chapter_index FROM coread_annotations WHERE user_id NOT IN excluded AND book_id = ? AND chapter_index >= 0
        ) GROUP BY chapter_index`
     )
-    .all(auth.user.id, bookId, bookId) as unknown as { chapter_index: number; cnt: number }[];
+    .all(auth.user.id, auth.user.id, auth.user.id, bookId, bookId) as unknown as { chapter_index: number; cnt: number }[];
 
   sendJson(
     ctx.res,
@@ -332,6 +337,9 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
   const bookId = ctx.params.id ?? "";
   const existing = ctx.db.prepare("SELECT * FROM books WHERE id = ?").get(bookId) as BookRow | undefined;
   if (!existing) throw new HttpError(404, "not_found", "未找到该书籍");
+  if (auth.user.is_admin !== 2 && existing.uploaded_by !== auth.user.id) {
+    throw new HttpError(403, "forbidden", "管理员只能管理自己上传的书");
+  }
 
   const contentType = (ctx.req.headers["content-type"] ?? "").toLowerCase();
   let title = existing.title;
@@ -398,19 +406,22 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
     .prepare(personalBooks + " AND u.book_id=?")
     .get(auth.user.id, bookId) as UserBookRow | undefined;
   const crCnt = ctx.db
-    .prepare("SELECT COUNT(*) AS cnt FROM coread_annotations WHERE book_id = ?")
-    .get(bookId) as { cnt: number };
+    .prepare(visiblePeers + "SELECT COUNT(*) AS cnt FROM coread_annotations WHERE user_id NOT IN excluded AND book_id = ?")
+    .get(auth.user.id, auth.user.id, bookId) as { cnt: number };
 
   sendJson(ctx.res, 200, { book: serializeBook(updated, ub, crCnt.cnt) }, ctx.config);
 }
 
 export async function handleDeleteBook(ctx: RouteContext): Promise<void> {
-  requireAdmin(ctx);
+  const auth = requireAdmin(ctx);
   const bookId = ctx.params.id ?? "";
-  const existing = ctx.db.prepare("SELECT file_name, cover_filename FROM books WHERE id = ?").get(bookId) as
-    | { file_name: string | null; cover_filename: string | null }
+  const existing = ctx.db.prepare("SELECT uploaded_by, file_name, cover_filename FROM books WHERE id = ?").get(bookId) as
+    | { uploaded_by: string | null; file_name: string | null; cover_filename: string | null }
     | undefined;
   if (!existing) throw new HttpError(404, "not_found", "未找到该书籍");
+  if (auth.user.is_admin !== 2 && existing.uploaded_by !== auth.user.id) {
+    throw new HttpError(403, "forbidden", "管理员只能管理自己上传的书");
+  }
 
   ctx.db.prepare("DELETE FROM books WHERE id = ?").run(bookId);
   safeUnlink(ctx.config.booksDir, existing.file_name);
