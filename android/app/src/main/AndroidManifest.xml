@@ -32,6 +32,11 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/epub" />
+                <data android:mimeType="application/x-mobi8-ebook" />
+                <data android:mimeType="application/x-kindle-application" />
+                <data android:mimeType="application/x-fictionbook" />
+                <data android:mimeType="text/fb2+xml" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/x-markdown" />

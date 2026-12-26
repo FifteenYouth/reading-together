@@ -148,8 +148,9 @@ object PdfDocumentParser : BookFormatParser {
             }
         } catch (err: SecurityException) {
             throw IllegalArgumentException("此 PDF 受密码加密保护，暂不支持打开", err)
-        } catch (_: Throwable) {
-            // Robolectric / 非完整原生 pdfium 测试环境下安全回退结构扫描
+        } catch (err: Exception) {
+            // A real renderer failure must never install a broken download.
+            if (android.os.Build.VERSION.SDK_INT > 0) throw IllegalArgumentException("无法打开 PDF，文件可能已损坏", err)
             null
         }
     }
@@ -214,10 +215,17 @@ object PdfDocumentParser : BookFormatParser {
         val leafPageMatches = Regex("""/Type\s*/Page(?![a-zA-Z])""").findAll(rawStr).count()
         val pageCount = (pagesCounts.maxOrNull() ?: 0).coerceAtLeast(leafPageMatches)
 
-        val title = extractPdfDictString(rawStr, "Title")
-        val author = extractPdfDictString(rawStr, "Author")
-        val subject = extractPdfDictString(rawStr, "Subject")
-        val creator = extractPdfDictString(rawStr, "Creator") ?: extractPdfDictString(rawStr, "Producer")
+        // /Title can also name an outline entry. Only read the referenced Info dictionary.
+        val ref = Regex("""/Info\s+(\d+)\s+(\d+)\s+R\b""").findAll(rawStr).lastOrNull()
+        val info = ref?.let {
+            val (id, generation) = it.destructured
+            Regex("""\b$id\s+$generation\s+obj\b([\s\S]*?)endobj""")
+                .findAll(rawStr).lastOrNull()?.groupValues?.get(1)
+        }.orEmpty()
+        val title = extractPdfDictString(info, "Title")
+        val author = extractPdfDictString(info, "Author")
+        val subject = extractPdfDictString(info, "Subject")
+        val creator = extractPdfDictString(info, "Creator") ?: extractPdfDictString(info, "Producer")
 
         // 简易提取显式书签标题（若有 /Outlines）
         val outlines = extractSimpleOutlines(rawStr, pageCount)

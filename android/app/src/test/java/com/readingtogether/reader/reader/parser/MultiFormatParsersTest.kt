@@ -390,6 +390,62 @@ class MultiFormatParsersTest {
         assertTrue(unsupported.isFailure)
     }
 
+    @Test
+    fun huffDictionaryDecodesCompressedAzw3AndRejectsZeroLengthCodes() {
+        val huff = ByteBuffer.allocate(24 + 1024 + 256).apply {
+            put("HUFF".toByteArray())
+            putInt(24)
+            putInt(24)
+            putInt(24 + 1024)
+            position(24)
+            repeat(256) { putInt(0xff88) }
+        }.array()
+        val phrase = "<p>压缩正文</p>".toByteArray()
+        val cdic = ByteBuffer.allocate(20 + phrase.size).apply {
+            put("CDIC".toByteArray())
+            putInt(16)
+            putInt(1)
+            putInt(1)
+            putShort(2)
+            putShort((0x8000 or phrase.size).toShort())
+            put(phrase)
+        }.array()
+        val file = temp.newFile("compressed.azw3")
+        fun writeBook() = file.writeBytes(buildSyntheticMobi(
+            "样书", "作者", "出版", byteArrayOf(-1), 17480, 0, null, listOf(huff, cdic)
+        ))
+        writeBook()
+        val doc = MobiAzw3Parser.parseDocument("azw", "样书", file).getOrThrow()
+        assertEquals("AZW3", doc.format)
+        assertTrue(doc.chapters.any { it.canonicalPlainText().contains("压缩正文") })
+        ByteBuffer.wrap(huff).putInt(24 + 255 * 4, 0)
+        writeBook()
+        assertTrue(MobiAzw3Parser.parseDocument("azw", "样书", file).isFailure)
+    }
+
+    @Test
+    fun markdownImagesStayWithinBookDirectory() {
+        val dir = temp.newFolder("edition")
+        File(dir, "inside.png").writeBytes(tinyPngBytes)
+        temp.newFile("outside.png").writeBytes(tinyPngBytes)
+        val file = File(dir, "sample.md").apply {
+            writeText("# 标题\n\n![可见](inside.png)\n\n![越界](../outside.png)")
+        }
+        val doc = MarkdownParser.parseDocument("md", "标题", file).getOrThrow()
+        val images = doc.chapters.flatMap { it.blocks }.filterIsInstance<ReaderBlock.ImageBlock>()
+        assertEquals("inside.png", images.single().zipEntryPath)
+    }
+
+    @Test
+    fun pickerExposesAllDeclaredMimesButRejectsUnknownArchives() {
+        for (format in BookFormat.entries) {
+            assertTrue(BookFormatRegistry.PICKER_MIME_TYPES.toSet().containsAll(format.acceptedMimes))
+        }
+        assertTrue("application/zip" in BookFormatRegistry.PICKER_MIME_TYPES)
+        assertEquals(BookFormat.FB2, BookFormatRegistry.detectFormat("book.fb2.zip", "application/zip"))
+        assertTrue(runCatching { BookFormatRegistry.detectFormat("other.zip", "application/zip") }.isFailure)
+    }
+
     private fun buildSyntheticMobi(
         title: String,
         author: String,
@@ -397,7 +453,8 @@ class MultiFormatParsersTest {
         htmlBytes: ByteArray,
         compression: Int,
         encryption: Int,
-        coverBytes: ByteArray?
+        coverBytes: ByteArray?,
+        huffRecords: List<ByteArray> = emptyList()
     ): ByteArray {
         val fullNameBytes = title.toByteArray(Charsets.UTF_8)
         val exthOut = ByteArrayOutputStream()
@@ -442,6 +499,10 @@ class MultiFormatParsersTest {
             putInt(fullNameBytes.size) // 88: full name length
             position(108)
             putInt(if (coverBytes != null) 2 else -1) // 108: first image index
+            if (huffRecords.isNotEmpty()) {
+                putInt(2)
+                putInt(huffRecords.size)
+            }
             position(128)
             putInt(0x40) // 128: EXTH flags
             position(16 + mobiHeaderLen)
@@ -450,6 +511,7 @@ class MultiFormatParsersTest {
         }.array()
 
         val records = mutableListOf(rec0, htmlBytes)
+        records.addAll(huffRecords)
         if (coverBytes != null) records.add(coverBytes)
 
         val pdbHeaderLen = 78 + records.size * 8
@@ -479,6 +541,7 @@ class MultiFormatParsersTest {
         for (i in 0 until pageCount) {
             sb.append("${3 + i} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj\n")
         }
+        sb.append("8 0 obj << /Title (Outline title) >> endobj\n")
         sb.append("9 0 obj << /Title (Sample PDF) /Author (Alice) >> endobj\n")
         sb.append("10 0 obj << /Type /Outlines /First 11 0 R /Last 11 0 R >> endobj\n")
         sb.append("11 0 obj << /Title (Intro) /Parent 10 0 R /Dest [3 0 R /Fit] >> endobj\n")

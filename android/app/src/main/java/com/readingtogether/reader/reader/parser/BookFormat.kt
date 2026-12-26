@@ -163,24 +163,10 @@ object BookFormatRegistry {
 
     const val SUPPORTED_FORMATS_LABEL = "EPUB / TXT / PDF / MD / MOBI / AZW3 / DOCX / FB2 / HTML / RTF / CBZ"
 
-    val PICKER_MIME_TYPES: Array<String> = arrayOf(
-        "application/epub+zip",
-        "text/plain",
-        "text/markdown",
-        "text/x-markdown",
-        "application/pdf",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/x-mobipocket-ebook",
-        "application/vnd.amazon.ebook",
-        "application/x-fictionbook+xml",
-        "text/html",
-        "application/xhtml+xml",
-        "application/rtf",
-        "text/rtf",
-        "application/vnd.comicbook+zip",
-        "application/x-cbz",
-        "application/octet-stream"
-    )
+    // Providers often classify .fb2.zip and .cbz as generic archives.
+    // detectFormat still requires an identifiable book, not an arbitrary ZIP.
+    val PICKER_MIME_TYPES: Array<String> = (BookFormat.entries.flatMap { it.acceptedMimes } +
+        listOf("application/zip", "application/octet-stream")).distinct().toTypedArray()
 
     private val parsers: Map<BookFormat, BookFormatParser> by lazy {
         val all: List<BookFormatParser> = listOf(

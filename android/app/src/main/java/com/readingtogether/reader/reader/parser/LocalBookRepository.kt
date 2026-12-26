@@ -621,8 +621,12 @@ class LocalBookRepository(private val context: Context) {
                     val b64 = entryPath.substringAfter("base64,", "")
                     if (b64.isNotEmpty()) java.util.Base64.getDecoder().decode(b64.replace(Regex("\\s+"), "")) else null
                 }
-                !localFilePath.isNullOrBlank() && File(localFilePath).isFile -> {
-                    File(localFilePath).readBytes()
+                !localFilePath.isNullOrBlank() && !sourceFilePath.isNullOrBlank() -> {
+                    val root = File(sourceFilePath).canonicalFile.parentFile ?: return@withContext null
+                    val image = File(localFilePath).canonicalFile
+                    if (!image.toPath().startsWith(root.toPath()) || !image.isFile ||
+                        image.length() !in 1..16L * 1024 * 1024) return@withContext null
+                    image.readBytes()
                 }
                 entryPath.startsWith(Fb2Parser.BINARY_URI_PREFIX) && !sourceFilePath.isNullOrBlank() -> {
                     Fb2Parser.readEmbeddedBinary(File(sourceFilePath), entryPath)
@@ -656,7 +660,10 @@ class LocalBookRepository(private val context: Context) {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         val targetW = maxWidthPx.coerceAtLeast(320)
-        while (bounds.outWidth / sample > targetW * 1.5f) {
+        // Bound both dimensions and pixel count for tall webtoon strips.
+        while (bounds.outWidth / sample > targetW * 1.5f ||
+            bounds.outHeight / sample > 8192 ||
+            (bounds.outWidth.toLong() / sample) * (bounds.outHeight / sample) > 4_000_000L) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }

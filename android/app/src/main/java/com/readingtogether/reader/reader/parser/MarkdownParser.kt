@@ -312,7 +312,9 @@ object MarkdownParser : BookFormatParser {
                 val resolvedLocal = if (src.startsWith("data:image/", ignoreCase = true)) {
                     null
                 } else if (baseDir != null && !src.contains("://")) {
-                    File(baseDir, src).takeIf { it.isFile }?.absolutePath
+                    val root = baseDir.canonicalFile
+                    val image = File(root, src).canonicalFile
+                    image.takeIf { it.toPath().startsWith(root.toPath()) && it.isFile }?.path
                 } else null
                 if (src.startsWith("data:image/", ignoreCase = true) || resolvedLocal != null) {
                     current.blocks.add(

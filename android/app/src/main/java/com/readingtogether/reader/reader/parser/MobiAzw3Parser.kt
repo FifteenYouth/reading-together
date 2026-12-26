@@ -525,7 +525,8 @@ object MobiAzw3Parser : BookFormatParser {
                 val code = ((x ushr n) and 0xFFFFFFFFL)
                 val entry = dict1[(code ushr 24).toInt() and 0xFF]
                 var codeLen = entry and 0x1F
-                var maxC = (entry ushr 8).toLong() and 0xFFFFFFFFL
+                require(codeLen > 0) { "HUFF 编码长度无效" }
+                var maxC = (((entry ushr 8).toLong() + 1) shl (32 - codeLen)) - 1
                 val isLeaf = (entry and 0x80) != 0
                 if (!isLeaf) {
                     while (codeLen < 32 && code < minCode[codeLen]) codeLen++
@@ -536,9 +537,10 @@ object MobiAzw3Parser : BookFormatParser {
                 if (bitsLeft < 0) break
 
                 val r = ((maxC - code) ushr (32 - codeLen)).toInt()
-                if (r !in dictionary.indices) break
+                require(r in dictionary.indices) { "HUFF 词典索引无效" }
                 val (slice, flag) = dictionary[r]
                 if (flag) {
+                    require(out.size() + slice.size <= 1024 * 1024) { "HUFF 单条正文记录过大" }
                     out.write(slice)
                 } else {
                     decodeSlice(slice, 0, slice.size, out, depth + 1)
@@ -562,17 +564,17 @@ object MobiAzw3Parser : BookFormatParser {
         val huff = readRecord(raf, records[header.huffRecordOffset])
         require(huff.size >= 24 && String(huff, 0, 4, Charsets.ISO_8859_1) == "HUFF") { "HUFF 表头损坏" }
         val hbb = ByteBuffer.wrap(huff).order(ByteOrder.BIG_ENDIAN)
-        val off1 = hbb.getInt(16)
-        val off2 = hbb.getInt(20)
+        val off1 = hbb.getInt(8)
+        val off2 = hbb.getInt(12)
         require(off1 + 256 * 4 <= huff.size && off2 + 64 * 4 <= huff.size) { "HUFF 表偏移越界" }
 
         val dict1 = IntArray(256)
-        val leBuf = ByteBuffer.wrap(huff, off1, 256 * 4).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until 256) dict1[i] = leBuf.int
+        val codeBuf = ByteBuffer.wrap(huff, off1, 256 * 4).order(ByteOrder.BIG_ENDIAN)
+        for (i in 0 until 256) dict1[i] = codeBuf.int
 
         val minCode = LongArray(33)
         val maxCode = LongArray(33)
-        val dict2Buf = ByteBuffer.wrap(huff, off2, 64 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val dict2Buf = ByteBuffer.wrap(huff, off2, 64 * 4).order(ByteOrder.BIG_ENDIAN)
         for (i in 1..32) {
             val c1 = dict2Buf.int.toLong() and 0xFFFFFFFFL
             val c2 = dict2Buf.int.toLong() and 0xFFFFFFFFL
