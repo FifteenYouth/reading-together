@@ -24,13 +24,16 @@ class ReaderOpenDeviceTest : ReaderOpenCases() {
     @Test fun nativePdfOpensOnSavedPageAndTurnsBack() {
         val repo = LocalBookRepository(ui.activity)
         val file = File(ui.activity.cacheDir, "two-pages.pdf")
-        PdfDocument().use { pdf ->
+        val pdf = PdfDocument()
+        try {
             for (number in 1..2) {
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(360, 540, number).create())
                 page.canvas.drawText("Page $number", 60f, 180f, Paint().apply { textSize = 22f })
                 pdf.finishPage(page)
             }
             file.outputStream().use { pdf.writeTo(it) }
+        } finally {
+            pdf.close()
         }
         val book = runBlocking { repo.importPrivateFromUri(Uri.fromFile(file), emptyList()).getOrThrow() }
         assertEquals(2, book.chapterCount)
