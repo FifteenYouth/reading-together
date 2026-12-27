@@ -93,12 +93,21 @@ jobs:
               return 0
             fi
             rm -f -- "$file" "$file.part"
-            curl --fail --location --silent --show-error --retry 6 --retry-all-errors \
-              --connect-timeout 30 --max-time 300 --retry-max-time 420 \
-              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
-              --output "$file.part"
-            printf '%s  %s\n' "$sha" "$file.part" | sha256sum --check
-            mv "$file.part" "$file"
+            # Shared runners sometimes get HTTP 429 from Central. Both origins
+            # must serve exactly the same pinned SDK bytes.
+            local origin
+            for origin in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --fail --location --silent --show-error --retry 2 --retry-all-errors \
+                --connect-timeout 30 --max-time 300 --retry-max-time 360 \
+                "$origin/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
+                --output "$file.part" && printf '%s  %s\n' "$sha" "$file.part" | sha256sum --check; then
+                mv "$file.part" "$file"
+                return 0
+              fi
+              rm -f -- "$file.part"
+            done
+            echo "::error::Could not download and verify Robolectric SDK $version"
+            return 1
           }
           verify_sdk 9-robolectric-4913185-2-i7 dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7
           verify_sdk 15-robolectric-12650502-i7 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f
