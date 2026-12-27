@@ -221,12 +221,14 @@ jobs:
           timeout 120 "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
             --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
           # Keep the actual 360 x 792 dp viewport but halve raster dimensions to
-          # reduce SwiftShader startup/texture cost in headless CI.
+          # reduce software rendering cost in headless CI.
           sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
           printf 'hw.lcd.width=540\nhw.lcd.height=1188\nhw.lcd.density=240\n' >> "$avd/config.ini"
           adb start-server
+          # SwiftShader on emulator 37.3.10 segfaulted during collection rendering.
+          # Keep the same accelerated Android UI tests on Mesa's software driver.
           "$emulator" -avd reader-api34 -port 5554 -no-window -no-audio -no-boot-anim \
-            -no-snapshot -accel on -gpu swiftshader -memory 3072 -cores 2 \
+            -no-snapshot -accel on -gpu lavapipe -memory 3072 -cores 2 \
             > "$log" 2>&1 &
           emulator_pid=$!
           deadline=$((SECONDS + 420))
