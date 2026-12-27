@@ -12,6 +12,12 @@ next-env.d.ts
 *.tsbuildinfo
 test-results/
 
+# Local project notes and private test inputs
+/AGENT.md
+/AGENTS.md
+/docs/
+/.codex-attachments/
+
 # Server
 /server/data/
 
