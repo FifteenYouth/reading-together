@@ -788,6 +788,10 @@ class LocalBookRepository(private val context: Context) {
         }
     }
 
+    suspend fun fileLabel(uri: Uri): String = withContext(Dispatchers.IO) {
+        queryDisplayName(uri)?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "未命名文件"
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         if (uri.scheme == "file") return uri.lastPathSegment
         return runCatching {

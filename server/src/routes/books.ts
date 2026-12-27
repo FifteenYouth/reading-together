@@ -365,14 +365,15 @@ export async function handleCreateBook(ctx: RouteContext): Promise<void> {
 }
 
 export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
-  const auth = requireAdmin(ctx);
+  const auth = requireAuth(ctx);
   const bookId = ctx.params.id ?? "";
   const existing = ctx.db.prepare("SELECT * FROM books WHERE id = ?").get(bookId) as BookRow | undefined;
   if (!existing) throw new HttpError(404, "not_found", "未找到该书籍");
   if (auth.user.is_admin !== 2 && existing.uploaded_by !== auth.user.id) {
-    throw new HttpError(403, "forbidden", "管理员只能管理自己上传的书");
+    throw new HttpError(403, "forbidden", "只能编辑自己上传的书");
   }
 
+  const canCurate = auth.user.is_admin > 0;
   const contentType = (ctx.req.headers["content-type"] ?? "").toLowerCase();
   let title = existing.title;
   let author = existing.author;
@@ -387,10 +388,13 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
 
   if (contentType.includes("multipart/form-data")) {
     const form = await readFormData(ctx.req, ctx.config.maxAvatarBytes + 1024 * 1024);
+    if (!canCurate && (form.has("coreadFeatured") || form.has("wereadBookId"))) {
+      throw new HttpError(403, "forbidden", "只有管理员可以修改共读精选和微信读书关联");
+    }
     if (form.has("title")) title = asTrimmedString(form.get("title")) || title;
     if (form.has("author")) author = asTrimmedString(form.get("author")) || author;
     if (form.has("translator")) translator = asTrimmedString(form.get("translator"));
-    if (form.has("publisher")) publisher = asTrimmedString(form.get("publisher")) || publisher;
+    if (form.has("publisher")) publisher = asTrimmedString(form.get("publisher"));
     if (form.has("words")) words = asTrimmedString(form.get("words")) || words;
     if (form.has("category")) category = asTrimmedString(form.get("category")) || category;
     if (form.has("intro")) intro = asTrimmedString(form.get("intro"));
@@ -401,6 +405,7 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
     }
     const coverEntry = form.get("cover");
     if (coverEntry instanceof File && coverEntry.size > 0) {
+      if (coverEntry.size > ctx.config.maxAvatarBytes) throw new HttpError(413, "cover_too_large", "封面文件过大");
       const cbuf = Buffer.from(await coverEntry.arrayBuffer());
       const detected = detectImageType(cbuf);
       if (!detected) throw new HttpError(400, "invalid_cover", "封面仅支持 JPEG、PNG 或 WebP 格式");
@@ -411,10 +416,13 @@ export async function handleUpdateBook(ctx: RouteContext): Promise<void> {
     }
   } else {
     const body = await readJsonBody(ctx.req);
+    if (!canCurate && (body.coreadFeatured !== undefined || body.wereadBookId !== undefined)) {
+      throw new HttpError(403, "forbidden", "只有管理员可以修改共读精选和微信读书关联");
+    }
     if (body.title !== undefined) title = asTrimmedString(body.title) || title;
     if (body.author !== undefined) author = asTrimmedString(body.author) || author;
     if (body.translator !== undefined) translator = asTrimmedString(body.translator);
-    if (body.publisher !== undefined) publisher = asTrimmedString(body.publisher) || publisher;
+    if (body.publisher !== undefined) publisher = asTrimmedString(body.publisher);
     if (body.words !== undefined) words = asTrimmedString(body.words) || words;
     if (body.category !== undefined) category = asTrimmedString(body.category) || category;
     if (body.intro !== undefined) intro = asTrimmedString(body.intro);

@@ -93,6 +93,26 @@ test("Super admin, regular admin ownership, friends privacy and durable sync", a
     const partial = await call("PATCH", `/api/members/${u2.user.id}/role`, { isAdmin: true }, t1);
     assert.equal(partial.data.isSuperAdmin, true);
 
+    // An uploader retains metadata editing rights after losing the administrator role.
+    assert.equal((await call("PATCH", `/api/members/${u2.user.id}/role`, { isAdmin: false, isSuperAdmin: false }, t1)).status, 200);
+    const ownPath = `/api/books/${b1Id}`;
+    assert.equal((await call("PATCH", ownPath, { title: "Owner edition", intro: "My intro" }, t2)).status, 200);
+    const form = new FormData();
+    form.set("intro", "Updated by uploader");
+    form.set("publisher", "");
+    const patch = await fetch(`${base}${ownPath}`, {
+      method: "PATCH", headers: { Authorization: `Bearer ${t2}` }, body: form,
+    });
+    assert.equal(patch.status, 200);
+    const edited = (await call("GET", ownPath, undefined, t2)).data.book;
+    assert.equal(edited.title, "Owner edition");
+    assert.equal(edited.intro, "Updated by uploader");
+    assert.equal(edited.uploadedBy, u2.user.id);
+    assert.equal((await call("PATCH", ownPath, { coreadFeatured: true }, t2)).status, 403);
+    assert.equal((await call("PATCH", ownPath, { intro: "someone else" }, t3)).status, 403);
+    assert.equal((await call("DELETE", ownPath, undefined, t2)).status, 403);
+    assert.equal((await call("PATCH", `/api/members/${u2.user.id}/role`, { isSuperAdmin: true, isAdmin: true }, t1)).status, 200);
+
     const co1 = await call("POST", `/api/books/${b1Id}/coread`, {
       quoteText: "quote",
       thoughtText: "note",

@@ -115,7 +115,7 @@ fun BookDetailScreen(
     personalAnnotations: List<BookAnnotation> = emptyList(),
     coReadRounds: List<CoReadRound> = emptyList(),
     bookStatSummary: BookReadingStatSummary = BookReadingStatSummary(),
-    isAdmin: Boolean = false,
+    canEditMetadata: Boolean = false,
     isHiddenFromShelf: Boolean = false,
     onBack: () -> Unit,
     onToggleIntro: () -> Unit,
@@ -212,7 +212,11 @@ fun BookDetailScreen(
                 DetailHeroCard(book, introExpanded, onToggleIntro)
             }
             item("stats") {
-                DetailReadingSummary(book, bookStatSummary, bookStatsReady, bookStatsSourceLabel, Modifier.padding(top = 10.dp, bottom = 15.dp))
+                if (isHiddenFromShelf) {
+                    Text("隐藏阅读 · 进度 ${book.progress.toInt()}% · 不计入时长和记录",
+                        modifier = Modifier.padding(top = 10.dp, bottom = 15.dp), color = c.text2, fontSize = 13.sp)
+                } else DetailReadingSummary(book, bookStatSummary, bookStatsReady, bookStatsSourceLabel,
+                    Modifier.padding(top = 10.dp, bottom = 15.dp))
             }
             item("sections") { DetailSectionTabs(sections, section) { section = it } }
             when (section) {
@@ -337,7 +341,7 @@ fun BookDetailScreen(
             val menuActions = buildList<Pair<MochiItem, () -> Unit>> {
                 if (book.inShelf || isHiddenFromShelf) add(MochiItem(if (isHiddenFromShelf) "恢复在书架显示" else "隐藏这本书") to onToggleHideBook)
                 add(MochiItem("在线查找书目信息…") to { if (privateBook) confirm = "metadata" else onOpenScraper() })
-                if (privateBook || isAdmin) add(MochiItem(if (privateBook) "编辑本地书目" else "管理书目") to onOpenAdminManage)
+                if (privateBook || canEditMetadata) add(MochiItem(if (privateBook) "编辑本地书目" else "编辑书目") to onOpenAdminManage)
             }
             GlassPanel(Modifier.size(44.dp), radius = 22.dp, backdrop = backdrop, strong = true) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

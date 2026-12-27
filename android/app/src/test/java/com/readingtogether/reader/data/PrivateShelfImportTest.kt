@@ -189,6 +189,142 @@ class PrivateShelfImportTest {
         runBlocking { prefs.clearAuthSession(); check(prefs.setServerBaseUrl("")) }
     }
 
+    @Test fun hiddenImportRequiresUnlockEvenAfterRestartAndExternalReopen() {
+        val prefs = signedOutPreferences()
+        var vm = ReaderViewModel(app)
+        try {
+            val uri = Uri.fromFile(File(app.cacheDir, "private.epub").also { epub(it) })
+            vm.importLocalBookFromUri(uri)
+            until { vm.uiState.value.shelfImportedBookId != null }
+            val book = vm.uiState.value.books.single()
+            vm.openDetail(book.id)
+            vm.toggleHideBook(book.id)
+            assertNull(vm.uiState.value.detailBook)
+            until { runBlocking { book.id in prefs.prefsFlow.first().hiddenBookIds } }
+            vm.openReader(book.id)
+            assertNull(vm.uiState.value.preparingReaderBookId)
+            vm.unlockHiddenShelf()
+            vm.openReader(book.id)
+            until { vm.uiState.value.activeReaderBook?.id == book.id }
+            vm.saveBookProgress(book.id, 0, 6, 40f)
+            vm.recordReadingSeconds(book.id, 120)
+            vm.lockHiddenShelf()
+            assertNull(vm.uiState.value.activeReaderBook)
+            until { !vm.previewLocalWritesPending() }
+            vm.viewModelScope.cancel()
+            vm = ReaderViewModel(app)
+            until { vm.uiState.value.books.isNotEmpty() }
+            assertFalse(vm.uiState.value.canAccess(book.id))
+            vm.importLocalBookFromUri(uri, openImmediately = true)
+            until { !vm.uiState.value.isImportingBook }
+            val locked = vm.uiState.value
+            assertNull(locked.activeReaderBook)
+            assertTrue(book.id in locked.hiddenBookIds)
+            assertEquals(6, locked.books.single().currentCharOffset)
+            assertEquals(book.lastRead, locked.books.single().lastRead)
+            val repo = AnnotationRepository(app)
+            assertEquals(0L, runBlocking { repo.loadProfileStats().localSeconds })
+            vm.unlockHiddenShelf()
+            vm.selectTab(AppTab.PROFILE)
+            assertFalse(vm.uiState.value.canAccess(book.id))
+        } finally {
+            vm.viewModelScope.cancel()
+            runBlocking { prefs.setHiddenBookIds(emptySet()) }
+        }
+    }
+
+    @Test fun batchImportDeduplicatesContinuesAfterFailureAndPreservesLocalEdits() {
+        signedOutPreferences()
+        var vm = ReaderViewModel(app)
+        try {
+            fun textFile(name: String, text: String) = Uri.fromFile(File(app.cacheDir, name).apply { writeText(text) })
+            val first = textFile("first.txt", "第一章\n这是一段阅读内容。")
+            val bad = textFile("bad.epub", "broken")
+            val second = textFile("second.txt", "第二章\n这是第二本书的内容。")
+            val duplicate = textFile("duplicate.txt", "第一章\n这是一段阅读内容。")
+            vm.importLocalBooks(listOf(first, bad, second, duplicate, first))
+            until { !vm.uiState.value.isImportingBook }
+            val state = vm.uiState.value
+            assertEquals(2, state.books.size)
+            assertTrue(state.shelfImportFeedback.orEmpty().contains("已有 1 本"))
+            assertTrue(state.shelfImportFeedback.orEmpty().contains("bad.epub"))
+            assertTrue(state.catalogBooks.isEmpty())
+            val id = state.books.first().id
+            vm.openAdminBookManage(id)
+            assertEquals(id, vm.uiState.value.manageTargetBookId)
+            vm.saveAdminBookChanges(id, "改过的书名", "某作者", "译者", "出版社", "随笔", "本机简介", true)
+            until { !vm.uiState.value.isManagingBook }
+            vm.viewModelScope.cancel()
+            vm = ReaderViewModel(app)
+            until { vm.uiState.value.books.size == 2 }
+            val edited = vm.uiState.value.books.single { it.id == id }
+            assertEquals("改过的书名", edited.title)
+            assertEquals("本机简介", edited.intro)
+            assertFalse(edited.coread)
+            assertTrue(edited.isPrivateImport)
+            val owned = edited.copy(isRemoteBook = true, isPrivateImport = false, uploadedBy = "owner")
+            val member = ReaderUiState(authToken = "session", serverBaseUrl = "https://example.invalid", currentUserId = "owner")
+            assertTrue(member.canEditBook(owned))
+            assertFalse(member.canManageBook(owned))
+            assertFalse(member.canEditBook(owned.copy(uploadedBy = "someone")))
+            assertFalse(member.canEditBook(owned.copy(uploadedBy = null)))
+            assertTrue(member.copy(isSuperAdmin = true).canEditBook(owned.copy(uploadedBy = "someone")))
+        } finally { vm.viewModelScope.cancel() }
+    }
+
+    @Test fun batchPublishRetriesOnlyUnacknowledgedFiles() {
+        val requests = CopyOnWriteArrayList<String>()
+        val server = LoopbackJsonServer { request ->
+            if (request.path == "/api/books" && request.method == "POST") {
+                requests.add(request.body.decodeToString())
+                val n = requests.size
+                if (n == 2) 503 to """{"message":"retry"}"""
+                else 201 to """{"book":{"id":"bk_$n","title":"book$n","author":"author","hasFile":true}}"""
+            } else 200 to when (request.path) {
+                "/api/auth/me" -> """{"user":{"id":"u","username":"u","displayName":"user","isAdmin":true}}"""
+                "/api/books" -> """{"books":[]}"""
+                "/api/members" -> """{"members":[]}"""
+                "/api/stats/profile" -> """{"stats":{}}"""
+                "/api/coread/rounds" -> """{"rounds":[]}"""
+                else -> "{}"
+            }
+        }
+        val prefs = signedOutPreferences()
+        val vm = ReaderViewModel(app)
+        try {
+            runBlocking {
+                check(prefs.setServerBaseUrl(server.url))
+                prefs.saveAuthSession("fake-local-test-token", "u", "u", "user", "", "", true)
+            }
+            until { vm.uiState.value.isCurrentUserAdmin && !vm.uiState.value.isSyncingCloud && vm.uiState.value.cloudShelfOwnerKey != null }
+            val files = (1..3).map { index -> Uri.fromFile(File(app.cacheDir, "book$index.txt").apply {
+                writeText("第一章\nBatchContent$index")
+            }) }
+            vm.setShowUploadSheet(true)
+            vm.stageUploadFiles(files + files.first())
+            until { vm.uiState.value.uploadBatch.size == 3 }
+            assertTrue(requests.isEmpty())
+            vm.publishUploadedBook("wrong override", "", "文学", "", false)
+            until { !vm.uiState.value.isPublishingBook }
+            assertEquals(3, requests.size)
+            assertEquals(2, vm.uiState.value.catalogBooks.size)
+            assertEquals(files[1], vm.uiState.value.uploadBatch.single().uri)
+            assertTrue(vm.uiState.value.showUploadSheet)
+            vm.publishUploadedBook("", "", "文学", "", false)
+            until { !vm.uiState.value.isPublishingBook }
+            assertEquals(4, requests.size)
+            assertTrue(requests.last().contains("BatchContent2"))
+            assertTrue(requests.none { it.contains("wrong override") })
+            assertEquals(3, vm.uiState.value.catalogBooks.size)
+            assertTrue(vm.uiState.value.catalogBooks.all { it.uploadedBy == "u" && vm.uiState.value.canEditBook(it) })
+            assertFalse(vm.uiState.value.showUploadSheet)
+        } finally {
+            vm.viewModelScope.cancel()
+            runBlocking { prefs.clearAuthSession() }
+            server.close()
+        }
+    }
+
     @Test fun probingAnotherServerIsAnonymousAndNeverMovesTheSavedAccount() {
         val probed = AtomicBoolean(false)
         val suppliedCredentials = AtomicBoolean(false)

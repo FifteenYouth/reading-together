@@ -72,6 +72,23 @@ private fun Iterable<Long>.safeSum() = fold(0L, ::safeAdd)
  * invented daily allocations. Metadata is retained only for books with records.
  */
 internal object ReadingHistoryStore {
+    // Device totals include signed-out owners. Remove only attributable events,
+    // before computing the unassigned remainder, without destroying old history.
+    fun subtractExcludedReading(db: SQLiteDatabase, totals: MutableMap<String, Long>, ids: Set<String>) {
+        if (ids.isEmpty() || totals.isEmpty()) return
+        for (batch in ids.chunked(500)) {
+            val placeholders = batch.joinToString(",") { "?" }
+            db.rawQuery("""SELECT date_key, SUM(reader_seconds) FROM reader_book_daily
+                WHERE book_id IN ($placeholders) AND date_key BETWEEN ? AND ? GROUP BY date_key""",
+                (batch + totals.keys.min() + totals.keys.max()).toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val date = cursor.getString(0)
+                    totals[date]?.let { totals[date] = (it - cursor.getLong(1)).coerceAtLeast(0) }
+                }
+            }
+        }
+    }
+
     fun createTables(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS reader_book_daily (
@@ -163,7 +180,7 @@ internal object ReadingHistoryStore {
     private data class ExactEntry(var meta: Meta, var reader: Long = 0L, var imported: Long = 0L)
 
     fun load(db: SQLiteDatabase, localBooks: List<BookItem>, sharedBooks: List<BookItem>, owner: String?,
-             endMillis: Long): ReadingHistory {
+             endMillis: Long, excludedIds: Set<String> = emptySet()): ReadingHistory {
         owner?.let(::requireReadingStatsOwner)
         val authenticatedOwner = owner?.takeUnless { it == UNASSIGNED_REMOTE_STATS_OWNER }
         val today = LocalDate.parse(readingDateKey(endMillis))
@@ -173,6 +190,7 @@ internal object ReadingHistoryStore {
         db.rawQuery("SELECT date_key,reader_seconds FROM daily_reading_stats WHERE date_key BETWEEN ? AND ?",arrayOf(first,last)).use { c ->
             while (c.moveToNext()) deviceTotals[c.getString(0)] = c.getLong(1).coerceAtLeast(0)
         }
+        subtractExcludedReading(db, deviceTotals, excludedIds)
         val currentMeta = mutableMapOf<BookKey, BookItem>()
         for (book in localBooks.filter { !it.isRemoteBook || it.isPrivateImport }) currentMeta[BookKey(DEVICE_HISTORY_OWNER,book.id)] = book
         if (authenticatedOwner != null) for (book in sharedBooks.filter { it.isRemoteBook && !it.isPrivateImport })
@@ -255,7 +273,7 @@ internal object ReadingHistoryStore {
         return ReadingHistory((0L..6L).map { offset ->
             val day=today.minusDays(6-offset)
             val date=day.toString()
-            val originals=exact.filterKeys { it.date==date }.values
+            val originals=exact.filterKeys { it.date==date && it.key.id !in excludedIds }.values
             val grouped=linkedMapOf<String,ExactEntry>()
             // Actual device reading events are additive, including re-imported copies.
             for(row in originals) {
@@ -265,7 +283,7 @@ internal object ReadingHistoryStore {
             }
             // If a replacement exact-SHA copy is currently available, its display title
             // and ID are the same edition's best surviving metadata.
-            val currentShaByEdition=currentMeta.keys.filter { it.owner==DEVICE_HISTORY_OWNER }.mapNotNull { key ->
+            val currentShaByEdition=currentMeta.keys.filter { it.owner==DEVICE_HISTORY_OWNER && it.id !in excludedIds }.mapNotNull { key ->
                 val current=currentMeta[key] ?: return@mapNotNull null
                 current.contentSha256?.lowercase(Locale.ROOT)?.takeIf { current.isPrivateImport && it.matches(Regex("[a-f0-9]{64}")) }
                     ?.let { "sha:$it" to key }

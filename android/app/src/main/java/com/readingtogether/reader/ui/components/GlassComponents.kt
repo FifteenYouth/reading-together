@@ -504,11 +504,7 @@ private fun rememberBookImage(path: String?, largestEdge: Int): androidx.compose
     return result
 }
 
-/**
- * A cover is the publication's actual proportions, not an app-generated binding.
- * Preserve the original artwork aspect and colours; subtle corner/edge finish only. A missing source is explicitly
- * a small typographic placeholder, never invented jacket art.
- */
+/** Preserve real jacket proportions. Missing or unreadable covers use local artwork. */
 @Suppress("UNUSED_PARAMETER") // Legacy callers still pass display/kicker/badge preferences.
 @Composable
 fun LiteraryBookCover(
@@ -523,7 +519,7 @@ fun LiteraryBookCover(
     largestEdge: Int = 1000
 ) {
     val c = LocalDengyeColors.current
-    val artwork = rememberBookImage(book.coverImagePath, largestEdge = largestEdge)
+    val artwork = androidx.compose.runtime.key(book.coverImagePath) { rememberBookImage(book.coverImagePath, largestEdge) }
     // Keep the shelf's aligned slot, but render the actual jacket at its natural
     // aspect ratio inside it. Very small continuous corners, a restrained print
     // edge and contact shadow improve touch without inventing a spine or artwork.
@@ -539,24 +535,8 @@ fun LiteraryBookCover(
                     .shadow(1.7.dp, shape, clip = false, ambientColor = ambient, spotColor = spot)
                     .clip(shape).border(.4.dp, paperEdge, shape))
         } else {
-            Column(Modifier.fillMaxSize().shadow(1.7.dp, shape, clip = false,
-                ambientColor = ambient, spotColor = spot).clip(shape).background(c.bgSolid)
-                .border(.5.dp, c.divider, shape)
-                .padding(horizontal = paddingHorizontal, vertical = paddingVertical),
-                verticalArrangement = Arrangement.SpaceBetween) {
-                if (showKicker) {
-                    Text("无封面", fontFamily = VresoSans, fontSize = 10.sp, lineHeight = 13.sp,
-                        color = c.text3, fontWeight = FontWeight.Normal, maxLines = 1)
-                } else Spacer(Modifier.height(2.dp))
-                Text(book.displayTitle.ifBlank { book.title }, fontFamily = VresoSans,
-                    fontSize = titleSize, lineHeight = titleSize * 1.25f,
-                    fontWeight = FontWeight.Medium, color = c.text,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis)
-                if (showAuthor && book.author.isNotBlank()) {
-                    Text(book.author, fontFamily = VresoSans, fontSize = 10.sp, lineHeight = 13.sp,
-                        color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            DefaultBookCover(book, Modifier.fillMaxSize().shadow(1.7.dp, shape, clip = false,
+                ambientColor = ambient, spotColor = spot).clip(shape).border(.4.dp, paperEdge, shape))
         }
     }
 }

@@ -63,7 +63,8 @@
 | --- | --- | --- | --- |
 | 浏览书库、加入书架、上传微信读时/笔记/书签 | ✓ | ✓ | ✓ |
 | 上传公共书库电子书 | × | ✓ | ✓ |
-| 修改/删除公共书库书籍 | × | 仅自己上传的书（`uploaded_by = 自己`） | 全部书籍 |
+| 编辑公共书目和封面 | 仅自己上传的书 | 仅自己上传的书 | 全部书籍 |
+| 删除公共书籍、修改共读精选或微信读书关联 | × | 仅自己上传的书 | 全部书籍 |
 | 查看/修改注册邀请码 | × | ✓ | ✓ |
 | 修改用户角色（普通成员/管理员/超管） | × | × | ✓（不能在此接口改自己） |
 | 删除用户账号 | × | × | ✓（不能删除自己） |
@@ -122,7 +123,7 @@ npm test                     # 运行全部端到端测试（权限、共读、�
 - **账号认证**：`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`
 - **资料、头像与设置**：`PATCH /api/me/profile`（含 `readerPrefs` 云端排版备份）、`PUT /api/me/password`、`POST /api/me/avatar`、`DELETE /api/me/avatar`、`GET /api/avatars/:filename`、`GET/PUT/DELETE /api/me/weread`
 - **成员与邀请码**：`GET /api/members`、`PATCH /api/members/:id/role`（仅超管，body `isAdmin` + 可选 `isSuperAdmin`）、`DELETE /api/members/:id`（仅超管，不可删自己）、`GET/PUT /api/admin/invite`（管理员及以上）
-- **公共书库**：`GET /api/books`、`POST /api/books`（管理员 multipart 上传书籍及封面）、`GET /api/books/:id`、`PATCH /api/books/:id`（超管或上传者本人）、`DELETE /api/books/:id`（超管或上传者本人）、`GET /api/books/:id/file`（支持 `ETag` 304）、`GET /api/books/:id/cover`
+- **公共书库**：`GET /api/books`、`POST /api/books`（管理员 multipart 上传书籍及封面）、`GET /api/books/:id`、`PATCH /api/books/:id`（超管或上传者本人）、`DELETE /api/books/:id`（超管或仍有管理员权限的上传者）、`GET /api/books/:id/file`（支持 `ETag` 304）、`GET /api/books/:id/cover`
 - **书架 / 进度 / 划线 / 书签 / 双源读时**：`PUT /api/books/:id/shelf`、`PUT /api/books/:id/progress`、`GET/PUT/DELETE /api/books/:id/annotations`、`GET/POST/DELETE /api/books/:id/bookmarks`、`POST /api/stats/reading`、`GET /api/stats/profile`
 - **书籍短评与长评**：`GET /api/books/:id/reviews?kind=short|long&offset=0&limit=30`（`kind` 可省略，返回两类计数及下一页偏移），`POST /api/books/:id/reviews`，`PUT /api/books/:id/reviews/:reviewId`（也支持 `PATCH` 整条更新），`DELETE /api/books/:id/reviews/:reviewId`。所有操作均需要登录；只有作者可以修改/删除点评，管理员也不能代改。短评正文最多 500 字、无需标题；长评标题 1–120 字、正文最多 12,000 字。书评与批注及共读独立，删除公共书籍时由数据库外键清理。旧数据库启动时自动添加书评表，不删除原数据。本机私藏点评不会调用这些接口。
 - **单书读时**：`GET /api/books/:id/reading-stats`，仅返回当前登录用户在该书中的 `readerSeconds`（本机阅读上报）和 `wereadSeconds`（微信读书同步）两类累计秒数，未记录为 0。
