@@ -310,6 +310,25 @@ internal fun AccountError(message: String) {
 
 /** Persistent labels (not placeholders) keep keyboard and TalkBack navigation meaningful. */
 @Composable
+internal fun ServerAddressField(value: String, connected: Boolean, testing: Boolean, onChange: (String) -> Unit) {
+    var revealed by remember(connected, testing) { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { revealed = false }
+    if (connected && !revealed) {
+        // Keep the underlying address out of the accessibility tree and clipboard.
+        AccountRow("服务器地址", "••••  ••••  ••••", { revealed = true }) { AccountCaption("显示地址") }
+    } else {
+        AccountField("服务器地址", value, onChange, "https://…", url = true, trailing = {
+            if (connected) {
+                Box(Modifier.clickable(role = Role.Button) { revealed = false }
+                    .heightIn(min = 36.dp).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                    AccountCaption("隐藏地址")
+                }
+            }
+        })
+    }
+}
+
+@Composable
 internal fun AccountField(
     label: String, value: String, onChange: (String) -> Unit,
     hint: String, password: Boolean = false, secretKeyboard: Boolean = password,

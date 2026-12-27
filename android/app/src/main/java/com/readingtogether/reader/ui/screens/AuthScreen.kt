@@ -21,11 +21,12 @@ fun AuthScreen(
     onTestServer: (String) -> Unit,
     onLogin: (serverUrl: String, username: String, password: String) -> Unit,
     onRegister: (serverUrl: String, username: String, password: String, displayName: String, inviteCode: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    verifiedServer: String = "", testedServer: String = ""
 ) {
     val c = LocalDengyeColors.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
-    var server by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var server by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var username by rememberSaveable { mutableStateOf("") }
     var displayName by rememberSaveable { mutableStateOf("") }
     // Secrets are transient. Never retain them in Android's saved-state bundle.
@@ -68,8 +69,10 @@ fun AuthScreen(
                 }
                 if (showServer) {
                     AccountRule()
-                    AccountField("服务器地址", server, { server = it; localError = null }, "https://…", url = true)
-                    AccountRow(if (isTestingServer) "正在检测…" else "检测连接", serverHealthText,
+                    val address = com.readingtogether.reader.data.DengyeApiClient.normalizeBaseUrl(server)
+                    ServerAddressField(server, address.isNotBlank() && (address == verifiedServer || address == testedServer),
+                        isTestingServer) { server = it; localError = null }
+                    AccountRow(if (isTestingServer) "正在检测…" else "检测连接", serverHealthText?.takeIf { address == testedServer },
                         if (!isTestingServer && server.isNotBlank()) ({ onTestServer(server.trim()) }) else null)
                 }
             }

@@ -446,15 +446,35 @@ class PrivateShelfImportTest {
         }
     }
 
-    @Test fun defaultAddressIsConfiguredButExplicitlyOfflineAndCustomSettingsRemainIntact() {
-        assertEquals("http://124.222.81.154:8787", StoredPrefs().serverBaseUrl)
-        assertEquals(StoredPrefs.DEFAULT_SERVER_BASE_URL, ReaderUiState().serverBaseUrl)
+    @Test fun launchSwitchIsAvailableBeforeTheFirstPreferencesEmission() {
+        val first = ReaderViewModel(app)
+        val initial = first.uiState.value.launchAnimationEnabled
+        first.toggleLaunchAnimation()
+        first.viewModelScope.cancel()
+        val next = ReaderViewModel(app)
+        try {
+            assertEquals(!initial, next.uiState.value.launchAnimationEnabled)
+        } finally {
+            next.toggleLaunchAnimation()
+            next.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun addressStartsBlankAndOnlySuccessfulConnectionsAreMasked() {
+        assertEquals("", StoredPrefs().serverBaseUrl)
+        assertEquals("", ReaderUiState().serverBaseUrl)
         val prefs = signedOutPreferences()
         runBlocking {
             assertEquals("", prefs.prefsFlow.first().serverBaseUrl)
             assertTrue(prefs.setServerBaseUrl("http://127.0.0.1:55555"))
             assertEquals("http://127.0.0.1:55555", prefs.prefsFlow.first().serverBaseUrl)
+            assertFalse(prefs.prefsFlow.first().serverVerified)
+            prefs.markServerVerified("https://other.invalid")
+            assertFalse(prefs.prefsFlow.first().serverVerified)
+            prefs.markServerVerified("http://127.0.0.1:55555")
+            assertTrue(prefs.prefsFlow.first().serverVerified)
             assertTrue(prefs.setServerBaseUrl(""))
+            assertFalse(prefs.prefsFlow.first().serverVerified)
             assertEquals("", prefs.prefsFlow.first().serverBaseUrl)
         }
     }

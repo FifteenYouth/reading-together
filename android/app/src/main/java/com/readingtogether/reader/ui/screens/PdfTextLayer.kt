@@ -40,7 +40,7 @@ internal class PdfTextLayer(val glyphs: List<PdfGlyph>) {
         }
     }.trim()
 
-    fun select(bookId: String, page: Int, start: Offset, end: Offset): BookAnnotation? {
+    fun range(start: Offset, end: Offset, wholeLine: Boolean = true): IntRange? {
         val a = nearest(start) ?: return null
         val b = nearest(end) ?: return null
         val box = glyphs[a].bounds
@@ -48,24 +48,42 @@ internal class PdfTextLayer(val glyphs: List<PdfGlyph>) {
             start.x !in (box.left - .05f)..(box.right + .05f)) return null
         var first = minOf(a, b)
         var last = maxOf(a, b)
-        // A stationary long press quotes the line. Drag for a precise range.
-        if (a == b) {
+        if (a == b && wholeLine) {
             while (first > 0 && glyphs[first - 1].line == glyphs[a].line) first--
             while (last < glyphs.lastIndex && glyphs[last + 1].line == glyphs[a].line) last++
         }
-        val text = quote(first, last + 1)
+        return first..last
+    }
+
+    fun select(bookId: String, page: Int, start: Offset, end: Offset, wholeLine: Boolean = true): BookAnnotation? {
+        val span = range(start, end, wholeLine) ?: return null
+        val text = quote(span.first, span.last + 1)
         if (text.isBlank()) return null
         return BookAnnotation(PDF_TEXT + UUID.randomUUID(), bookId, page, "第 ${page + 1} 页",
-            first, last + 1, text, style = HighlightStyle.MARKER)
+            span.first, span.last + 1, text, style = HighlightStyle.MARKER)
     }
 
     fun boxes(mark: BookAnnotation): List<Rect> {
         if (!mark.isPdfText || mark.endOffset > glyphs.size ||
             mark.quoteText != quote(mark.startOffset, mark.endOffset)) return emptyList()
-        return glyphs.subList(mark.startOffset, mark.endOffset).groupBy { it.line }.values.map { row ->
-            Rect(row.minOf { it.bounds.left }, row.minOf { it.bounds.top },
-                row.maxOf { it.bounds.right }, row.maxOf { it.bounds.bottom })
+        return boxes(mark.startOffset until mark.endOffset)
+    }
+
+    fun boxes(span: IntRange): List<Rect> = buildList {
+        var rowStart = span.first
+        var box = glyphs[rowStart].bounds
+        for (i in (rowStart + 1)..span.last) {
+            val next = glyphs[i]
+            box = if (next.line == glyphs[rowStart].line) {
+                Rect(minOf(box.left, next.bounds.left), minOf(box.top, next.bounds.top),
+                    maxOf(box.right, next.bounds.right), maxOf(box.bottom, next.bounds.bottom))
+            } else {
+                add(box)
+                rowStart = i
+                next.bounds
+            }
         }
+        add(box)
     }
 }
 

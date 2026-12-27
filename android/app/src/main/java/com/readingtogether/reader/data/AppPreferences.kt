@@ -73,7 +73,8 @@ data class StoredPrefs(
     val wereadGatewayUrl: String = DEFAULT_WEREAD_GATEWAY,
     val wereadUserName: String = "",
     val wereadLastSyncLabel: String = "尚未同步",
-    val serverBaseUrl: String = DEFAULT_SERVER_BASE_URL,
+    val serverBaseUrl: String = "",
+    val serverVerified: Boolean = false,
     val authToken: String = "",
     val currentUserId: String = "",
     val currentUsername: String = "",
@@ -83,7 +84,6 @@ data class StoredPrefs(
     val localAvatarPath: String = ""
 ) {
     companion object {
-        const val DEFAULT_SERVER_BASE_URL = "http://124.222.81.154:8787"
         const val DEFAULT_WEREAD_GATEWAY = "https://i.weread.qq.com/api/agent/gateway"
     }
 }
@@ -251,6 +251,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val WEREAD_USER_NAME = stringPreferencesKey("weread_user_name")
         val WEREAD_LAST_SYNC_LABEL = stringPreferencesKey("weread_last_sync_label")
         val SERVER_BASE_URL = stringPreferencesKey("server_base_url")
+        val SERVER_VERIFIED = booleanPreferencesKey("server_verified")
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
         val CURRENT_USER_ID = stringPreferencesKey("current_user_id")
         val CURRENT_USERNAME = stringPreferencesKey("current_username")
@@ -262,7 +263,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
 
     // An explicitly disabled address stays disabled. Never bind orphaned credentials to a new host.
     private fun effectiveServerAddress(p: Preferences): String =
-        p[Keys.SERVER_BASE_URL] ?: if (p[Keys.AUTH_TOKEN].isNullOrBlank()) StoredPrefs.DEFAULT_SERVER_BASE_URL else ""
+        p[Keys.SERVER_BASE_URL].orEmpty()
 
     val prefsFlow: Flow<StoredPrefs> = dataStore.data.map { p ->
         val hiddenCsv = p[Keys.HIDDEN_BOOK_IDS].orEmpty()
@@ -340,6 +341,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             wereadUserName = p[Keys.WEREAD_USER_NAME] ?: "",
             wereadLastSyncLabel = p[Keys.WEREAD_LAST_SYNC_LABEL] ?: "尚未同步",
             serverBaseUrl = effectiveServerAddress(p),
+            serverVerified = p[Keys.SERVER_VERIFIED] == true || !p[Keys.AUTH_TOKEN].isNullOrBlank(),
             authToken = p[Keys.AUTH_TOKEN] ?: "",
             currentUserId = p[Keys.CURRENT_USER_ID] ?: "",
             currentUsername = p[Keys.CURRENT_USERNAME] ?: "",
@@ -501,14 +503,22 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
     }
 
     /** Address + bearer are a pair. Enforce this inside the edit, not just on the Settings button. */
-    suspend fun setServerBaseUrl(url: String): Boolean {
+    suspend fun setServerBaseUrl(url: String, verified: Boolean = false): Boolean {
         val normalized = DengyeApiClient.normalizeBaseUrl(url)
         val after = dataStore.edit { p ->
             if (ServerAddressPolicy.canSaveAddress(effectiveServerAddress(p), !p[Keys.AUTH_TOKEN].isNullOrBlank(), normalized)) {
+                val alreadyVerified = p[Keys.SERVER_VERIFIED] == true && effectiveServerAddress(p) == normalized
+                p[Keys.SERVER_VERIFIED] = normalized.isNotBlank() && (verified || alreadyVerified)
                 p[Keys.SERVER_BASE_URL] = normalized
             }
         }
         return effectiveServerAddress(after) == normalized
+    }
+
+    suspend fun markServerVerified(address: String) {
+        dataStore.edit { p ->
+            if (address.isNotBlank() && effectiveServerAddress(p) == address) p[Keys.SERVER_VERIFIED] = true
+        }
     }
 
     suspend fun saveAuthSession(
@@ -533,6 +543,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             } else if (p[Keys.SERVER_BASE_URL] == null) {
                 p[Keys.SERVER_BASE_URL] = effectiveServerAddress(p)
             }
+            p[Keys.SERVER_VERIFIED] = effectiveServerAddress(p).isNotBlank()
             p[Keys.AUTH_TOKEN] = token
             p[Keys.CURRENT_USER_ID] = userId
             p[Keys.CURRENT_USERNAME] = username

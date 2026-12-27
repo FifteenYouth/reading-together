@@ -150,7 +150,10 @@ data class ReaderUiState(
     val isLoadingWeReadImport: Boolean = false,
     val importingWeReadId: String? = null,
     val wereadImportError: String? = null,
-    val serverBaseUrl: String = StoredPrefs.DEFAULT_SERVER_BASE_URL,
+    val serverBaseUrl: String = "",
+    val serverVerified: Boolean = false,
+    val testedServerUrl: String = "",
+    val launchAnimationEnabled: Boolean = true,
     val authToken: String = "",
     val currentUserId: String = "",
     val currentUsername: String = "",
@@ -178,6 +181,12 @@ data class ReaderUiState(
 
     val isCloudSignedIn: Boolean
         get() = serverBaseUrl.isNotBlank() && authToken.isNotBlank()
+
+    fun shouldMaskServer(address: String): Boolean {
+        val candidate = DengyeApiClient.normalizeBaseUrl(address)
+        return candidate.isNotBlank() && (candidate == testedServerUrl ||
+            ((isCloudSignedIn || serverVerified) && candidate == DengyeApiClient.normalizeBaseUrl(serverBaseUrl)))
+    }
 
     val currentUserInitial: String
         get() = currentDisplayName.trim().ifBlank { currentUsername.ifBlank { "灯" } }.take(1).uppercase(Locale.ROOT)
@@ -284,7 +293,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     val bookRepository = LocalBookRepository(application.applicationContext)
     private val annotationRepo = AnnotationRepository(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(ReaderUiState(systemDark =
+    // The launch decision must be available before Compose draws its first frame.
+    private val launchPrefs = application.getSharedPreferences("reader_launch", android.content.Context.MODE_PRIVATE)
+    private val _uiState = MutableStateFlow(ReaderUiState(
+        launchAnimationEnabled = launchPrefs.getBoolean("animation", true), systemDark =
         (application.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
     private val bookReviewCoordinator = BookDetailReviewCoordinator(application.applicationContext,
@@ -476,6 +488,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         wereadUserName = stored.wereadUserName,
                         wereadLastSyncLabel = stored.wereadLastSyncLabel,
                         serverBaseUrl = stored.serverBaseUrl,
+                        serverVerified = stored.serverVerified,
                         authToken = stored.authToken,
                         currentUserId = stored.currentUserId,
                         currentUsername = stored.currentUsername,
@@ -3520,10 +3533,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleLaunchAnimation() {
+        val enabled = !_uiState.value.launchAnimationEnabled
+        launchPrefs.edit().putBoolean("animation", enabled).apply()
+        _uiState.update { it.copy(launchAnimationEnabled = enabled) }
+    }
+
     fun saveServerBaseUrl(rawUrl: String) {
         val normalized = DengyeApiClient.normalizeBaseUrl(rawUrl)
         viewModelScope.launch {
-            if (prefs.setServerBaseUrl(normalized)) {
+            if (prefs.setServerBaseUrl(normalized, _uiState.value.testedServerUrl == normalized)) {
                 // prefsFlow publishes the saved endpoint and credentials together.
                 _uiState.update { it.copy(authError = null) }
             } else {
@@ -3550,9 +3569,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
                 .onSuccess { h ->
+                    prefs.markServerVerified(normalized)
                     _uiState.update {
                         it.copy(
                             isTestingServer = false,
+                            testedServerUrl = normalized,
                             serverHealthText = "OK v${h.version} · ${h.usersCount}人/${h.booksCount}书"
                         )
                     }

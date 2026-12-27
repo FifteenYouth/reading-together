@@ -506,6 +506,103 @@ class EditorialRenderTest {
         assertEquals(layer.select("text", 12, point, point)?.quoteText, quote?.quoteText)
     }
 
+    private fun rightEdgePdf(): File {
+        val pdf = File(ui.activity.cacheDir, "underline.pdf")
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(ui.activity)
+        com.tom_roush.pdfbox.pdmodel.PDDocument().use { doc ->
+            val page = com.tom_roush.pdfbox.pdmodel.PDPage()
+            doc.addPage(page)
+            doc.addPage(com.tom_roush.pdfbox.pdmodel.PDPage())
+            com.tom_roush.pdfbox.pdmodel.PDPageContentStream(doc, page).use { out ->
+                out.beginText()
+                out.setFont(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA, 14f)
+                out.newLineAtOffset(492f, 400f)
+                out.showText("A note")
+                out.endText()
+            }
+            doc.save(pdf)
+        }
+        return pdf
+    }
+
+    @Test fun pdfUnderlineNearPageEdgeOpensNoteInsteadOfTurning() {
+        val pdf = rightEdgePdf()
+        val layer = kotlinx.coroutines.runBlocking { readPdfText(ui.activity, pdf.path, 0) }
+        val point = layer.glyphs.first().bounds.center
+        val mark = requireNotNull(layer.select("pdf", 0, point, point))
+            .copy(noteText = "想法", style = com.readingtogether.reader.data.HighlightStyle.UNDERLINE)
+        val frame = PdfFrame(Bitmap.createBitmap(612, 792, Bitmap.Config.ARGB_8888))
+        val viewport = PdfViewport()
+        var hit: String? = null
+        ui.setContent {
+            PdfPageSurface(frame, viewport, 0, "pdf", true, false, listOf(mark), null,
+                Modifier.fillMaxSize(), onTurn = { hit = "turn" }, onTap = { hit = "tap $it" },
+                onMark = {}, onSelect = { hit = it.id }, path = pdf.path)
+        }
+        val node = ui.onNodeWithContentDescription("PDF 第 1 页")
+        val line = viewport.project(layer.boxes(mark).single().bottomCenter, frame.crop)
+        node.performTouchInput { click(line - Offset(0f, 2f)) }
+        ui.waitUntil(4000) { hit != null }
+        assertEquals(mark.id, hit)
+        hit = null
+        node.performTouchInput { click(line + Offset(0f, 5.dp.toPx())) }
+        ui.waitUntil(4000) { hit != null }
+        assertEquals(mark.id, hit)
+    }
+
+    @Test fun pdfUnderlineAdjustSaveAndDeleteWithoutPageTurn() {
+        val pdf = rightEdgePdf()
+        val book = editorialBooks(ui.activity).first()
+        val glyphCount = kotlinx.coroutines.runBlocking { readPdfText(ui.activity, pdf.path, 0) }.glyphs.size
+        val document = ReaderDocument(book.id, book.title, book.author, emptyList(),
+            format = "PDF", sourceFilePath = pdf.path, totalPageCount = 2)
+        val marks = mutableStateListOf<com.readingtogether.reader.data.BookAnnotation>()
+        var page = 0
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                PdfReaderView(book, document, 0, ReaderTypographyConfig(), marks.toList(),
+                    onUpsertAnnotation = { mark -> marks.removeAll { it.id == mark.id }; marks.add(mark) },
+                    onDeleteAnnotation = { id -> marks.removeAll { it.id == id } },
+                    bookBookmarks = emptyList(), bookStatSummary = BookReadingStatSummary(), sessionSeconds = 0,
+                    onRefreshBookStats = {}, onPageReadable = {}, onProgressSave = { p, _, _ -> page = p },
+                    onToggleBookmark = { _, _, _, _ -> }, onDeleteBookmark = {}, onBack = {},
+                    // Robolectric lacks Android's native PdfRenderer. Use the fixture's page
+                    // geometry and baseline, leaving real PDFBox extraction and all UI intact.
+                    openPages = { object : PdfPageSource {
+                        override val pageCount = 2
+                        override suspend fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean): PdfFrame {
+                            val bitmap = Bitmap.createBitmap(612, 792, Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            if (index == 0) android.graphics.Canvas(bitmap).drawText("A note", 492f, 392f,
+                                android.graphics.Paint().apply { textSize = 14f })
+                            return PdfFrame(bitmap)
+                        }
+                        override suspend fun close() = Unit
+                    } })
+            }
+        }
+        val label = "PDF 第 1 页"
+        ui.waitUntil(10000) { ui.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty() }
+        val surface = ui.onNodeWithContentDescription(label)
+        surface.performTouchInput { longClick(center.copy(x = width * .83f, y = center.y - width * .012f)) }
+        ui.waitUntil(6000) { ui.onAllNodesWithText("划线").fetchSemanticsNodes().isNotEmpty() }
+        surface.performTouchInput {
+            val end = center.copy(x = width * .87f)
+            swipe(end, end - Offset(width * .035f, 0f))
+        }
+        ui.waitForIdle()
+        shot("41-pdf-selection")
+        ui.onNodeWithText("划线").performClick()
+        ui.waitForIdle()
+        assertTrue(marks.single().endOffset < glyphCount)
+        surface.performTouchInput { click(center.copy(x = width * .82f, y = center.y + 4.dp.toPx())) }
+        ui.onNodeWithText("删除").performTouchInput { click() }
+        ui.onNodeWithText("确认删除").performTouchInput { click() }
+        ui.runOnIdle { assertTrue(marks.isEmpty()); assertEquals(0, page) }
+        surface.performTouchInput { click(center.copy(x = width * .82f)) }
+        ui.waitUntil(5000) { page == 1 }
+    }
+
     @Test fun scannedPageSwipesZoomsAndStoresMarksInPageCoordinates() {
         val frame = PdfFrame(Bitmap.createBitmap(360, 540, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.WHITE)
@@ -665,7 +762,7 @@ class EditorialRenderTest {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 SettingsScreen(state = ReaderUiState(), onBack = {}, onOpenAuth = {}, onTestServer = {},
                     onSaveServerUrl = {}, onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {},
-                    onSelectThemeMode = {}, onSelectAccent = {}, onToggleDefaultCoread = {}, onReplaySplash = {},
+                    onSelectThemeMode = {}, onSelectAccent = {}, onToggleDefaultCoread = {}, onToggleLaunchAnimation = {},
                     onOpenRoles = {}, onLoadInviteCode = {}, onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = {})
             }
         }
@@ -679,7 +776,7 @@ class EditorialRenderTest {
     @Test fun actualAuthWithHiddenDefaultAddress() {
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
-                AuthScreen("http://124.222.81.154:8787", false, false, null, null,
+                AuthScreen("https://reader.invalid", false, false, null, null,
                     onTestServer = {}, onLogin = { _, _, _ -> }, onRegister = { _, _, _, _, _ -> }, onDismiss = {})
             }
         }

@@ -1,6 +1,7 @@
 package com.readingtogether.reader.ui.screens
 
 import android.graphics.Bitmap
+import com.readingtogether.reader.data.HighlightStyle
 import android.graphics.Color as AndroidColor
 import android.graphics.Canvas
 import android.graphics.pdf.PdfRenderer
@@ -106,7 +107,13 @@ private enum class PdfFilterMode(val label: String) {
  * 线程安全的原生 PdfRenderer 包装器：
  * Android PdfRenderer 同时只允许打开 1 个 Page 且非线程安全，通过 Mutex 串行化所有光栅化请求。
  */
-private class SafePdfSession(file: File) {
+internal interface PdfPageSource {
+    val pageCount: Int
+    suspend fun renderPage(index: Int, targetWidthPx: Int, cropMargins: Boolean): PdfFrame?
+    suspend fun close()
+}
+
+private class SafePdfSession(file: File) : PdfPageSource {
     private val mutex = Mutex()
     private val renderer = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).let { fd ->
         try {
@@ -119,9 +126,9 @@ private class SafePdfSession(file: File) {
     @Volatile
     private var closed = false
 
-    val pageCount = renderer.pageCount
+    override val pageCount = renderer.pageCount
 
-    suspend fun renderPage(
+    override suspend fun renderPage(
         index: Int,
         targetWidthPx: Int,
         cropMargins: Boolean
@@ -184,7 +191,7 @@ private class SafePdfSession(file: File) {
         return PdfFrame(cropped, Rect(cLeft.toFloat() / w, cTop.toFloat() / h, cRight.toFloat() / w, cBottom.toFloat() / h))
     }
 
-    suspend fun close() = mutex.withLock {
+    override suspend fun close() = mutex.withLock {
         if (!closed) {
             closed = true
             renderer.close()
@@ -222,7 +229,7 @@ private val PDF_DARK_INVERT_FILTER = ColorFilter.colorMatrix(
  * - 完整接入大纲目录抽屉、书签、进度记忆、阅读统计与 Vreso 液态玻璃控制栏
  */
 @Composable
-fun PdfReaderView(
+internal fun PdfReaderView(
     book: BookItem,
     document: ReaderDocument,
     initialPageIndex: Int,
@@ -238,19 +245,20 @@ fun PdfReaderView(
     onProgressSave: (chapterIndex: Int, charOffset: Int, percent: Float) -> Unit,
     onToggleBookmark: (chapterIndex: Int, chapterTitle: String, charOffset: Int, excerpt: String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    openPages: (File) -> PdfPageSource = ::SafePdfSession
 ) {
     val filePath = document.effectiveSourcePath
     val scope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
 
-    var activeSession by remember(filePath) { mutableStateOf<SafePdfSession?>(null) }
+    var activeSession by remember(filePath) { mutableStateOf<PdfPageSource?>(null) }
     var opening by remember(filePath) { mutableStateOf(true) }
     LaunchedEffect(filePath) {
-        var opened: SafePdfSession? = null
+        var opened: PdfPageSource? = null
         try {
             withContext(Dispatchers.IO) {
-                opened = filePath?.let { runCatching { SafePdfSession(File(it)) }.getOrNull() }
+                opened = filePath?.let { runCatching { openPages(File(it)) }.getOrNull() }
             }
             activeSession = opened
             opening = false
@@ -288,6 +296,12 @@ fun PdfReaderView(
         showChrome = false
     }
     var editing by remember(book.id) { mutableStateOf<BookAnnotation?>(null) }
+    val editMark: (BookAnnotation) -> Unit = {
+        quote = null
+        selecting = false
+        showChrome = false
+        editing = it
+    }
     val marks = remember(bookAnnotations) { bookAnnotations.filter { it.pdfLine() != null || it.isPdfText } }
     // Undo only the strokes made since entering drawing mode, including a
     // stroke on the adjacent page of a continuous spread.
@@ -428,7 +442,8 @@ fun PdfReaderView(
                                     }
                                 },
                                 onMark = saveStroke,
-                                onSelect = { editing = it }, path = filePath, selecting = selecting, onQuote = selectQuote
+                                onSelect = editMark, path = filePath, selecting = selecting, onQuote = selectQuote,
+                                selection = quote, onClearSelection = { quote = null }
                             )
                         }
                     } else if (pageCache.containsKey(currentPage)) {
@@ -453,7 +468,7 @@ fun PdfReaderView(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding(),
-                    userScrollEnabled = !drawing && !selecting,
+                    userScrollEnabled = !drawing && !selecting && quote == null,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -473,7 +488,8 @@ fun PdfReaderView(
                                     PdfPageSurface(bmp, pageView, pageIdx, book.id, false, drawing, marks, activeFilter,
                                         Modifier.fillMaxWidth().aspectRatio(bmp.aspect), onTurn = {},
                                         onTap = { currentPage = pageIdx; showChrome = !showChrome },
-                                        onMark = saveStroke, onSelect = { editing = it }, path = filePath, selecting = selecting, onQuote = selectQuote)
+                                        onMark = saveStroke, onSelect = editMark, path = filePath, selecting = selecting, onQuote = selectQuote,
+                                        selection = quote, onClearSelection = { quote = null })
                                 }
                             } else {
                                 Box(
@@ -489,7 +505,7 @@ fun PdfReaderView(
             }
 
             // 极简底部页码微标（隐藏控制栏时提供安静的阅读位置感）
-            if (!showChrome && !drawing && !selecting && session != null) {
+            if (!showChrome && !drawing && !selecting && quote == null && session != null) {
                 Text(
                     text = "${currentPage + 1} / $totalPages",
                     color = paper.mutedColor.copy(alpha = 0.72f),
@@ -579,7 +595,7 @@ fun PdfReaderView(
                     ReaderTextAction("${(viewport.scale * 100).roundToInt()}%", paper, { viewport.reset() })
                     ReaderTextAction("放大", paper, { viewport.transform(1.5f) }, readable && viewport.scale < 5f)
                     ReaderTextAction("选字", paper, { selecting = true; showChrome = false }, readable)
-                    ReaderTextAction("划线", paper, { drawing = true; showChrome = false }, readable)
+                    ReaderTextAction("手绘", paper, { drawing = true; showChrome = false }, readable)
                 }
 
                 // 底部工具行（目录 / 统计）
@@ -619,30 +635,37 @@ fun PdfReaderView(
 
         if (selecting && editing == null) {
             Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
-                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor).padding(horizontal = 14.dp),
+                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor).readerSurfaceInput().padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("点选一行，或拖动选字", color = paper.textColor, fontFamily = VresoSans, fontSize = 13.sp)
                 ReaderTextAction("退出", paper, { selecting = false })
             }
         }
         quote?.let { selected ->
-            ReaderModal("选中文字", paper, hazeState, { quote = null }) {
-                ReaderCitation(selected.quoteText, selected.chapterTitle, paper)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    ReaderTextAction("取消", paper, { quote = null })
-                    ReaderTextAction("复制", paper, {
-                        context.getSystemService(android.content.ClipboardManager::class.java)
-                            ?.setPrimaryClip(android.content.ClipData.newPlainText("PDF", selected.quoteText))
-                        quote = null
-                    })
-                    ReaderTextAction("高亮", paper, { onUpsertAnnotation(selected); quote = null })
-                    ReaderTextAction("写想法", paper, { editing = selected; quote = null })
-                }
+            val existing = marks.firstOrNull { it.isPdfText && it.chapterIndex == selected.chapterIndex &&
+                it.startOffset == selected.startOffset && it.endOffset == selected.endOffset }
+            val mark = existing ?: selected
+            fun save(style: HighlightStyle) {
+                onUpsertAnnotation(mark.copy(style = style, updatedAt = System.currentTimeMillis()))
+                quote = null
+            }
+            Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(10.dp)
+                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor).readerSurfaceInput()
+                .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ReaderTextAction("复制", paper, {
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("PDF", selected.quoteText))
+                    quote = null
+                })
+                ReaderTextAction("划线", paper, { save(HighlightStyle.UNDERLINE) })
+                ReaderTextAction("高亮", paper, { save(HighlightStyle.MARKER) })
+                ReaderTextAction(if (existing == null) "写想法" else "编辑", paper, { editMark(mark) })
+                ReaderTextAction("取消", paper, { quote = null })
             }
         }
         if (drawing && editing == null) {
             Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
-                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor)
+                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor).readerSurfaceInput()
                 .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("拖动划线", color = paper.mutedColor, fontFamily = VresoSans, fontSize = 12.sp)
