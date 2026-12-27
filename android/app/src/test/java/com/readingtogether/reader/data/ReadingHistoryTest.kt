@@ -32,6 +32,31 @@ class ReadingHistoryTest {
     )
     private fun days()=(6L downTo 0L).map { LocalDate.parse(end).minusDays(it).toString() }
 
+    @Test fun hiddenBooksAreSubtractedFromDailyHistoryTotalsAndNotesWithoutErasure() = runBlocking {
+        val repo = AnnotationRepository(app)
+        val today = readingDateKey()
+        val privateBook = book("secret", "private book")
+        val publicBook = book("shared", "visible", true)
+        repo.recordReadingSeconds(privateBook.id, 100, bookTitle = privateBook.title)
+        repo.recordReadingSeconds(publicBook.id, 12, a, bookTitle = publicBook.title)
+        repo.upsertWeReadBookStats(privateBook.id, 1200L, mapOf(today to 1200L))
+        repo.upsertAnnotation(BookAnnotation("mark", privateBook.id, 1, "chapter", 1, 3, "quote", "note"))
+        val hidden = setOf(privateBook.id)
+        val day = repo.loadReadingHistory(listOf(privateBook), listOf(publicBook), a, excludedIds = hidden).days.last()
+        assertEquals(listOf(publicBook.id), day.books.map { it.bookId })
+        assertEquals(12L, day.readerSeconds)
+        assertEquals(0L, day.unattributedReaderSeconds)
+        assertEquals(0L, day.wereadSeconds)
+        val filtered = repo.loadProfileStats(hidden, a, hidden)
+        assertEquals(12L, filtered.localSeconds)
+        assertEquals(0, filtered.totalNotes)
+        assertEquals(1, filtered.heatmapLevels.last())
+        val restored = repo.loadProfileStats(hidden, a)
+        assertEquals(112L, restored.localSeconds)
+        assertEquals(1, restored.totalNotes)
+        assertEquals(2, restored.heatmapLevels.last())
+    }
+
     @Test fun v7AggregateRemainsUnallocatedAndNewHeartbeatKeepsExactDailyBook()=runBlocking {
         val helper=DengyeDatabaseHelper(app)
         val db=helper.writableDatabase

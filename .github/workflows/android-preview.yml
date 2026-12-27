@@ -93,12 +93,21 @@ jobs:
               return 0
             fi
             rm -f -- "$file" "$file.part"
-            curl --fail --location --silent --show-error --retry 6 --retry-all-errors \
-              --connect-timeout 30 --max-time 300 --retry-max-time 420 \
-              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
-              --output "$file.part"
-            printf '%s  %s\n' "$sha" "$file.part" | sha256sum --check
-            mv "$file.part" "$file"
+            # Shared runners sometimes get HTTP 429 from Central. Both origins
+            # must serve exactly the same pinned SDK bytes.
+            local origin
+            for origin in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --fail --location --silent --show-error --retry 2 --retry-all-errors \
+                --connect-timeout 30 --max-time 300 --retry-max-time 360 \
+                "$origin/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
+                --output "$file.part" && printf '%s  %s\n' "$sha" "$file.part" | sha256sum --check; then
+                mv "$file.part" "$file"
+                return 0
+              fi
+              rm -f -- "$file.part"
+            done
+            echo "::error::Could not download and verify Robolectric SDK $version"
+            return 1
           }
           verify_sdk 9-robolectric-4913185-2-i7 dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7
           verify_sdk 15-robolectric-12650502-i7 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f
@@ -119,7 +128,7 @@ jobs:
             exit 1
           fi
           if python3 tools/package-preview-release.py --apk app/build/outputs/apk/preview/app-preview.apk \
-            --tag v0.2.10.1 --out "$RUNNER_TEMP/unexpected-public-release"; then
+            --tag v0.2.11 --out "$RUNNER_TEMP/unexpected-public-release"; then
             echo 'Ordinary CI preview unexpectedly passed public tester release checks' >&2
             exit 1
           fi
@@ -212,12 +221,14 @@ jobs:
           timeout 120 "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n reader-api34 -k "$image" \
             --path "$avd" --force < "$RUNNER_TEMP/reader-avd-answer"
           # Keep the actual 360 x 792 dp viewport but halve raster dimensions to
-          # reduce SwiftShader startup/texture cost in headless CI.
+          # reduce software rendering cost in headless CI.
           sed -i -e '/^hw.lcd.width=/d' -e '/^hw.lcd.height=/d' -e '/^hw.lcd.density=/d' "$avd/config.ini"
           printf 'hw.lcd.width=540\nhw.lcd.height=1188\nhw.lcd.density=240\n' >> "$avd/config.ini"
           adb start-server
+          # SwiftShader on emulator 37.3.10 segfaulted during collection rendering.
+          # Keep the same accelerated Android UI tests on Mesa's software driver.
           "$emulator" -avd reader-api34 -port 5554 -no-window -no-audio -no-boot-anim \
-            -no-snapshot -accel on -gpu swiftshader -memory 3072 -cores 2 \
+            -no-snapshot -accel on -gpu lavapipe -memory 3072 -cores 2 \
             > "$log" 2>&1 &
           emulator_pid=$!
           deadline=$((SECONDS + 420))

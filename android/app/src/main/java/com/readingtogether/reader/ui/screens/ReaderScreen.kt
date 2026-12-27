@@ -295,7 +295,8 @@ fun ReaderScreen(
     renderDispatcher: CoroutineDispatcher = Dispatchers.Default,
     appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     onSelectAppThemeMode: (AppThemeMode) -> Unit = {},
-    onRecordReadingSecondsByDate: ((seconds: Int, dateKey: String) -> Unit)? = null
+    onRecordReadingSecondsByDate: ((seconds: Int, dateKey: String) -> Unit)? = null,
+    trackReadingTime: Boolean = true
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -349,8 +350,8 @@ fun ReaderScreen(
             flushReadingSeconds()
         }
     }
-    LaunchedEffect(isResumed, hasReadablePage, book.id) {
-        while (isResumed && hasReadablePage) {
+    LaunchedEffect(isResumed, hasReadablePage, book.id, trackReadingTime) {
+        while (trackReadingTime && isResumed && hasReadablePage) {
             delay(1_000L)
             // A queued timer may resume just after pause/page loss. Do not
             // count an inactive second, or move previous-day seconds to today.

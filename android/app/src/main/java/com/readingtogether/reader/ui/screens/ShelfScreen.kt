@@ -40,7 +40,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,7 +125,7 @@ fun ShelfScreen(
     onTransientMenuVisibility: (Boolean) -> Unit = {}
 ) {
     val c = LocalDengyeColors.current
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by remember(state.shelfFilter == "hidden") { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val latestTransient = rememberUpdatedState(onTransientMenuVisibility)
@@ -164,7 +163,7 @@ fun ShelfScreen(
         }
         when (state.shelfSortBy) { "progress" -> books.sortedByDescending { it.progress }; "title" -> books.sortedBy { it.title }; else -> books }
     }
-    var folder by rememberSaveable(state.shelfFilter) { mutableStateOf<String?>(null) }
+    var folder by remember(state.shelfFilter) { mutableStateOf<String?>(null) }
     val currentFolder = folder
     val shownBooks = remember(filtered, currentFolder, state.bookShelfGroupMap) {
         if (currentFolder == null) filtered else filtered.filter { state.bookShelfGroupMap[it.id] == currentFolder }
@@ -236,7 +235,7 @@ fun ShelfScreen(
                     .semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         if (state.isImportingBook) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
-                        Text(if (state.isImportingBook) "正在本机读取书籍…" else state.shelfImportFeedback.orEmpty(),
+                        Text(state.shelfImportFeedback ?: "正在本机读取书籍…",
                             color = c.text, fontSize = 14.sp, lineHeight = 21.sp,
                             modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                         if (!state.isImportingBook) CollectionIconButton("关闭导入提示", onDismissImportFeedback) { CloseIcon(c.text2, size = 14.dp) }
@@ -387,7 +386,7 @@ fun ShelfScreen(
         }
         val order = sorts.firstOrNull { it.first == state.shelfSortBy }?.second ?: "默认"
         CollectionNavHeader(if (managing) "选择书籍" else currentFolder ?: "书架",
-            if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${if (currentFolder == null) shelf.size else shownBooks.size} 本 · ${order}排序",
+            if (managing) "已选 ${state.selectedShelfBookIds.size} 本" else "${if (currentFolder == null && !hidden) shelf.size else shownBooks.size} 本 · ${order}排序",
             captured, Modifier.align(Alignment.TopCenter).padding(horizontal = gutter, vertical = 5.dp),
             left = {
                 if (managing) {
@@ -613,11 +612,9 @@ fun ShelfCustomizeSheet(
     hideHero: Boolean,
     hideCoreadBanner: Boolean,
     hideCoverMeta: Boolean,
-    hiddenBooks: List<BookItem>,
     hazeState: HazeState,
     onDismiss: () -> Unit,
     onChangeLayout: (columns: Int, visibleRows: Int, sortBy: String, hideHero: Boolean, hideCoreadBanner: Boolean, hideCoverMeta: Boolean) -> Unit,
-    onRestoreBook: (String) -> Unit
 ) {
     val colors = LocalDengyeColors.current
     val sortKeys = listOf("recent", "progress", "title")
@@ -671,32 +668,10 @@ fun ShelfCustomizeSheet(
             onChangeLayout(columns, visibleRows, sortBy, hideHero, hideCoreadBanner, !hideCoverMeta)
         }
 
-        if (hiddenBooks.isNotEmpty()) {
-            HorizontalDivider(thickness = 0.6.dp, color = colors.divider)
-            Text("已隐藏书籍（${hiddenBooks.size}）", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            hiddenBooks.forEach { b ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.chipBg)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(b.title, color = colors.text, fontSize = 13.sp, fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.accentSoft)
-                            .tapScale { onRestoreBook(b.id) }
-                            .padding(horizontal = 11.dp, vertical = 4.5.dp)
-                    ) {
-                        Text("恢复显示", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        }
+        HorizontalDivider(thickness = 0.6.dp, color = colors.divider)
+        Text("隐藏书架", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("在书架顶部点「已隐藏」，用指纹或锁屏密码解锁。隐藏期间仅保留续读位置，不计时、不新增阅读记录。", color = colors.text2,
+            fontSize = 12.sp, lineHeight = 19.sp, fontFamily = VresoSans)
         Spacer(modifier = Modifier.height(6.dp))
     }
 }

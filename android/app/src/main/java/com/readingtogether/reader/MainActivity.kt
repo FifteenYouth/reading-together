@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -353,7 +354,8 @@ private fun DengyeApp(
     onPreviewFailure: (Throwable) -> Unit,
     outsideDialogOpen: Boolean
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by viewModel.uiState.collectAsState()
+    val selectShelfFilter = rememberShelfFilter(viewModel, state.shelfFilter == "hidden")
     val reviewState by viewModel.detailReviews.collectAsStateWithLifecycle()
     val colors = LocalDengyeColors.current
     val tabs = AppTab.entries
@@ -362,19 +364,11 @@ private fun DengyeApp(
 
     // Shelf picker stays private; only the separate admin picker stages a catalog upload.
     val directImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importLocalBookFromUri(uri, openImmediately = false)
-        }
-    }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> viewModel.importLocalBooks(uris) }
     val uploadStageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.stageUploadFile(uri)
-        }
-    }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> viewModel.stageUploadFiles(uris) }
     val pickCustomBgLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -527,7 +521,7 @@ private fun DengyeApp(
                 state.showProfileEditScreen ||
                 state.showReadingHistoryScreen ||
                 state.isManagingShelf ||
-                isDetailOpen
+                isDetailOpen || state.shelfFilter == "hidden"
             )
     ) {
         when {
@@ -548,6 +542,7 @@ private fun DengyeApp(
             state.showSettingsScreen -> viewModel.closeSettingsScreen()
             state.isManagingShelf -> viewModel.exitShelfManageMode()
             isDetailOpen -> viewModel.closeDetail()
+            state.shelfFilter == "hidden" -> viewModel.lockHiddenShelf()
         }
     }
 
@@ -643,7 +638,7 @@ private fun DengyeApp(
                         captureBackdrop = captureEnabled && pagerState.currentPage == page,
                         movingInPager = pagerState.isScrollInProgress,
                         onTransientMenuVisibility = { transientTabUi[AppTab.SHELF.ordinal] = it },
-                        onSetFilter = viewModel::setShelfFilter,
+                        onSetFilter = selectShelfFilter,
                         onOpenDetail = viewModel::openDetail,
                         onQuickRead = { book -> viewModel.openReader(book.id, if (book.progress >= 100f) 0 else null) },
                         onSetShelfMode = viewModel::setShelfMode,
@@ -789,7 +784,7 @@ private fun DengyeApp(
                     onSaveReview = viewModel::saveReview,
                     onDeleteReview = viewModel::deleteReview,
                     onReviewLogin = viewModel::openAuthScreen,
-                    isAdmin = state.canManageBook(book),
+                    canEditMetadata = state.canEditBook(book),
                     isHiddenFromShelf = book.id in state.hiddenBookIds,
                     onBack = viewModel::closeDetail,
                     onToggleIntro = viewModel::toggleDetailIntro,
@@ -912,7 +907,7 @@ private fun DengyeApp(
         ) {
             ReadingHistoryScreen(
                 history = state.readingHistory,
-                books = state.books,
+                books = state.books.filterNot { it.id in state.hiddenBookIds },
                 loading = state.isLoadingReadingHistory,
                 errorMessage = state.readingHistoryError,
                 onBack = viewModel::closeReadingHistoryScreen,
@@ -977,6 +972,8 @@ private fun DengyeApp(
             visible = state.showUploadSheet && !isReaderOpen,
             isPublishing = state.isPublishingBook,
             hazeState = rootHazeState,
+            batch = state.uploadBatch,
+            status = state.uploadStatus,
             stagedName = state.stagedUploadName,
             stagedMeta = state.stagedUploadMeta,
             onPickFile = {
@@ -1045,6 +1042,7 @@ private fun DengyeApp(
         AdminBookManageSheet(
             visible = state.manageTargetBookId != null && !isReaderOpen,
             book = state.manageTargetBookId?.let { id -> state.books.firstOrNull { it.id == id } },
+            canManage = state.books.firstOrNull { it.id == state.manageTargetBookId }?.let(state::canManageBook) == true,
             stagedCoverBytes = state.stagedManageCoverBytes,
             isBusy = state.isManagingBook,
             hazeState = rootHazeState,
@@ -1098,11 +1096,9 @@ private fun DengyeApp(
             hideHero = state.shelfHideHero,
             hideCoreadBanner = state.shelfHideCoreadBanner,
             hideCoverMeta = state.shelfHideCoverMeta,
-            hiddenBooks = state.books.filter { it.id in state.hiddenBookIds },
             hazeState = rootHazeState,
             onDismiss = { viewModel.setShowShelfCustomizeSheet(false) },
             onChangeLayout = viewModel::updateShelfCustomization,
-            onRestoreBook = viewModel::toggleHideBook
         )
 
         MoveToShelfGroupSheet(
@@ -1150,8 +1146,8 @@ private fun DengyeApp(
                     appThemeMode = state.themeMode,
                     onSelectAppThemeMode = viewModel::setThemeMode,
                     repository = viewModel.bookRepository,
-                    bookAnnotations = state.activeBookAnnotations,
-                    bookBookmarks = state.activeBookBookmarks,
+                    bookAnnotations = state.activeBookAnnotations.filter { it.bookId == book.id },
+                    bookBookmarks = state.activeBookBookmarks.filter { it.bookId == book.id },
                     coReadAnnotations = state.activeBookCoReadAnnotations.filter { it.bookId == book.id },
                     initialCoReadEnabled = state.defaultCoreadOn,
                     bookStatSummary = if (state.bookStatsReadyFor(book)) state.activeBookStatSummary else com.readingtogether.reader.data.BookReadingStatSummary(),
@@ -1169,6 +1165,7 @@ private fun DengyeApp(
                     onAddCoReadReply = { annId, content -> viewModel.addCoReadReply(book.id, annId, content) },
                     onDeleteCoReadReply = { replyId -> viewModel.deleteCoReadReply(book.id, replyId) },
                     onRecordReadingSeconds = { secs -> viewModel.recordReadingSeconds(book.id, secs, readingSessionOwner) },
+                    trackReadingTime = book.id !in state.hiddenBookIds,
                     onRecordReadingSecondsByDate = { secs, dateKey ->
                         viewModel.recordReadingSeconds(book.id, secs, readingSessionOwner, dateKey)
                     },

@@ -276,12 +276,14 @@ fun NoteComposerSheet(
     paper: PaperTheme,
     hazeState: HazeState,
     onDismiss: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onSave: (noteText: String, color: HighlightColor, style: HighlightStyle) -> Unit
 ) {
     var note by rememberSaveable(quoteText, initialNote) { mutableStateOf(initialNote) }
     var color by rememberSaveable(initialColor) { mutableStateOf(initialColor) }
     var style by rememberSaveable(initialStyle) { mutableStateOf(initialStyle) }
     val focus = remember { FocusRequester() }
+    var confirmDelete by remember(quoteText) { mutableStateOf(false) }
     val title = if (isEditingExisting && initialNote.isNotBlank()) "编辑想法" else "写想法"
     LaunchedEffect(quoteText) { focus.requestFocus() }
 
@@ -290,11 +292,28 @@ fun NoteComposerSheet(
             ReaderIconAction("关闭", onDismiss) { CloseIcon(tint = paper.mutedColor, size = 17.dp) }
             Text(title, Modifier.weight(1f).semantics { heading() }, color = paper.textColor, fontFamily = VresoSans,
                 fontSize = 22.sp, fontWeight = FontWeight.Medium)
-            ReaderTextAction("保存", paper, { onSave(note.trim(), color, style) })
+            if (isEditingExisting && onDelete != null) {
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                ReaderTextAction("删除", paper, {
+                    focusManager.clearFocus()
+                    confirmDelete = true
+                })
+            }
+            ReaderTextAction("保存", paper, { onSave(note.trim(), color, style) }, !confirmDelete)
         }
         HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (confirmDelete && onDelete != null) {
+                val hasNote = initialNote.isNotBlank()
+                Text(if (hasNote) "删除整条标注，还是只删除想法并保留划线？" else "确定删除这条划线吗？",
+                    color = paper.textColor, fontSize = 15.sp, lineHeight = 22.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    ReaderTextAction("取消", paper, { confirmDelete = false })
+                    if (hasNote) ReaderTextAction("仅删除想法", paper, { onSave("", initialColor, initialStyle) })
+                    ReaderTextAction(if (hasNote) "删除整条" else "确认删除", paper, onDelete)
+                }
+            }
             ReaderCitation(quoteText, chapterTitle, paper)
             BasicTextField(value = note, onValueChange = { note = it },
                 textStyle = TextStyle(color = paper.textColor, fontSize = 16.sp, lineHeight = 25.sp),

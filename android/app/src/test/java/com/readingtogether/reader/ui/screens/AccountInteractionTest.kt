@@ -77,8 +77,8 @@ class AccountInteractionTest {
         ui.onNodeWithText("2 个想法").assertIsDisplayed()
         ui.onNodeWithText("http://fixture.invalid").assertDoesNotExist()
         ui.runOnIdle { state = state.copy(hiddenBookIds = setOf(book.id)) }
-        ui.onNodeWithText("45 分钟").assertExists()
-        ui.runOnIdle { state = state.copy(books = listOf(book.copy(inShelf = false))) }
+        ui.onNodeWithText("45 分钟").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(hiddenBookIds = emptySet(), books = listOf(book.copy(inShelf = false))) }
         ui.onNodeWithText("45 分钟").assertDoesNotExist()
         ui.onAllNodesWithText("30 分钟").assertCountEquals(2)
         ui.runOnIdle { state = state.copy(books = listOf(book)) }

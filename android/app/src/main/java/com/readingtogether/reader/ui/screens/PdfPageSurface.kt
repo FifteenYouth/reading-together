@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -132,8 +134,37 @@ internal fun PdfPageSurface(
     frame: PdfFrame, viewport: PdfViewport, page: Int, bookId: String, paged: Boolean,
     drawing: Boolean, marks: List<BookAnnotation>, filter: ColorFilter?, modifier: Modifier,
     onTurn: (Int) -> Unit, onTap: (Float) -> Unit, onMark: (BookAnnotation) -> Unit,
-    onSelect: (BookAnnotation) -> Unit
+    onSelect: (BookAnnotation) -> Unit,
+    path: String? = null, selecting: Boolean = false,
+    onQuote: (BookAnnotation) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val latestQuote by rememberUpdatedState(onQuote)
+    val textMarks = remember(marks, page) { marks.filter { it.chapterIndex == page && it.isPdfText } }
+    var layer by remember(path, page) { mutableStateOf<PdfTextLayer?>(null) }
+    var selectingDrag by remember(frame, page, selecting) { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    var request by remember(frame, page, selecting, drawing) { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    val needText = textMarks.isNotEmpty() || selectingDrag != null || request != null
+    LaunchedEffect(path, page, needText) {
+        if (path != null && needText && layer == null) {
+            layer = try { readPdfText(context, path, page) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { PdfTextLayer(emptyList()) }
+            catch (_: LinkageError) { PdfTextLayer(emptyList()) }
+        }
+    }
+    LaunchedEffect(request, layer) {
+        val range = request ?: return@LaunchedEffect
+        val text = layer ?: return@LaunchedEffect
+        val quote = text.select(bookId, page, range.first, range.second)
+        if (quote != null) latestQuote(quote)
+        else android.widget.Toast.makeText(context, if (text.glyphs.isEmpty()) "本页没有可选文字，可用划线添加想法"
+            else "请从文字上开始选择", android.widget.Toast.LENGTH_SHORT).show()
+        request = null
+    }
+    val highlights by rememberUpdatedState(remember(textMarks, layer) {
+        textMarks.flatMap { mark -> layer?.boxes(mark).orEmpty().map { mark to it } }
+    })
     val bitmap = remember(frame) { frame.bitmap.asImageBitmap() }
     val latestTurn by rememberUpdatedState(onTurn)
     val latestTap by rememberUpdatedState(onTap)
@@ -149,7 +180,7 @@ internal fun PdfPageSurface(
     }.semantics {
         contentDescription = "PDF 第 ${page + 1} 页"
         stateDescription = "缩放 ${(viewport.scale * 100).roundToInt()}%"
-    }.pointerInput(page, frame, viewport, paged, drawing) {
+    }.pointerInput(page, frame, viewport, paged, drawing, selecting, path) {
         // Claim only multitouch, drawing, zoomed panning or horizontal page drags.
         // At 1x a vertical drag goes to LazyColumn. A pinch must never also turn a page.
         awaitEachGesture {
@@ -158,21 +189,30 @@ internal fun PdfPageSurface(
             var dragging = false
             var last = down.position
             val start = down.position
+            val canSelect = !drawing && path != null && viewport.bounds.contains(start)
+            if (canSelect && selecting) {
+                val point = viewport.original(start, frame.crop)
+                selectingDrag = point to point
+            }
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val fingers = event.changes.count { it.pressed }
                 if (fingers >= 2) {
                     multi = true
+                    selectingDrag = null
                     draft = null
                     val pivot = event.calculateCentroid(useCurrent = false)
                     if (pivot.isSpecified) viewport.transform(event.calculateZoom(), pivot, event.calculatePan())
                 } else if (!multi) {
                     val pos = event.changes.first().position
                     val move = pos - start
-                    if (!dragging && move.getDistance() > viewConfiguration.touchSlop) {
+                    if (selectingDrag != null) {
+                        dragging = true
+                        selectingDrag = viewport.original(start, frame.crop) to viewport.original(pos, frame.crop)
+                    } else if (!dragging && move.getDistance() > viewConfiguration.touchSlop) {
                         dragging = drawing || viewport.scale > 1f || (paged && abs(move.x) > abs(move.y))
                     }
-                    if (dragging) {
+                    if (dragging && selectingDrag == null) {
                         if (drawing && viewport.bounds.contains(start)) {
                             draft = start to pos
                         } else if (viewport.scale > 1f) viewport.transform(1f, delta = pos - last)
@@ -183,7 +223,10 @@ internal fun PdfPageSurface(
             } while (event.changes.any { it.pressed })
             val stroke = draft
             draft = null
-            if (!multi && dragging) {
+            if (!multi && selectingDrag != null) {
+                request = selectingDrag
+                selectingDrag = null
+            } else if (!multi && dragging) {
                 val distance = last - start
                 if (drawing && stroke != null && distance.getDistance() >= 6.dp.toPx()) {
                     val a = pack(viewport.original(start, frame.crop))
@@ -201,10 +244,18 @@ internal fun PdfPageSurface(
                 }
             }
         }
-    }.pointerInput(page, frame, viewport, drawing) {
+    }.pointerInput(page, frame, viewport, drawing, selecting, path) {
         detectTapGestures(
+            onLongPress = if (path == null || drawing || selecting) null else { point ->
+                if (viewport.bounds.contains(point)) {
+                    val origin = viewport.original(point, frame.crop)
+                    selectingDrag = origin to origin
+                }
+            },
             onDoubleTap = { if (viewport.scale > 1f) viewport.reset() else viewport.transform(2.25f, it) },
             onTap = { tap ->
+                val original = viewport.original(tap, frame.crop)
+                val text = highlights.lastOrNull { it.second.contains(original) }?.first
                 val selected = lines.lastOrNull { (_, endpoints) ->
                     val a = viewport.project(endpoints.first, frame.crop)
                     val vector = viewport.project(endpoints.second, frame.crop) - a
@@ -213,7 +264,8 @@ internal fun PdfPageSurface(
                         .coerceIn(0f, 1f)
                     (v - vector * t).getDistance() < 14.dp.toPx()
                 }
-                if (selected != null && viewport.bounds.contains(tap)) latestSelect(selected.first)
+                if (text != null && viewport.bounds.contains(tap)) latestSelect(text)
+                else if (selected != null && viewport.bounds.contains(tap)) latestSelect(selected.first)
                 else if (!drawing) latestTap(tap.x / size.width)
             }
         )
@@ -224,6 +276,27 @@ internal fun PdfPageSurface(
             dstSize = IntSize(area.width.roundToInt(), area.height.roundToInt()),
             colorFilter = filter, filterQuality = FilterQuality.Medium)
         clipRect(area.left, area.top, area.right, area.bottom) {
+            fun paintBox(box: Rect, color: Color) {
+                val tl = viewport.project(box.topLeft, frame.crop)
+                val br = viewport.project(box.bottomRight, frame.crop)
+                drawRect(color.copy(alpha = .36f), tl, Size(br.x - tl.x, br.y - tl.y))
+            }
+            for ((mark, box) in highlights) {
+                val tint = mark.color.color(filter != null)
+                if (mark.style == HighlightStyle.MARKER) paintBox(box, tint)
+                else pdfStroke(viewport.project(box.bottomLeft, frame.crop), viewport.project(box.bottomRight, frame.crop),
+                    tint, mark.style, viewport.scale)
+            }
+            (selectingDrag ?: request)?.let { (start, end) ->
+                val text = layer
+                val selection = text?.select(bookId, page, start, end)
+                if (text != null && selection != null) {
+                    text.boxes(selection).forEach { paintBox(it, HighlightColor.LAMP.lightColor) }
+                } else {
+                    drawLine(HighlightColor.LAMP.lightColor, viewport.project(start, frame.crop),
+                        viewport.project(end, frame.crop), 6.dp.toPx(), StrokeCap.Round)
+                }
+            }
             for ((mark, endpoints) in lines) {
                 pdfStroke(viewport.project(endpoints.first, frame.crop), viewport.project(endpoints.second, frame.crop),
                     mark.color.color(filter != null), mark.style, viewport.scale)

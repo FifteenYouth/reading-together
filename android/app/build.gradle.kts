@@ -51,8 +51,8 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 13
-        versionName = "0.2.10.1"
+        versionCode = 14
+        versionName = "0.2.11"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -164,6 +164,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.datastore:datastore-preferences:1.1.2")
     implementation("dev.chrisbanes.haze:haze:1.5.2")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0") {
+        // The reader extracts text from unencrypted pages only.
+        exclude(group = "org.bouncycastle")
+    }
     implementation("org.jsoup:jsoup:1.18.3")
 
     implementation("io.github.feice11:mochi-compose:0.7.0")

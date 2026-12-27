@@ -190,18 +190,23 @@ internal object ScopedAnnotationStore {
         } finally { db.endTransaction() }
     }
 
-    fun counts(db:SQLiteDatabase,owner:String?):Pair<Int,Int> {
-        var total=0;var notes=0
-        db.rawQuery("""SELECT SUM(CASE WHEN TRIM(quote_text)!='' THEN 1 ELSE 0 END),SUM(CASE WHEN TRIM(note_text)!='' THEN 1 ELSE 0 END)
-            FROM annotations a JOIN known_local_stats_books k ON k.book_id=a.book_id""".trimIndent(),null).use {
-            if(it.moveToFirst()) { total=it.getInt(0);notes=it.getInt(1) }
+    fun counts(db: SQLiteDatabase, owner: String?, excludedIds: Set<String> = emptySet()): Pair<Int, Int> {
+        var total = 0
+        var notes = 0
+        fun count(source: String, args: Array<String>?) {
+            db.rawQuery("""SELECT a.book_id, SUM(CASE WHEN TRIM(quote_text)!='' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN TRIM(note_text)!='' THEN 1 ELSE 0 END)
+                FROM $source GROUP BY a.book_id""", args).use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(0) in excludedIds) continue
+                    total += cursor.getInt(1)
+                    notes += cursor.getInt(2)
+                }
+            }
         }
-        if(owner!=null&&owner!=UNASSIGNED_REMOTE_STATS_OWNER) db.rawQuery("""
-            SELECT SUM(CASE WHEN TRIM(quote_text)!='' THEN 1 ELSE 0 END),SUM(CASE WHEN TRIM(note_text)!='' THEN 1 ELSE 0 END)
-            FROM scoped_annotations WHERE owner_key=?
-        """.trimIndent(),arrayOf(owner)).use {
-            if(it.moveToFirst()) { total+=it.getInt(0);notes+=it.getInt(1) }
-        }
+        count("annotations a JOIN known_local_stats_books k ON k.book_id=a.book_id", null)
+        if (owner != null && owner != UNASSIGNED_REMOTE_STATS_OWNER)
+            count("scoped_annotations a WHERE a.owner_key=?", arrayOf(owner))
         return total to notes
     }
 }

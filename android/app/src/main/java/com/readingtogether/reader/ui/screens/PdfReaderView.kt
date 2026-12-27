@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -278,8 +279,16 @@ fun PdfReaderView(
     }
 
     var drawing by remember(book.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    var selecting by remember(book.id) { mutableStateOf(false) }
+    var quote by remember(book.id) { mutableStateOf<BookAnnotation?>(null) }
+    val selectQuote: (BookAnnotation) -> Unit = {
+        quote = it
+        selecting = false
+        showChrome = false
+    }
     var editing by remember(book.id) { mutableStateOf<BookAnnotation?>(null) }
-    val marks = remember(bookAnnotations) { bookAnnotations.filter { it.pdfLine() != null } }
+    val marks = remember(bookAnnotations) { bookAnnotations.filter { it.pdfLine() != null || it.isPdfText } }
     // Undo only the strokes made since entering drawing mode, including a
     // stroke on the adjacent page of a continuous spread.
     val strokes = remember(book.id, drawing) { mutableStateListOf<String>() }
@@ -308,6 +317,8 @@ fun PdfReaderView(
     BackHandler {
         when {
             editing != null -> editing = null
+            quote != null -> quote = null
+            selecting -> selecting = false
             drawing -> drawing = false
             showStats -> showStats = false
             showDrawer -> showDrawer = false
@@ -351,12 +362,12 @@ fun PdfReaderView(
         }
     }
 
-    val controlsVisible = showChrome && !showStats && !showDrawer && editing == null && !drawing
+    val controlsVisible = showChrome && !showStats && !showDrawer && editing == null && quote == null && !drawing && !selecting
     val pageBackdrop = rememberMochiBackdrop(paper.bgColor)
     val backdrop = pageBackdrop.takeIf { controlsVisible && android.os.Build.VERSION.SDK_INT >= 33 }
     val sampling = when {
         backdrop != null -> Modifier.mochiBackdropSource(backdrop)
-        controlsVisible || showStats || showDrawer || editing != null -> Modifier.hazeSource(hazeState)
+        controlsVisible || showStats || showDrawer || editing != null || quote != null -> Modifier.hazeSource(hazeState)
         else -> Modifier
     }
     val isBookmarked = bookBookmarks.any { it.chapterIndex == currentPage }
@@ -417,7 +428,7 @@ fun PdfReaderView(
                                     }
                                 },
                                 onMark = saveStroke,
-                                onSelect = { editing = it }
+                                onSelect = { editing = it }, path = filePath, selecting = selecting, onQuote = selectQuote
                             )
                         }
                     } else if (pageCache.containsKey(currentPage)) {
@@ -442,7 +453,7 @@ fun PdfReaderView(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding(),
-                    userScrollEnabled = !drawing,
+                    userScrollEnabled = !drawing && !selecting,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -462,7 +473,7 @@ fun PdfReaderView(
                                     PdfPageSurface(bmp, pageView, pageIdx, book.id, false, drawing, marks, activeFilter,
                                         Modifier.fillMaxWidth().aspectRatio(bmp.aspect), onTurn = {},
                                         onTap = { currentPage = pageIdx; showChrome = !showChrome },
-                                        onMark = saveStroke, onSelect = { editing = it })
+                                        onMark = saveStroke, onSelect = { editing = it }, path = filePath, selecting = selecting, onQuote = selectQuote)
                                 }
                             } else {
                                 Box(
@@ -478,7 +489,7 @@ fun PdfReaderView(
             }
 
             // 极简底部页码微标（隐藏控制栏时提供安静的阅读位置感）
-            if (!showChrome && !drawing && session != null) {
+            if (!showChrome && !drawing && !selecting && session != null) {
                 Text(
                     text = "${currentPage + 1} / $totalPages",
                     color = paper.mutedColor.copy(alpha = 0.72f),
@@ -567,6 +578,7 @@ fun PdfReaderView(
                     ReaderTextAction("缩小", paper, { viewport.transform(.75f) }, viewport.scale > 1f)
                     ReaderTextAction("${(viewport.scale * 100).roundToInt()}%", paper, { viewport.reset() })
                     ReaderTextAction("放大", paper, { viewport.transform(1.5f) }, readable && viewport.scale < 5f)
+                    ReaderTextAction("选字", paper, { selecting = true; showChrome = false }, readable)
                     ReaderTextAction("划线", paper, { drawing = true; showChrome = false }, readable)
                 }
 
@@ -605,6 +617,29 @@ fun PdfReaderView(
             }
         }
 
+        if (selecting && editing == null) {
+            Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+                .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("点选一行，或拖动选字", color = paper.textColor, fontFamily = VresoSans, fontSize = 13.sp)
+                ReaderTextAction("退出", paper, { selecting = false })
+            }
+        }
+        quote?.let { selected ->
+            ReaderModal("选中文字", paper, hazeState, { quote = null }) {
+                ReaderCitation(selected.quoteText, selected.chapterTitle, paper)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    ReaderTextAction("取消", paper, { quote = null })
+                    ReaderTextAction("复制", paper, {
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            ?.setPrimaryClip(android.content.ClipData.newPlainText("PDF", selected.quoteText))
+                        quote = null
+                    })
+                    ReaderTextAction("高亮", paper, { onUpsertAnnotation(selected); quote = null })
+                    ReaderTextAction("写想法", paper, { editing = selected; quote = null })
+                }
+            }
+        }
         if (drawing && editing == null) {
             Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
                 .clip(RoundedCornerShape(24.dp)).background(paper.popoverBgColor)
@@ -618,7 +653,12 @@ fun PdfReaderView(
         }
         editing?.let { mark ->
             NoteComposerSheet(mark.quoteText, mark.chapterTitle, mark.noteText, mark.color, mark.style,
-                true, paper, hazeState, onDismiss = { editing = null }) { note, color, style ->
+                marks.any { it.id == mark.id }, paper, hazeState, onDismiss = { editing = null },
+                onDelete = {
+                    strokes.remove(mark.id)
+                    editing = null
+                    onDeleteAnnotation(mark.id)
+                }) { note, color, style ->
                 onUpsertAnnotation(mark.copy(noteText = note, color = color, style = style,
                     updatedAt = System.currentTimeMillis()))
                 editing = null
@@ -650,6 +690,7 @@ fun PdfReaderView(
                 },
                 onJumpToAnnotation = { ann ->
                     val target = ann.chapterIndex.coerceIn(0, totalPages - 1)
+                    editing = ann
                     currentPage = target
                     viewport.reset()
                     if (viewMode == PdfViewMode.SCROLL) scope.launch { scrollListState.scrollToItem(target) }

@@ -161,6 +161,20 @@ class EditorialRenderTest {
         ui.onNodeWithTag("shelf-list-editorial-0").assertDoesNotExist()
     }
 
+    @Test fun missingCoversRenderBookDesigns() {
+        val books = editorialBooks(ui.activity).map { it.copy(coverImagePath = null) }
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                EditorialBrowsePreview(AppTab.SHELF) {
+                    ShelfScreen(ReaderUiState(books = books, shelfHideHero = true), {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        ui.onNodeWithText("无封面").assertDoesNotExist()
+        ui.onAllNodesWithContentDescription(books.first().title, useUnmergedTree = true).onFirst().assertExists()
+        shot("39-fallback-covers")
+    }
+
     @Test fun actualPopulatedShelfAndRectangularCovers() {
         val fixture = editorialBooks(ui.activity)
         var sort: String? = null
@@ -384,6 +398,75 @@ class EditorialRenderTest {
         ui.onNodeWithText("这里曾有一座木桥。").assertDoesNotExist()
     }
 
+    @Test fun pdfAnnotationOffersNoteOnlyAndWholeMarkDeletion() {
+        var deleted = false
+        var saved: String? = null
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                NoteComposerSheet("这是选中的文字", "第 6 页", "这是一条想法",
+                    com.readingtogether.reader.data.HighlightColor.LAMP,
+                    com.readingtogether.reader.data.HighlightStyle.MARKER, true,
+                    PaperTheme.PAPER, remember { HazeState() }, {}, { deleted = true }) { note, _, _ -> saved = note }
+            }
+        }
+        ui.onNodeWithText("删除").performClick()
+        ui.onNodeWithText("仅删除想法").assertIsDisplayed()
+        shot("40-pdf-delete")
+        ui.onNodeWithText("取消").performClick()
+        assertFalse(deleted)
+        ui.onNodeWithText("删除").performClick()
+        ui.onNodeWithText("仅删除想法").performClick()
+        assertEquals("", saved)
+        assertFalse(deleted)
+        ui.onNodeWithText("删除整条").performClick()
+        assertTrue(deleted)
+    }
+
+    @Test fun uploaderCanEditTheBookWithoutCuratingOrDeletingIt() {
+        val book = editorialBooks(ui.activity).first().copy(uploadedBy = "member")
+        val user = ReaderUiState(books = listOf(book), currentUserId = "member",
+            serverBaseUrl = "https://example.invalid", authToken = "fixture")
+        var savedTitle = ""
+        var savedIntro = ""
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                AdminBookManageSheet(visible = user.canEditBook(book), book = book, canManage = user.canManageBook(book),
+                    stagedCoverBytes = null, isBusy = false, hazeState = remember { HazeState() },
+                    onPickCover = {}, onDismiss = {}, onDelete = { fail("Cannot delete") },
+                    onSave = { title, _, _, _, _, intro, _ -> savedTitle = title; savedIntro = intro })
+            }
+        }
+        ui.onNodeWithText("设为共读精选").assertDoesNotExist()
+        ui.onNodeWithText("删除此书").assertDoesNotExist()
+        ui.onNodeWithContentDescription("书名").performTextReplacement("雨中来信")
+        ui.onNodeWithContentDescription("简介").performTextReplacement("一封来自远方的信。")
+        shot("42-uploader-edit")
+        ui.onNodeWithText("保存修改").performScrollTo().performClick()
+        assertEquals("雨中来信", savedTitle)
+        assertEquals("一封来自远方的信。", savedIntro)
+    }
+
+    @Test fun batchUploadNeedsExplicitConfirmation() {
+        var confirmed = false
+        val files = listOf("纸灯小径.epub", "远山札记.pdf", "蓝色花园.txt").map {
+            com.readingtogether.reader.data.UploadFile(android.net.Uri.parse("content://test/$it"), it)
+        }
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                UploadBookSheet(true, remember { HazeState() }, files, null, null, null,
+                    onPickFile = {}, onScrapeInfo = {}, onDismiss = {},
+                    onPublish = { _, _, _, _, _ -> confirmed = true })
+            }
+        }
+        ui.onNodeWithText("远山札记.pdf").assertIsDisplayed()
+        ui.onNodeWithContentDescription("书名").assertDoesNotExist()
+        val publish = ui.onNodeWithText("确认发布 3 本到公共书库")
+        shot("41-batch-publish")
+        assertFalse(confirmed)
+        publish.performClick()
+        assertTrue(confirmed)
+    }
+
     @Test fun pdfMarksRemainAlignedAcrossCropZoomAndPan() {
         val view = PdfViewport().apply {
             size = androidx.compose.ui.geometry.Size(720f, 1584f)
@@ -400,6 +483,27 @@ class EditorialRenderTest {
         assertEquals(180f, zoomed.x, .01f)
         assertEquals(795f, zoomed.y, .01f)
         assertTrue((view.original(zoomed, crop) - origin).getDistance() < .0001f)
+    }
+
+    @Test fun longPressQuotesPdfTextWithoutTurningOrOpeningChrome() {
+        val path = System.getenv("VRESO_SAMPLE_PDF")?.takeIf { it.isNotBlank() } ?: return
+        val frame = PdfFrame(Bitmap.createBitmap(360, 510, Bitmap.Config.ARGB_8888))
+        val viewport = PdfViewport()
+        var quote by mutableStateOf<com.readingtogether.reader.data.BookAnnotation?>(null)
+        var tapped = false
+        val layer = kotlinx.coroutines.runBlocking { readPdfText(ui.activity, path, 12) }
+        val point = layer.glyphs.first { it.text.last() in '一'..'鿿' }.bounds.center
+        ui.setContent {
+            PdfPageSurface(frame, viewport, 12, "text", true, false, emptyList(), null,
+                Modifier.fillMaxSize(), onTurn = { tapped = true }, onTap = { tapped = true }, onMark = {},
+                onSelect = {}, path = path, onQuote = { quote = it })
+        }
+        ui.onNodeWithContentDescription("PDF 第 13 页").performTouchInput {
+            longClick(viewport.project(point, frame.crop))
+        }
+        ui.waitUntil(12000) { quote != null }
+        assertFalse(tapped)
+        assertEquals(layer.select("text", 12, point, point)?.quoteText, quote?.quoteText)
     }
 
     @Test fun scannedPageSwipesZoomsAndStoresMarksInPageCoordinates() {

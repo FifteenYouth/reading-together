@@ -267,7 +267,7 @@ private fun ReadingHistoryBookRow(dateKey: String, entry: ReadingHistoryBook, kn
     val stacked = LocalDensity.current.fontScale > 1.35f
     Row(Modifier.fillMaxWidth().testTag("history-book-$dateKey-${entry.bookId}").padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        if (knownBook != null && !knownBook.coverImagePath.isNullOrBlank()) {
+        if (knownBook != null) {
             LiteraryBookCover(knownBook, Modifier.width(32.dp).height(45.dp), titleSize = 8.sp,
                 showKicker = false, showAuthor = false, paddingHorizontal = 2.dp, paddingVertical = 3.dp)
         } else {

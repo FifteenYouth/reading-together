@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.readingtogether.reader.data.BookItem
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.ReaderUiState
+import com.readingtogether.reader.data.UploadFile
 import com.readingtogether.reader.ui.components.GlassOverlaySheet
 import com.readingtogether.reader.ui.components.LiteraryBookCover
 import com.readingtogether.reader.ui.components.MacSwitch
@@ -199,11 +200,11 @@ fun LibraryScreen(
                                 else com.readingtogether.reader.ui.components.PlusIcon(c.text, 13.dp)
                             }
                             Spacer(Modifier.weight(1f))
-                            val canManage = state.canManageBook(book)
-                            if (canManage || (round != null && !round.hasMeJoined)) {
+                            val canEdit = state.canEditBook(book)
+                            if (canEdit || (round != null && !round.hasMeJoined)) {
                                 val actions = buildList<Pair<MochiItem, () -> Unit>> {
                                     if (round != null && !round.hasMeJoined) add(MochiItem("加入共读", icon = { tint -> com.readingtogether.reader.ui.components.FlagSparkIcon(tint = tint, size = 18.dp) }) to { onJoinCoReadRound(round.id) })
-                                    if (canManage) add(MochiItem("管理书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
+                                    if (canEdit) add(MochiItem(if (state.canManageBook(book)) "管理书目" else "编辑书目", icon = { tint -> com.readingtogether.reader.ui.components.SettingsIcon(tint = tint, size = 18.dp) }) to { onManageBook(book.id) })
                                 }
                                 CollectionMenu("更多书目操作", menuOpen, { openMenuId = if (it) book.id else null }, actions.map { it.first },
                                     { index -> actions.getOrNull(index)?.second?.invoke(); openMenuId = null }) { MoreDotsIcon(c.text2, size = 18.dp) }
@@ -237,6 +238,8 @@ fun LibraryScreen(
 fun UploadBookSheet(
     visible: Boolean,
     hazeState: HazeState,
+    batch: List<UploadFile>,
+    status: String?,
     stagedName: String?,
     stagedMeta: com.readingtogether.reader.reader.parser.ImportedBookMeta?,
     isPublishing: Boolean = false,
@@ -250,7 +253,7 @@ fun UploadBookSheet(
     var author by remember(visible) { mutableStateOf("") }
     var category by remember(visible) { mutableStateOf("文学") }
     var intro by remember(visible) { mutableStateOf("") }
-    var coread by remember(visible) { mutableStateOf(true) }
+    var coread by remember(visible, batch.isEmpty()) { mutableStateOf(batch.isEmpty()) }
 
     LaunchedEffect(stagedMeta, visible) {
         if (stagedMeta != null) {
@@ -261,8 +264,9 @@ fun UploadBookSheet(
     }
 
     val fileLabel = when {
+        batch.isNotEmpty() -> "已选 ${batch.size} 个文件 · 点此重选"
         stagedMeta != null -> "已读取：${stagedName ?: stagedMeta.title}（${stagedMeta.wordCountText} · ${stagedMeta.chapterCount} 章）"
-        else -> "点此选取本地电子书（EPUB / TXT / PDF / MD / MOBI / AZW3 / DOCX / FB2 / CBZ 等）"
+        else -> "点此选择文件，支持多选（EPUB / TXT / PDF / MD / MOBI / AZW3 / DOCX / FB2 / CBZ 等）"
     }
 
     GlassOverlaySheet(
@@ -275,7 +279,7 @@ fun UploadBookSheet(
                 CircularProgressIndicator(Modifier.size(21.dp), strokeWidth = 2.dp, color = colors.accent)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("正在发布…", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                    Text("等待服务器确认《${title.ifBlank { stagedName.orEmpty() }}》。", color = colors.text2, fontSize = 14.sp, lineHeight = 20.sp)
+                    Text(status ?: "等待服务器确认《${title.ifBlank { stagedName.orEmpty() }}》。", color = colors.text2, fontSize = 14.sp, lineHeight = 20.sp)
                 }
             }
             return@GlassOverlaySheet
@@ -296,29 +300,45 @@ fun UploadBookSheet(
             Text("发布后，书籍和书目信息将对服务器成员可见", color = colors.text3, fontSize = 12.sp)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("书目信息", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.chipBg)
-                    .border(0.7.dp, colors.glassBorder, CircleShape)
-                    .tapScale { onScrapeInfo(title.ifBlank { stagedMeta?.title.orEmpty() }) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                SearchIcon(tint = colors.accent, size = 12.5.dp)
-                Text("查找书目信息", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        if (status != null) Text(status, color = colors.accent, fontSize = 13.sp, lineHeight = 19.sp)
+        if (batch.isNotEmpty()) {
+            Text("逐本读取书名、作者、简介和封面。下方分类与共读设置应用于本批书籍。",
+                color = colors.text2, fontSize = 13.sp, lineHeight = 19.sp)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 184.dp)
+                .clip(RoundedCornerShape(18.dp)).background(colors.chipBg),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                items(batch, key = { it.uri.toString() }) { file ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+                        Text(file.name, color = colors.text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        file.error?.let { Text(it, color = colors.accent, fontSize = 12.sp, lineHeight = 17.sp) }
+                    }
+                }
             }
-        }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("书目信息", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.chipBg)
+                        .border(0.7.dp, colors.glassBorder, CircleShape)
+                        .tapScale { onScrapeInfo(title.ifBlank { stagedMeta?.title.orEmpty() }) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SearchIcon(tint = colors.accent, size = 12.5.dp)
+                    Text("查找书目信息", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
 
-        SheetField(label = "书名", value = title, placeholder = "例如：局外人", onValueChange = { title = it })
-        SheetField(label = "作者", value = author, placeholder = "阿尔贝·加缪", onValueChange = { author = it })
+            SheetField(label = "书名", value = title, placeholder = "例如：局外人", onValueChange = { title = it })
+            SheetField(label = "作者", value = author, placeholder = "阿尔贝·加缪", onValueChange = { author = it })
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("分类", color = colors.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -339,7 +359,7 @@ fun UploadBookSheet(
             }
         }
 
-        SheetField(
+        if (batch.isEmpty()) SheetField(
             label = "简介",
             value = intro,
             placeholder = "简短介绍这本书的气质与看点",
@@ -359,9 +379,14 @@ fun UploadBookSheet(
             MacSwitch(checked = coread, onCheckedChange = { coread = !coread })
         }
 
-        CollectionAction("确认发布到公共书库",
+        val publishLabel = when {
+            batch.isEmpty() -> "确认发布到公共书库"
+            batch.any { it.error != null } -> "仅重试失败的 ${batch.size} 本"
+            else -> "确认发布 ${batch.size} 本到公共书库"
+        }
+        CollectionAction(publishLabel,
             { onPublish(title.trim(), author.trim(), category, intro.trim(), coread) },
-            Modifier.fillMaxWidth(), primary = true, enabled = stagedMeta != null && title.isNotBlank())
+            Modifier.fillMaxWidth(), primary = true, enabled = batch.isNotEmpty() || (stagedMeta != null && title.isNotBlank()))
         Spacer(modifier = Modifier.height(6.dp))
     }
 }
@@ -397,6 +422,7 @@ internal fun SheetField(
 fun AdminBookManageSheet(
     visible: Boolean,
     book: BookItem?,
+    canManage: Boolean,
     stagedCoverBytes: ByteArray?,
     isBusy: Boolean,
     hazeState: HazeState,
@@ -437,6 +463,7 @@ fun AdminBookManageSheet(
     GlassOverlaySheet(
         visible = visible && book != null,
         title = "编辑书目",
+        canDismiss = !isBusy,
         hazeState = hazeState,
         onDismiss = onDismiss
     ) {
@@ -510,7 +537,7 @@ fun AdminBookManageSheet(
             }
             SheetField("简介", intro, "输入简介", { intro = it }, singleLine = false)
 
-            if (!book.isPrivateImport) Row(
+            if (canManage) Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
@@ -532,6 +559,7 @@ fun AdminBookManageSheet(
                 Text(if (isBusy) "保存中…" else "保存修改", color = colors.bgSolid, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
 
+            if (!canManage) return@GlassOverlaySheet
             HorizontalDivider(thickness = 0.6.dp, color = colors.divider)
 
             if (!confirmDelete) {

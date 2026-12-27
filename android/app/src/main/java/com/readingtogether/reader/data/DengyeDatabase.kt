@@ -771,10 +771,11 @@ class AnnotationRepository(context: Context) {
     }
 
     suspend fun loadReadingHistory(localBooks: List<BookItem>, sharedBooks: List<BookItem>,
-        cloudOwnerKey: String?, endDateMillis: Long = System.currentTimeMillis()): ReadingHistory = withContext(Dispatchers.IO) {
+        cloudOwnerKey: String?, endDateMillis: Long = System.currentTimeMillis(),
+        excludedIds: Set<String> = emptySet()): ReadingHistory = withContext(Dispatchers.IO) {
         val db=dbHelper.writableDatabase
         markKnownLocal(db,localBooks.filter { !it.isRemoteBook || it.isPrivateImport }.map { it.id }.toSet())
-        ReadingHistoryStore.load(db,localBooks,sharedBooks,cloudOwnerKey,endDateMillis)
+        ReadingHistoryStore.load(db,localBooks,sharedBooks,cloudOwnerKey,endDateMillis,excludedIds)
     }
 
     suspend fun cacheVerifiedCloudDailyHistory(cloudOwnerKey: String, history: ServerReadingHistory) = withContext(Dispatchers.IO) {
@@ -787,7 +788,7 @@ class AnnotationRepository(context: Context) {
         val hasUnassignedWeReadHistory: Boolean
     )
 
-    private fun historicalReading(db: SQLiteDatabase, owner: String?): HistoricalReading {
+    private fun historicalReading(db: SQLiteDatabase, owner: String?, excludedIds: Set<String>): HistoricalReading {
         val reader = linkedMapOf<String, Long>()
         val legacy = linkedMapOf<String, Long>()
         db.rawQuery("SELECT date_key, reader_seconds, weread_seconds FROM daily_reading_stats", null).use { c ->
@@ -796,19 +797,23 @@ class AnnotationRepository(context: Context) {
                 legacy[c.getString(0)] = c.getLong(2).coerceAtLeast(0L)
             }
         }
+        ReadingHistoryStore.subtractExcludedReading(db, reader, excludedIds)
         val byBookDate = linkedMapOf<Pair<String, String>, Long>()
         val attributedLocal = linkedMapOf<String, Long>()
         // Only an exact known private/local ID may recover legacy per-book imported records.
         db.rawQuery("""
             SELECT COALESCE('sha:' || p.content_sha256, 'local:' || w.book_id) AS identity,
-                w.date_key, MAX(w.weread_seconds)
+                w.date_key, MAX(w.weread_seconds), w.book_id
             FROM weread_book_daily w JOIN known_local_stats_books k ON k.book_id = w.book_id
             LEFT JOIN private_stats_identity p ON p.book_id = w.book_id
-            GROUP BY identity, w.date_key
+            GROUP BY identity, w.date_key, w.book_id
         """.trimIndent(), null).use { c ->
             while (c.moveToNext()) {
                 val date = c.getString(1); val seconds = c.getLong(2).coerceAtLeast(0L)
-                byBookDate[c.getString(0) to date] = seconds
+                if (c.getString(3) !in excludedIds) {
+                    val key = c.getString(0) to date
+                    byBookDate[key] = maxOf(byBookDate[key] ?: 0L, seconds)
+                }
                 attributedLocal[date] = (attributedLocal[date] ?: 0L) + seconds
             }
         }
@@ -821,6 +826,7 @@ class AnnotationRepository(context: Context) {
                 ) GROUP BY book_id,date_key
             """.trimIndent(), arrayOf(it,it)).use { c ->
                 while (c.moveToNext()) {
+                    if (c.getString(0) in excludedIds) continue
                     val key = ("shared:" + c.getString(0)) to c.getString(1)
                     byBookDate[key] = maxOf(byBookDate[key] ?: 0L, c.getLong(2).coerceAtLeast(0L))
                 }
@@ -834,20 +840,21 @@ class AnnotationRepository(context: Context) {
         return HistoricalReading(reader, imported, unknownRows || legacy.any { (date, seconds) -> seconds > (attributedLocal[date] ?: 0L) })
     }
 
-    suspend fun loadProfileStats(shelfBookIds: Set<String> = emptySet(), cloudOwnerKey: String? = null): ProfileReadingStats = withContext(Dispatchers.IO) {
+    suspend fun loadProfileStats(shelfBookIds: Set<String> = emptySet(), cloudOwnerKey: String? = null,
+        excludedIds: Set<String> = emptySet()): ProfileReadingStats = withContext(Dispatchers.IO) {
         cloudOwnerKey?.let(::requireReadingStatsOwner)
         val db = dbHelper.writableDatabase
         if (cloudOwnerKey == null) markKnownLocal(db, shelfBookIds)
         val todayKey = dateKeyOf(Date())
-        val history = historicalReading(db, cloudOwnerKey)
+        val history = historicalReading(db, cloudOwnerKey, excludedIds)
         val localTotal = history.readerByDate.values.sum()
         val todayLocal = history.readerByDate[todayKey] ?: 0L
         // This total consists only of the requested currently-visible shelf books; historical
         // activity never substitutes for a missing book total. Device reader time is independent.
-        val wereadTotal = readBookTimes(db, shelfBookIds, cloudOwnerKey).values.sumOf { it.wereadSeconds }
+        val wereadTotal = readBookTimes(db, shelfBookIds - excludedIds, cloudOwnerKey).values.sumOf { it.wereadSeconds }
         fun combined(date: String) = (history.readerByDate[date] ?: 0L) + (history.wereadByDate[date] ?: 0L)
 
-        val (totalAnn,totalNotes)=ScopedAnnotationStore.counts(db,cloudOwnerKey)
+        val (totalAnn,totalNotes)=ScopedAnnotationStore.counts(db,cloudOwnerKey,excludedIds)
         val cal = Calendar.getInstance()
         val levels = IntArray(84)
         for (i in 83 downTo 0) {
@@ -1139,24 +1146,27 @@ class AnnotationRepository(context: Context) {
 
     // ==================== 问题 4：阅读器底栏阅读统计 ====================
 
-    suspend fun loadBookReadingStatSummary(bookId: String, cloudOwnerKey: String? = null): BookReadingStatSummary =
+    suspend fun loadBookReadingStatSummary(bookId: String, cloudOwnerKey: String? = null, excludedIds: Set<String> = emptySet()): BookReadingStatSummary =
         withContext(Dispatchers.IO) {
             cloudOwnerKey?.let(::requireReadingStatsOwner)
             val db = dbHelper.writableDatabase
             if (cloudOwnerKey == null) markKnownLocal(db, setOf(bookId))
             val book = readBookTimes(db, setOf(bookId), cloudOwnerKey)[bookId] ?: BookReadingTime(0L, 0L)
-            val history = historicalReading(db, cloudOwnerKey)
+            val history = historicalReading(db, cloudOwnerKey, excludedIds)
             val todayKey = dateKeyOf(Date())
             val locals = linkedMapOf<String, Long>()
             db.rawQuery("""
-                SELECT COALESCE('sha:' || p.content_sha256, 'local:' || s.book_id) AS identity, MAX(s.weread_seconds)
+                SELECT COALESCE('sha:' || p.content_sha256, 'local:' || s.book_id) AS identity, MAX(s.weread_seconds), s.book_id
                 FROM book_reading_stats s JOIN known_local_stats_books k ON k.book_id=s.book_id
-                LEFT JOIN private_stats_identity p ON p.book_id=s.book_id GROUP BY identity
+                LEFT JOIN private_stats_identity p ON p.book_id=s.book_id GROUP BY identity, s.book_id
             """.trimIndent(), null).use { c ->
-                while (c.moveToNext()) locals[c.getString(0)] = c.getLong(1).coerceAtLeast(0L)
+                while (c.moveToNext()) if (c.getString(2) !in excludedIds) {
+                    val key = c.getString(0)
+                    locals[key] = maxOf(locals[key] ?: 0L, c.getLong(1))
+                }
             }
             if (cloudOwnerKey != null) db.rawQuery("SELECT book_id, MAX(weread_seconds, cloud_weread_seconds) FROM scoped_book_reading_stats WHERE owner_key=?", arrayOf(cloudOwnerKey)).use { c ->
-                while (c.moveToNext()) locals["shared:" + c.getString(0)] = c.getLong(1).coerceAtLeast(0L)
+                while (c.moveToNext()) if (c.getString(0) !in excludedIds) locals["shared:" + c.getString(0)] = c.getLong(1).coerceAtLeast(0L)
             }
             val cal = Calendar.getInstance()
             val labelFmt = SimpleDateFormat("M/d", Locale.US)
