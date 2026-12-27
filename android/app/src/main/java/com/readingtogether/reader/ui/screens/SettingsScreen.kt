@@ -67,7 +67,7 @@ fun SettingsScreen(
     state: ReaderUiState, onBack: () -> Unit, onOpenAuth: () -> Unit,
     onTestServer: (String) -> Unit, onSaveServerUrl: (String) -> Unit, onSyncCloud: () -> Unit,
     onOpenWeReadConfig: () -> Unit, onSyncWeRead: () -> Unit, onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectAccent: (AccentLamp) -> Unit, onToggleDefaultCoread: () -> Unit, onReplaySplash: () -> Unit,
+    onSelectAccent: (AccentLamp) -> Unit, onToggleDefaultCoread: () -> Unit, onToggleLaunchAnimation: () -> Unit,
     onOpenRoles: () -> Unit, onLoadInviteCode: () -> Unit, onSaveInviteCode: (String) -> Unit, onClearCache: () -> Unit,
     onSetShelfViewMode: (String) -> Unit = {}, onSetShelfColumns: (Int) -> Unit = {}, onSetShelfVisibleRows: (Int) -> Unit = {},
     onToggleShelfHideFocusCard: () -> Unit = {}, onToggleShelfHideCoverMeta: () -> Unit = {},
@@ -80,7 +80,7 @@ fun SettingsScreen(
     val current = SettingsPage.valueOf(pageName)
     val open: (SettingsPage) -> Unit = { pageName = it.name }
     val back: () -> Unit = { if (current == SettingsPage.ROOT) onBack() else open(SettingsPage.ROOT) }
-    var server by rememberSaveable(state.serverBaseUrl) { mutableStateOf(state.serverBaseUrl) }
+    var server by remember(state.serverBaseUrl) { mutableStateOf(state.serverBaseUrl) }
     var manualServer by remember(current) { mutableStateOf(false) }
     var invite by remember(state.adminInviteCode) { mutableStateOf(state.adminInviteCode) }
     val admin = state.isCurrentUserAdmin
@@ -210,7 +210,7 @@ fun SettingsScreen(
                             }
                         }
                         if (manualServer) AccountGroup("服务器连接") {
-                            AccountField("服务器地址", server, { server = it }, "https://…", url = true)
+                            ServerAddressField(server, state.shouldMaskServer(server), state.isTestingServer) { server = it }
                             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     AccountAction(if (state.isTestingServer) "检测中…" else "检测连接", { onTestServer(server.trim()) },
@@ -219,7 +219,9 @@ fun SettingsScreen(
                                         { onSaveServerUrl(server.trim()) }, Modifier.weight(1f), primary = true,
                                         enabled = changed && !signOutFirst)
                                 }
-                                state.serverHealthText?.let { AccountCaption(it) }
+                                if (DengyeApiClient.normalizeBaseUrl(server) == state.testedServerUrl) {
+                                    state.serverHealthText?.let { AccountCaption(it) }
+                                }
                                 state.authError?.let { AccountError(it) }
                             }
                             if (signOutFirst) {
@@ -289,7 +291,7 @@ fun SettingsScreen(
                         AccountGroup("维护") {
                             AccountRow("清理图片缓存", "仅清除缓存的封面，不删除导入的图书。", onClearCache)
                             AccountRule()
-                            AccountRow("重播开屏动画", action = onReplaySplash)
+                            SettingsToggle("开屏动画", "下次启动时生效", state.launchAnimationEnabled, onToggleLaunchAnimation)
                         }
                         AccountGroup { AccountRow(context.getString(R.string.app_name), version?.let { "版本 $it" }) }
                     }
@@ -385,7 +387,7 @@ private fun ShelfArrangementPreview(list: Boolean, columns: Int) {
 }
 
 @Composable
-private fun SettingsToggle(label: String, detail: String?, checked: Boolean, change: () -> Unit) {
+internal fun SettingsToggle(label: String, detail: String?, checked: Boolean, change: () -> Unit) {
     val c = LocalDengyeColors.current
     Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = { change() })
         .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),

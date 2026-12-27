@@ -194,7 +194,8 @@ class MainActivity : ComponentActivity() {
             restored = savedInstanceState != null,
             externalOpen = intent?.action == Intent.ACTION_VIEW,
             hasCrashReceipt = previousError != null,
-            motionEnabled = ValueAnimator.areAnimatorsEnabled()
+            motionEnabled = ValueAnimator.areAnimatorsEnabled(),
+            enabled = viewModel.uiState.value.launchAnimationEnabled
         )
         handleIncomingIntent(intent)
 
@@ -691,10 +692,7 @@ private fun DengyeApp(
                         onSetMessageDraft = viewModel::setDirectMessageDraft,
                         onSendMessage = viewModel::sendFriendMessage,
                         onOpenRoles = { viewModel.setShowRolesSheet(true) },
-                        onReplaySplash = {
-                            splashRevealing = false
-                            showSplash = true
-                        }
+                        onToggleLaunchAnimation = viewModel::toggleLaunchAnimation
                     )
                 }
             }
@@ -829,10 +827,7 @@ private fun DengyeApp(
                 onSelectThemeMode = viewModel::setThemeMode,
                 onSelectAccent = viewModel::setAccent,
                 onToggleDefaultCoread = viewModel::toggleDefaultCoread,
-                onReplaySplash = {
-                    splashRevealing = false
-                    showSplash = true
-                },
+                onToggleLaunchAnimation = viewModel::toggleLaunchAnimation,
                 onOpenRoles = { viewModel.setShowRolesSheet(true) },
                 onLoadInviteCode = viewModel::loadAdminInviteCode,
                 onSaveInviteCode = viewModel::saveAdminInviteCode,
@@ -959,6 +954,8 @@ private fun DengyeApp(
                 isSubmitting = state.isAuthSubmitting,
                 isTestingServer = state.isTestingServer,
                 serverHealthText = state.serverHealthText,
+                verifiedServer = state.serverBaseUrl.takeIf { state.serverVerified || state.isCloudSignedIn }.orEmpty(),
+                testedServer = state.testedServerUrl,
                 errorMessage = state.authError,
                 onTestServer = viewModel::testServerConnection,
                 onLogin = viewModel::loginToServer,

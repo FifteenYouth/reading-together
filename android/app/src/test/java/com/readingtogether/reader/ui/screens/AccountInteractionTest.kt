@@ -35,7 +35,9 @@ class AccountInteractionTest {
             DengyeTheme(isDark = false, accentLamp = AccentLamp.MAPLE) {
                 SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = {}, onSaveServerUrl = {},
                     onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onSelectThemeMode = {}, onSelectAccent = {},
-                    onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = { loadedInvites++ },
+                    onToggleDefaultCoread = {}, onToggleLaunchAnimation = {
+                        state = state.copy(launchAnimationEnabled = !state.launchAnimationEnabled)
+                    }, onOpenRoles = {}, onLoadInviteCode = { loadedInvites++ },
                     onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = { openedProfile++ },
                     onToggleShelfHideFocusCard = { toggled++; state = state.copy(shelfHideHero = !state.shelfHideHero) })
             }
@@ -51,6 +53,8 @@ class AccountInteractionTest {
         assertEquals(1, toggled)
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithText("个人资料").assertIsDisplayed()
+        ui.onNodeWithText("存储与关于").performClick()
+        ui.onNodeWithText("开屏动画").assertIsOn().performClick().assertIsOff()
         assertEquals(0, loadedInvites)
     }
 
@@ -102,7 +106,7 @@ class AccountInteractionTest {
                 SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = {}, onSaveServerUrl = {},
                     onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {},
                     onSelectThemeMode = { changes++; selected = it }, onSelectAccent = {},
-                    onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = {},
+                    onToggleDefaultCoread = {}, onToggleLaunchAnimation = {}, onOpenRoles = {}, onLoadInviteCode = {},
                     onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = {})
             }
         }
@@ -133,7 +137,7 @@ class AccountInteractionTest {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 SettingsScreen(state = state, onBack = {}, onOpenAuth = {}, onTestServer = { probed = it }, onSaveServerUrl = { saved = it },
                     onSyncCloud = {}, onOpenWeReadConfig = {}, onSyncWeRead = {}, onSelectThemeMode = {}, onSelectAccent = {},
-                    onToggleDefaultCoread = {}, onReplaySplash = {}, onOpenRoles = {}, onLoadInviteCode = {},
+                    onToggleDefaultCoread = {}, onToggleLaunchAnimation = {}, onOpenRoles = {}, onLoadInviteCode = {},
                     onSaveInviteCode = {}, onClearCache = {}, onOpenProfile = { profileOpened++ })
             }
         }
@@ -141,6 +145,9 @@ class AccountInteractionTest {
         ui.onNodeWithContentDescription("服务器地址").assertDoesNotExist()
         ui.onNodeWithText("https://a.invalid").assertDoesNotExist()
         ui.onNodeWithText("高级设置").performClick()
+        ui.onNodeWithText("https://a.invalid").assertDoesNotExist()
+        ui.onNodeWithContentDescription("服务器地址").assertDoesNotExist()
+        ui.onNodeWithText("显示地址").performClick()
         ui.onNodeWithContentDescription("服务器地址").performTextReplacement("https://b.invalid")
         ui.onNodeWithText("保存地址").assertWidthIsAtLeast(100.dp).assertIsNotEnabled()
         ui.onNodeWithText("检测连接").assertWidthIsAtLeast(100.dp).performClick()
@@ -220,5 +227,29 @@ class AccountInteractionTest {
         ui.onNodeWithText("继续离线阅读").performScrollTo().performClick()
         assertEquals(1, dismissed)
         assertEquals(0, connections)
+    }
+
+    @Test fun unconnectedServerIsEditableAndOnlyTheSuccessfulEndpointIsMasked() {
+        var tested by mutableStateOf("")
+        val address = "https://books.invalid"
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                AuthScreen("", false, false, null, null, { tested = it },
+                    { _, _, _ -> }, { _, _, _, _, _ -> }, {}, testedServer = tested)
+            }
+        }
+        ui.onNodeWithText("高级设置").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("服务器地址").performTextInput(address)
+        ui.onNodeWithText(address).assertExists()
+        ui.onNodeWithText("检测连接").performScrollTo().performClick()
+        ui.onNodeWithText(address).assertDoesNotExist()
+        ui.onNodeWithText("显示地址").performClick()
+        ui.onNodeWithText(address).assertExists()
+        ui.onNodeWithText("隐藏地址").performClick()
+        ui.onNodeWithText(address).assertDoesNotExist()
+        ui.onNodeWithText("显示地址").performClick()
+        ui.onNodeWithContentDescription("服务器地址").performTextReplacement("https://other.invalid")
+        ui.onNodeWithText("https://other.invalid").assertExists()
+        ui.onNodeWithText("隐藏地址").assertDoesNotExist()
     }
 }

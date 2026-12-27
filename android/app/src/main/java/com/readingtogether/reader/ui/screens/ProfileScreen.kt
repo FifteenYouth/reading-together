@@ -52,7 +52,7 @@ fun ProfileScreen(
     onSyncCloud: () -> Unit,
     onSyncWeRead: () -> Unit,
     onOpenWeReadConfig: () -> Unit,
-    onReplaySplash: () -> Unit = {},
+    onToggleLaunchAnimation: () -> Unit = {},
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     sharedBackdrop: MochiBackdrop? = null,
     captureBackdrop: Boolean = true,
@@ -257,7 +257,7 @@ fun ProfileScreen(
                     }
                     AccountRow("设置", action = onOpenSettings, leading = { AccountTile { SettingsIcon(c.text2, 16.dp) } })
                     AccountRule()
-                    AccountRow("重播开屏动画", action = onReplaySplash, leading = { AccountTile { RefreshIcon(c.text2, 16.dp) } })
+                    SettingsToggle("开屏动画", null, state.launchAnimationEnabled, onToggleLaunchAnimation)
                 }
             }
         }

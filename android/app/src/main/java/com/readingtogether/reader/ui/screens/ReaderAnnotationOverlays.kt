@@ -285,7 +285,7 @@ fun NoteComposerSheet(
     val focus = remember { FocusRequester() }
     var confirmDelete by remember(quoteText) { mutableStateOf(false) }
     val title = if (isEditingExisting && initialNote.isNotBlank()) "编辑想法" else "写想法"
-    LaunchedEffect(quoteText) { focus.requestFocus() }
+    LaunchedEffect(quoteText) { if (!isEditingExisting || onDelete == null) focus.requestFocus() }
 
     ReaderModal(title, paper, hazeState, onDismiss) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
