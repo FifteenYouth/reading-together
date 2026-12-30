@@ -21,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -724,6 +725,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val owner = origin.statsOwnerForBook(book)
         val scopedOwner = owner?.takeIf { it != UNASSIGNED_REMOTE_STATS_OWNER }
         val cloud = activitySyncClient(bookId)
+        refreshCoRead(bookId)
         fun currentScope(state: ReaderUiState): Boolean = state.books.firstOrNull { it.id == bookId }?.let {
             state.statsOwnerForBook(it) == owner && (state.activeReaderBookId == bookId || state.detailBookId == bookId)
         } == true
@@ -731,13 +733,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val anns = annotationRepo.getAnnotationsForBook(bookId, owner)
                 val bms = annotationRepo.getBookmarksForBook(bookId, scopedOwner)
-                val localCoRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
                 _uiState.update {
                     if (currentScope(it)) {
                         it.copy(
                             activeBookAnnotations = anns,
-                            activeBookBookmarks = bms,
-                            activeBookCoReadAnnotations = localCoRead
+                            activeBookBookmarks = bms
                         )
                     } else it
                 }
@@ -757,77 +757,6 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         _uiState.update { state -> if (currentScope(state)) state.copy(activeBookBookmarks = mergedBms) else state }
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Keep local bookmarks. */ }
-
-                    runCatching { cloud.fetchCoRead(bookId) }
-                        .onSuccess { remoteItems ->
-                            val myLocalAvatar = _uiState.value.localAvatarPath.takeIf { it.isNotBlank() }
-                            val dir = File(getApplication<Application>().filesDir, "dengye_avatar").apply { mkdirs() }
-                            suspend fun resolveAv(url: String?): String? {
-                                if (url.isNullOrBlank()) return null
-                                val safe = "cloud_" + url.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                                val f = File(dir, safe)
-                                if (f.exists() && f.length() > 0L) return f.absolutePath
-                                val bytes = runCatching { cloud.downloadBytes(url) }.getOrNull() ?: return null
-                                if (bytes.isNotEmpty()) {
-                                    withContext(Dispatchers.IO) { f.writeBytes(bytes) }
-                                    return f.absolutePath
-                                }
-                                return null
-                            }
-                            val avMap = mutableMapOf<String, String>()
-                            remoteItems.forEach { item ->
-                                item.authorAvatarUrl?.let { u ->
-                                    if (u !in avMap) resolveAv(u)?.let { avMap[u] = it }
-                                }
-                                item.replies.forEach { r ->
-                                    r.authorAvatarUrl?.let { u ->
-                                        if (u !in avMap) resolveAv(u)?.let { avMap[u] = it }
-                                    }
-                                }
-                            }
-                            val mappedRemote = remoteItems.map { item ->
-                                val isAuthorMe = item.authorId == _uiState.value.currentUserId && item.authorId.isNotBlank()
-                                CoReadAnnotation(
-                                    id = item.id,
-                                    bookId = item.bookId,
-                                    authorId = item.authorId,
-                                    authorName = item.authorName,
-                                    authorInitial = item.authorInitial,
-                                    authorColorArgb = accentKeyToArgb(item.authorAccentLamp),
-                                    chapterIndex = item.chapterIndex,
-                                    chapterTitle = item.chapterTitle,
-                                    startOffset = item.startOffset,
-                                    endOffset = item.endOffset,
-                                    quoteText = item.quoteText,
-                                    thoughtText = item.thoughtText,
-                                    isSpoiler = item.isSpoiler,
-                                    createdAt = item.createdAt,
-                                    authorAvatarUrl = item.authorAvatarUrl,
-                                    authorLocalAvatarPath = if (isAuthorMe) myLocalAvatar else item.authorAvatarUrl?.let { avMap[it] },
-                                    replies = item.replies.map { r ->
-                                        CoReadReply(
-                                            id = r.id,
-                                            annotationId = r.annotationId,
-                                            authorName = r.authorName,
-                                            authorInitial = r.authorInitial,
-                                            authorColorArgb = accentKeyToArgb(r.authorAccentLamp),
-                                            isMe = r.isMe,
-                                            content = r.content,
-                                            createdAt = r.createdAt,
-                                            authorAvatarUrl = r.authorAvatarUrl,
-                                            authorLocalAvatarPath = if (r.isMe) myLocalAvatar else r.authorAvatarUrl?.let { avMap[it] }
-                                        )
-                                    }
-                                )
-                            }
-                            val mergedIds = mappedRemote.map { it.id }.toSet()
-                            val merged = mappedRemote + localCoRead.filter { it.id !in mergedIds }
-                            _uiState.update {
-                                if (currentScope(it)) {
-                                    it.copy(activeBookCoReadAnnotations = merged)
-                                } else it
-                            }
-                        }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -839,10 +768,168 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private var coReadFetch: Job? = null
+
+    fun refreshCoRead(bookId: String) {
+        val origin = _uiState.value
+        val cloud = activitySyncClient(bookId)
+        fun current(state: ReaderUiState) = state.readingOwnerKey == origin.readingOwnerKey &&
+            state.cloudShelfOwnerKey == origin.cloudShelfOwnerKey &&
+            (state.activeReaderBookId ?: state.detailBookId) == bookId &&
+            (bookId in state.hiddenBookIds) == (bookId in origin.hiddenBookIds)
+        if (!current(origin)) return
+        coReadFetch?.cancel()
+        coReadFetch = viewModelScope.launch {
+            try {
+                val localCoRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
+                if (cloud == null) {
+                    _uiState.update { if (current(it)) it.copy(activeBookCoReadAnnotations = localCoRead) else it }
+                    return@launch
+                }
+                val remoteItems = cloud.fetchCoRead(bookId).filter { it.bookId == bookId }
+                val myLocalAvatar = _uiState.value.localAvatarPath.takeIf { it.isNotBlank() }
+                val dir = File(getApplication<Application>().filesDir, "dengye_avatar").apply { mkdirs() }
+                suspend fun resolveAv(url: String?): String? {
+                    if (url.isNullOrBlank()) return null
+                    val safe = "cloud_" + url.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val f = File(dir, safe)
+                    if (f.exists() && f.length() > 0L) return f.absolutePath
+                    val bytes = runCatching { cloud.downloadBytes(url) }.getOrNull() ?: return null
+                    if (bytes.isNotEmpty()) {
+                        withContext(Dispatchers.IO) { f.writeBytes(bytes) }
+                        return f.absolutePath
+                    }
+                    return null
+                }
+                val avMap = mutableMapOf<String, String>()
+                suspend fun displayNotes() {
+                    val mappedRemote = remoteItems.map { item ->
+                        val isAuthorMe = item.authorId == _uiState.value.currentUserId && item.authorId.isNotBlank()
+                        CoReadAnnotation(
+                            id = item.id,
+                            bookId = item.bookId,
+                            authorId = item.authorId,
+                            authorName = item.authorName,
+                            authorInitial = item.authorInitial,
+                            authorColorArgb = accentKeyToArgb(item.authorAccentLamp),
+                            chapterIndex = item.chapterIndex,
+                            chapterTitle = item.chapterTitle,
+                            startOffset = item.startOffset,
+                            endOffset = item.endOffset,
+                            quoteText = item.quoteText,
+                            thoughtText = item.thoughtText,
+                            isSpoiler = item.isSpoiler,
+                            createdAt = item.createdAt,
+                            authorAvatarUrl = item.authorAvatarUrl,
+                            authorLocalAvatarPath = if (isAuthorMe) myLocalAvatar else item.authorAvatarUrl?.let { avMap[it] },
+                            replies = item.replies.map { r ->
+                                CoReadReply(
+                                    id = r.id,
+                                    annotationId = r.annotationId,
+                                    authorName = r.authorName,
+                                    authorInitial = r.authorInitial,
+                                    authorColorArgb = accentKeyToArgb(r.authorAccentLamp),
+                                    isMe = r.isMe,
+                                    content = r.content,
+                                    createdAt = r.createdAt,
+                                    authorAvatarUrl = r.authorAvatarUrl,
+                                    authorLocalAvatarPath = if (r.isMe) myLocalAvatar else r.authorAvatarUrl?.let { avMap[it] }
+                                )
+                            }
+                        )
+                    }
+                    val mergedIds = mappedRemote.map { it.id }.toSet()
+                    val merged = mappedRemote + localCoRead.filter { it.id !in mergedIds }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    _uiState.update { if (current(it)) it.copy(activeBookCoReadAnnotations = merged) else it }
+                }
+                // A slow avatar download must not hold back the discussion.
+                displayNotes()
+                remoteItems.forEach { item ->
+                    item.authorAvatarUrl?.let { u ->
+                        if (u !in avMap) resolveAv(u)?.let { avMap[u] = it }
+                    }
+                    item.replies.forEach { r ->
+                        r.authorAvatarUrl?.let { u ->
+                            if (u !in avMap) resolveAv(u)?.let { avMap[u] = it }
+                        }
+                    }
+                }
+                if (avMap.isNotEmpty()) displayNotes()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (current(_uiState.value)) showToast("共读想法加载失败，请重新打开共读层")
+            }
+        }
+    }
+
+    internal fun shareThought(mark: BookAnnotation, spoiler: Boolean) {
+        val state = _uiState.value
+        val bookId = mark.bookId
+        val cloud = activitySyncClient(bookId)
+        if (cloud == null || state.activeReaderBookId != bookId || !mark.isAnchored ||
+            mark.quoteText.isBlank() || mark.noteText.isBlank() || mark.source != "LOCAL") {
+            showToast("未分享，请在登录后打开公共书库的书籍")
+            return
+        }
+        val owner = state.readingOwnerKey
+        launchPreviewSensitiveWrite {
+            try {
+                cloud.createCoRead(bookId, mark.chapterIndex, mark.chapterTitle, mark.startOffset,
+                    mark.endOffset, mark.quoteText, mark.noteText, spoiler)
+                if (_uiState.value.readingOwnerKey == owner) {
+                    showToast("已分享到共读")
+                    refreshCoRead(bookId)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (_uiState.value.readingOwnerKey == owner) showToast("未能确认分享，请在共读列表核对后重试")
+            }
+        }
+    }
+
+    internal fun withdrawThought(bookId: String, id: String) {
+        val state = _uiState.value
+        if (state.activeReaderBookId != bookId || state.activeBookCoReadAnnotations.none {
+                it.bookId == bookId && it.id == id && it.authorId == state.currentUserId
+            }) return
+        val client = activitySyncClient(bookId) ?: return
+        launchPreviewSensitiveWrite {
+            try {
+                client.deleteCoRead(bookId, id)
+                if (_uiState.value.readingOwnerKey == state.readingOwnerKey) {
+                    coReadFetch?.takeIf { _uiState.value.activeReaderBookId == bookId }?.cancel()
+                    _uiState.update { ui -> ui.copy(activeBookCoReadAnnotations =
+                        ui.activeBookCoReadAnnotations.filterNot { it.bookId == bookId && it.id == id }) }
+                    showToast("已撤回分享，个人笔记保留")
+                    refreshCoRead(bookId)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                showToast("撤回失败，请刷新共读列表后重试")
+            }
+        }
+    }
+
     fun addCoReadReply(bookId: String, annotationId: String, content: String) {
         val clean = content.trim()
         if (clean.isEmpty()) return
         launchPreviewSensitiveWrite {
+            activitySyncClient(bookId)?.let { client ->
+                try {
+                    client.createCoReadReply(annotationId, clean)
+                    refreshCoRead(bookId)
+                    showToast("已回复书友")
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    showToast("回复未能发送，请刷新共读列表后重试")
+                }
+                return@launchPreviewSensitiveWrite
+            }
             val meColor = _uiState.value.accentLamp.lightColor
             val argb = (
                 ((meColor.alpha * 255).toInt() and 0xFF).toLong() shl 24
@@ -876,25 +963,22 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }
-            cloudForBook(bookId)?.let { client ->
-                runCatching { client.createCoReadReply(annotationId, clean) }
-                    .onFailure {
-                        handleCloudAuthErrorIf401(it)
-                        showToast("回复未能发送到云端：${it.message ?: "请检查网络"}")
-                        return@launchPreviewSensitiveWrite
-                    }
-            }
             showToast("已回复书友")
         }
     }
 
     fun deleteCoReadReply(bookId: String, replyId: String) {
         launchPreviewSensitiveWrite {
-            annotationRepo.deleteCoReadReply(replyId)
-            val coRead = annotationRepo.getCoReadAnnotationsForBook(bookId)
-            _uiState.update { it.copy(activeBookCoReadAnnotations = coRead) }
-            cloudForBook(bookId)?.let { client ->
-                runCatching { client.deleteCoReadReply(replyId) }
+            try {
+                val client = activitySyncClient(bookId)
+                if (client != null) client.deleteCoReadReply(replyId)
+                else annotationRepo.deleteCoReadReply(replyId)
+                refreshCoRead(bookId)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                showToast("删除回复失败，请刷新共读列表后重试")
+                return@launchPreviewSensitiveWrite
             }
             showToast("已删除回复")
         }

@@ -374,6 +374,11 @@ test("Dengye server full end-to-end API workflow", async () => {
     );
     assert.equal(crCreate.status, 201);
     const crId: string = crCreate.data.item.id;
+    const peerNotes = await reqJson("GET", `/api/books/${bookId}/coread`, undefined, memberToken);
+    assert.equal(peerNotes.status, 200);
+    assert.equal(peerNotes.data.items[0].id, crId);
+    assert.equal(peerNotes.data.items[0].isMine, false);
+    assert.equal(peerNotes.data.items[0].thoughtText, "这段是后文伏笔，注意剧透。");
 
     const replyCreate = await reqJson(
       "POST",

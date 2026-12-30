@@ -442,6 +442,59 @@ class PrivateShelfImportTest {
         }
     }
 
+    @Test fun onlyExplicitSharePostsToBookAndReloadsDiscussion() {
+        val bytes = File(app.cacheDir, "shared.epub").also { epub(it) }.readBytes()
+        val posts = CopyOnWriteArrayList<String>()
+        val withdrawn = AtomicBoolean(false)
+        val server = LoopbackJsonServer(binaryAnswer = { request ->
+            if (request.path == "/api/books/bk_read/file")
+                LoopbackJsonServer.BinaryResponse(200, "application/epub+zip", bytes) else null
+        }) { request ->
+            200 to when (request.path) {
+                "/api/books/bk_read/coread/shared" -> {
+                    withdrawn.set(request.method == "DELETE")
+                    "{}"
+                }
+                "/api/books/bk_read/coread" -> {
+                    if (request.method == "POST" && request.hasAuthorization) posts.add(request.body.decodeToString())
+                    if (posts.isEmpty() || withdrawn.get()) """{"items":[]}""" else
+                        """{"items":[{"id":"shared","bookId":"bk_read","authorId":"u","quoteText":"春日","thoughtText":"书友可见","startOffset":2,"endOffset":4,"isSpoiler":true}]}"""
+                }
+                "/api/auth/me" -> """{"user":{"id":"u","username":"u"}}"""
+                "/api/books" -> """{"books":[{"id":"bk_read","title":"测试远程书","author":"某作者","format":"EPUB","progress":100,"chapterCount":70,"currentChapter":69,"currentCharOffset":900,"inShelf":true,"hasFile":true,"fileUrl":"/api/books/bk_read/file"}]}"""
+                "/api/members" -> """{"members":[]}"""
+                "/api/stats/profile" -> """{"stats":{}}"""
+                "/api/coread/rounds" -> """{"rounds":[]}"""
+                else -> "{}"
+            }
+        }
+        val prefs = signedOutPreferences()
+        val vm = ReaderViewModel(app)
+        try {
+            runBlocking { prefs.saveAuthSession("test-download-token", "u", "u", "", "", "", false, serverUrl = server.url) }
+            until { !vm.uiState.value.isSyncingCloud && vm.uiState.value.catalogBooks.any { it.id == "bk_read" } }
+            vm.openReader("bk_read")
+            until { vm.uiState.value.activeReaderBookId == "bk_read" }
+            val note = BookAnnotation("a", "bk_read", 0, "序", 2, 4, "春日", "私人想法")
+            vm.upsertAnnotation(note)
+            until { vm.uiState.value.activeBookAnnotations.any { it.id == note.id } }
+            vm.shareThought(note.copy(bookId = "other"), false)
+            vm.shareThought(note.copy(noteText = "书友可见"), true)
+            until { vm.uiState.value.activeBookCoReadAnnotations.any { it.id == "shared" && it.isSpoiler } }
+            val posted = org.json.JSONObject(posts.single())
+            assertEquals("书友可见", posted.getString("thoughtText"))
+            assertEquals("春日", posted.getString("quoteText"))
+            assertTrue(posted.getBoolean("isSpoiler"))
+            assertEquals(2, posted.getInt("startOffset"))
+            vm.withdrawThought("bk_read", "shared")
+            until { withdrawn.get() && vm.uiState.value.activeBookCoReadAnnotations.isEmpty() }
+            assertTrue(vm.uiState.value.activeBookAnnotations.any { it.id == note.id })
+        } finally {
+            vm.viewModelScope.cancel()
+            server.close()
+        }
+    }
+
     @Test fun completedRemoteBookValidatesDownloadBeforeReopeningAndCanRecoverLostCache() {
         val fixture = File(app.cacheDir, "remote.epub").also { epub(it, "云端真实测试正文。") }.readBytes()
         val attempts = java.util.concurrent.atomic.AtomicInteger(0)

@@ -398,6 +398,46 @@ class EditorialRenderTest {
         ui.onNodeWithText("这里曾有一座木桥。").assertDoesNotExist()
     }
 
+    @Test fun shareThoughtRequiresExplicitChoice() {
+        var shared = false
+        var saved = false
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                NoteComposerSheet("春日", "序", "这段让我想到故乡",
+                    com.readingtogether.reader.data.HighlightColor.LAMP,
+                    com.readingtogether.reader.data.HighlightStyle.MARKER, true,
+                    PaperTheme.PAPER, remember { HazeState() }, {},
+                    onShare = { text, _, _, spoiler -> shared = text == "这段让我想到故乡" && spoiler }
+                ) { _, _, _ -> saved = true }
+            }
+        }
+        ui.onNodeWithText("保存").performClick()
+        assertTrue(saved)
+        assertFalse(shared)
+        ui.onNodeWithContentDescription("分享到共读").performClick()
+        ui.onNodeWithContentDescription("含剧透").performClick()
+        shot("share-thought")
+        ui.onNodeWithText("保存并分享").performClick()
+        assertTrue(shared)
+    }
+
+    @Test fun peerThoughtIsVisibleWithoutRoundId() {
+        val book = editorialBooks(ui.activity).first()
+        val round = com.readingtogether.reader.data.CoReadRound("r", book.id, 1, "春读", "林", "林", "ACTIVE", 1)
+        val peer = com.readingtogether.reader.data.CoReadAnnotation("n", book.id, "peer", "林", "林",
+            0xff886644L, 0, "序", 0, 2, "春日", "这段让我想到故乡")
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                CoReadRoundDetailDrawer(true, book, listOf(round), round.id, listOf(peer), emptyList(),
+                    {}, {}, {}, {}, {}, {})
+            }
+        }
+        ui.onNodeWithText("想法").performClick()
+        ui.onNodeWithText(peer.thoughtText).assertIsDisplayed()
+        ui.onNodeWithText("还没有共读想法").assertDoesNotExist()
+        shot("peer-thought")
+    }
+
     @Test fun pdfAnnotationOffersNoteOnlyAndWholeMarkDeletion() {
         var deleted = false
         var saved: String? = null

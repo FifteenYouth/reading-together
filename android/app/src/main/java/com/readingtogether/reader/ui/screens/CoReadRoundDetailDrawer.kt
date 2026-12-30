@@ -62,12 +62,11 @@ fun CoReadRoundDetailDrawer(
                 if (p.isMe && round.isActive) p.copy(progress = maxOf(p.progress, b.progress)) else p
             }.sortedWith(compareByDescending<com.readingtogether.reader.data.CoReadRoundParticipant> { it.progress }.thenByDescending { it.isMe })
         }
-        val notes = remember(coReadAnnotations, round.id) {
-            coReadAnnotations.filter { it.roundId == round.id }
+        val notes = remember(coReadAnnotations, b.id, round.id) {
+            coReadAnnotations.filter { it.bookId == b.id && (it.roundId == null || it.roundId == round.id) }
         }
-        val unassigned = remember(coReadAnnotations) { coReadAnnotations.filter { it.roundId == null } }
-        val overlapIds = remember(notes, unassigned, personalAnnotations) {
-            (notes + unassigned).filter { cr -> personalAnnotations.any { mine ->
+        val overlapIds = remember(notes, personalAnnotations) {
+            notes.filter { cr -> personalAnnotations.any { mine ->
                 mine.isAnchored && cr.chapterIndex == mine.chapterIndex && rangesOverlap(cr.startOffset, cr.endOffset, mine.startOffset, mine.endOffset)
             } }.mapTo(mutableSetOf()) { it.id }
         }
@@ -76,7 +75,6 @@ fun CoReadRoundDetailDrawer(
         val area = if (round.isActive) "进行中" else "已结束"
         var tab by rememberSaveable(round.id) { mutableIntStateOf(0) }
         var chooseRound by remember { mutableStateOf(false) }
-        var showUnassigned by rememberSaveable(round.id) { mutableStateOf(false) }
         var confirmFinish by remember(round.id) { mutableStateOf(false) }
         val read: (Int) -> Unit = { chapter -> onDismiss(); onStartRead(chapter.coerceAtLeast(0)) }
 
@@ -170,24 +168,12 @@ fun CoReadRoundDetailDrawer(
                             }
                         }
                         else -> {
-                            item { AccountTitle("共读想法", "本轮可见 ${notes.size} 条记录") }
+                            item { AccountTitle("共读想法", "含全书共享，共 ${notes.size} 条记录") }
                             if (notes.isEmpty()) item {
                                 AccountGroup { AccountRow("还没有共读想法", "在阅读页划线，选择将想法分享到共读。") }
                             }
                             else items(notes, key = { it.id }) { note ->
                                 RoundNote(note, note.id in overlapIds, shortDate.format(Date(note.createdAt))) { read(note.chapterIndex) }
-                            }
-                            if (unassigned.isNotEmpty()) {
-                                item("older-records") {
-                                    AccountGroup {
-                                        AccountRow("未关联轮次的想法", "${unassigned.size} 条早期记录，不计入本轮。", { showUnassigned = !showUnassigned }) {
-                                            AccountCaption(if (showUnassigned) "收起" else "查看")
-                                        }
-                                    }
-                                }
-                                if (showUnassigned) items(unassigned, key = { "older-" + it.id }) { note ->
-                                    RoundNote(note, note.id in overlapIds, shortDate.format(Date(note.createdAt))) { read(note.chapterIndex) }
-                                }
                             }
                         }
                     }

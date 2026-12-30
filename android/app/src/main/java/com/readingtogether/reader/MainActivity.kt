@@ -788,7 +788,10 @@ private fun DengyeApp(
                     onToggleShelf = { viewModel.toggleBookInShelf(book.id) },
                     onToggleHideBook = { viewModel.toggleHideBook(book.id) },
                     onOpenStartCoRead = { viewModel.setShowStartCoReadSheet(true) },
-                    onOpenRoundDetail = { rid -> selectedCoReadRoundId = rid },
+                    onOpenRoundDetail = { rid ->
+                        selectedCoReadRoundId = rid
+                        viewModel.refreshCoRead(book.id)
+                    },
                     onJoinCoReadRound = viewModel::joinCoReadRound,
                     onSyncWeRead = { viewModel.syncWeReadFromDetail(book.id) },
                     onOpenWeReadImport = { viewModel.openWeReadRecordImport(book.id) },
@@ -1146,6 +1149,12 @@ private fun DengyeApp(
                     bookBookmarks = state.activeBookBookmarks.filter { it.bookId == book.id },
                     coReadAnnotations = state.activeBookCoReadAnnotations.filter { it.bookId == book.id },
                     initialCoReadEnabled = state.defaultCoreadOn,
+                    onRefreshCoRead = { viewModel.refreshCoRead(book.id) },
+                    coReadUserId = state.currentUserId,
+                    onWithdrawThought = { viewModel.withdrawThought(book.id, it) },
+                    onShareThought = if (book.isRemoteBook && !book.isPrivateImport && book.id !in state.hiddenBookIds &&
+                        state.isCloudSignedIn && state.readingOwnerKey != null && state.readingOwnerKey == state.cloudShelfOwnerKey
+                    ) viewModel::shareThought else null,
                     bookStatSummary = if (state.bookStatsReadyFor(book)) state.activeBookStatSummary else com.readingtogether.reader.data.BookReadingStatSummary(),
                     onRefreshBookStats = { viewModel.refreshBookStats(book.id) },
                     onPickCustomBackground = { pickCustomBgLauncher.launch(arrayOf("image/*")) },
