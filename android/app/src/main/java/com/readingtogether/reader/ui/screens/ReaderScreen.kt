@@ -276,6 +276,10 @@ fun ReaderScreen(
     bookBookmarks: List<BookBookmark>,
     coReadAnnotations: List<CoReadAnnotation> = emptyList(),
     initialCoReadEnabled: Boolean = true,
+    coReadUserId: String = "",
+    onWithdrawThought: (String) -> Unit = {},
+    onShareThought: ((BookAnnotation, Boolean) -> Unit)? = null,
+    onRefreshCoRead: () -> Unit = {},
     bookStatSummary: BookReadingStatSummary = BookReadingStatSummary(),
     onRefreshBookStats: () -> Unit = {},
     onPickCustomBackground: () -> Unit = {},
@@ -2282,6 +2286,7 @@ fun ReaderScreen(
                     onBack = onBack,
                     onToggleCoRead = {
                         coReadEnabled = !coReadEnabled
+                        if (coReadEnabled) onRefreshCoRead()
                         onShowToast(if (coReadEnabled) "已开启书内共读层" else "已切至纯净独读")
                     },
                     onOpenSearch = { showChrome = false; showSearchSheet = true },
@@ -2317,7 +2322,7 @@ fun ReaderScreen(
                             jumpToLocation(position.chapterIndex, position.charOffset, keepChrome = true)
                         }
                     },
-                    onOpenToc = { showLibraryDrawer = true },
+                    onOpenToc = { showLibraryDrawer = true; onRefreshCoRead() },
                     onOpenStats = { onRefreshBookStats(); openPanel(ReaderPanel.Stats) },
                     onOpenAppearance = { openPanel(ReaderPanel.Appearance) },
                     onOpenLayout = { openPanel(ReaderPanel.Layout) },
@@ -2396,6 +2401,7 @@ fun ReaderScreen(
                     hazeState = readerHazeState,
                     onToggleCoRead = {
                         coReadEnabled = !coReadEnabled
+                        if (coReadEnabled) onRefreshCoRead()
                         onShowToast(if (coReadEnabled) "已开启书内共读层" else "已切至纯净独读")
                     },
                     onSelectChapter = { idx -> jumpToLocation(idx, 0) },
@@ -2430,6 +2436,32 @@ fun ReaderScreen(
 
             // ===== 全新文艺毛玻璃写想法面板 =====
             noteComposer?.let { draft ->
+                fun saveThought(noteText: String, color: HighlightColor, style: HighlightStyle, spoiler: Boolean?) {
+                    val chosenStyle = style.takeIf { it != draft.style }
+                    val chosenColor = color.takeIf { it != draft.color }
+                    if (chosenStyle != null) lastHighlightStyle = chosenStyle
+                    if (chosenColor != null) lastHighlightColor = chosenColor
+                    if (chosenStyle != null || chosenColor != null) onHighlightChoice(chosenStyle, chosenColor)
+                    val mark = BookAnnotation(
+                        id = draft.existingId ?: "ann_${System.currentTimeMillis()}",
+                        bookId = doc.bookId,
+                        chapterIndex = draft.chapterIndex,
+                        chapterTitle = draft.chapterTitle,
+                        startOffset = draft.startOffset,
+                        endOffset = draft.endOffset,
+                        quoteText = draft.quoteText,
+                        noteText = noteText,
+                        style = style,
+                        color = color,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    onUpsertAnnotation(mark)
+                    noteComposer = null
+                    if (spoiler != null) {
+                        coReadEnabled = true
+                        onShareThought?.invoke(mark, spoiler)
+                    } else onShowToast(if (noteText.isNotBlank()) "想法已保存" else "已保存划线")
+                }
                 NoteComposerSheet(
                     quoteText = draft.quoteText,
                     chapterTitle = draft.chapterTitle,
@@ -2440,30 +2472,10 @@ fun ReaderScreen(
                     paper = paper,
                     hazeState = readerHazeState,
                     onDismiss = { noteComposer = null },
-                    onSave = { noteText, color, style ->
-                        val chosenStyle = style.takeIf { it != draft.style }
-                        val chosenColor = color.takeIf { it != draft.color }
-                        if (chosenStyle != null) lastHighlightStyle = chosenStyle
-                        if (chosenColor != null) lastHighlightColor = chosenColor
-                        if (chosenStyle != null || chosenColor != null) onHighlightChoice(chosenStyle, chosenColor)
-                        onUpsertAnnotation(
-                            BookAnnotation(
-                                id = draft.existingId ?: "ann_${System.currentTimeMillis()}",
-                                bookId = doc.bookId,
-                                chapterIndex = draft.chapterIndex,
-                                chapterTitle = draft.chapterTitle,
-                                startOffset = draft.startOffset,
-                                endOffset = draft.endOffset,
-                                quoteText = draft.quoteText,
-                                noteText = noteText,
-                                style = style,
-                                color = color,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                        )
-                        noteComposer = null
-                        onShowToast(if (noteText.isNotBlank()) "想法已保存" else "已保存划线")
-                    }
+                    onShare = if (onShareThought != null && draft.quoteText.isNotBlank()) {
+                        { text, color, style, spoiler -> saveThought(text, color, style, spoiler) }
+                    } else null,
+                    onSave = { text, color, style -> saveThought(text, color, style, null) }
                 )
             }
 
@@ -2497,7 +2509,10 @@ fun ReaderScreen(
                         onShowToast("已标记同一句 · 心有灵犀")
                     },
                     onSendReply = { content -> onAddCoReadReply(cr.id, content) },
-                    onDeleteReply = { replyId -> onDeleteCoReadReply(replyId) }
+                    onDeleteReply = { replyId -> onDeleteCoReadReply(replyId) },
+                    onWithdraw = if (onShareThought != null && coReadUserId.isNotBlank() && cr.authorId == coReadUserId) {
+                        { onWithdrawThought(cr.id) }
+                    } else null
                 )
             }
 

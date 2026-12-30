@@ -277,12 +277,16 @@ fun NoteComposerSheet(
     hazeState: HazeState,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onShare: ((String, HighlightColor, HighlightStyle, Boolean) -> Unit)? = null,
     onSave: (noteText: String, color: HighlightColor, style: HighlightStyle) -> Unit
 ) {
     var note by rememberSaveable(quoteText, initialNote) { mutableStateOf(initialNote) }
     var color by rememberSaveable(initialColor) { mutableStateOf(initialColor) }
     var style by rememberSaveable(initialStyle) { mutableStateOf(initialStyle) }
     val focus = remember { FocusRequester() }
+    var share by remember(quoteText, initialNote) { mutableStateOf(false) }
+    var spoiler by remember(quoteText, initialNote) { mutableStateOf(false) }
+    val publishing = share && onShare != null && note.isNotBlank()
     var confirmDelete by remember(quoteText) { mutableStateOf(false) }
     val title = if (isEditingExisting && initialNote.isNotBlank()) "编辑想法" else "写想法"
     LaunchedEffect(quoteText) { if (!isEditingExisting || onDelete == null) focus.requestFocus() }
@@ -299,7 +303,10 @@ fun NoteComposerSheet(
                     confirmDelete = true
                 })
             }
-            ReaderTextAction("保存", paper, { onSave(note.trim(), color, style) }, !confirmDelete)
+            ReaderTextAction(if (publishing) "保存并分享" else "保存", paper, {
+                if (publishing) onShare?.invoke(note.trim(), color, style, spoiler)
+                else onSave(note.trim(), color, style)
+            }, !confirmDelete)
         }
         HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
@@ -326,6 +333,22 @@ fun NoteComposerSheet(
                         field()
                     }
                 })
+            if (onShare != null && !confirmDelete) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("分享到共读", color = paper.textColor, fontSize = 15.sp)
+                        Text(if (share) "本书书友可见摘录和想法，独立于个人笔记" else "仅保存为个人笔记",
+                            color = paper.mutedColor, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
+                    MacSwitch(checked = share, onCheckedChange = { share = !share },
+                        modifier = Modifier.semantics { contentDescription = "分享到共读" })
+                }
+                if (share) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("含剧透，默认折叠", Modifier.weight(1f), color = paper.textColor, fontSize = 14.sp)
+                    MacSwitch(checked = spoiler, onCheckedChange = { spoiler = !spoiler },
+                        modifier = Modifier.semantics { contentDescription = "含剧透" })
+                }
+            }
             Text("${note.length} 字", color = paper.mutedColor, fontSize = 12.sp)
             HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
             HighlightPalette(color, style, paper, { color = it }, { style = it })
@@ -447,8 +470,10 @@ fun CoReadDiscussionSheet(
     onDismiss: () -> Unit,
     onHighlightSameSentence: () -> Unit,
     onSendReply: (String) -> Unit,
-    onDeleteReply: (String) -> Unit
+    onDeleteReply: (String) -> Unit,
+    onWithdraw: (() -> Unit)? = null
 ) {
+    var confirming by remember(annotation.id) { mutableStateOf(false) }
     var replyText by rememberSaveable(annotation.id) { mutableStateOf("") }
     var revealed by rememberSaveable(annotation.id) { mutableStateOf(false) }
     val authorTint = Color(annotation.authorColorArgb)
@@ -478,6 +503,15 @@ fun CoReadDiscussionSheet(
                 }
             } else {
                 Text(annotation.thoughtText, color = paper.textColor, fontSize = 16.sp, lineHeight = 25.sp)
+            }
+            if (onWithdraw != null) {
+                if (confirming) {
+                    Text("撤回将删除这条分享及全部回复，个人笔记保留。", color = paper.textColor, fontSize = 14.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        ReaderTextAction("取消", paper, { confirming = false })
+                        ReaderTextAction("确认撤回", paper, { confirming = false; onWithdraw() })
+                    }
+                } else ReaderTextAction("撤回分享", paper, { confirming = true })
             }
             if (annotation.replies.isNotEmpty()) {
                 HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
@@ -726,7 +760,7 @@ fun ReaderLibraryDrawer(
 
                     if (coReadAnnotations.isEmpty()) {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-                            Text("本书暂无书友共读想法，可在书籍详情页开启共读", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
+                            Text("暂无共读想法。选中文字，写想法时打开「分享到共读」。", color = paper.mutedColor, fontSize = 13.sp, fontFamily = VresoSans)
                         }
                     } else {
                         val gold = if (paper.isDark) Color(0xFFE5A44D) else Color(0xFFC48618)

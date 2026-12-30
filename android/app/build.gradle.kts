@@ -51,8 +51,8 @@ android {
         minSdk = 26
         targetSdk = 35
         manifestPlaceholders["appLabel"] = "@string/app_name"
-        versionCode = 18
-        versionName = "0.2.15"
+        versionCode = 19
+        versionName = "0.2.16"
         buildConfigField("boolean", "PREVIEW_UPDATE_CHANNEL", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
