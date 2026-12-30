@@ -2,6 +2,8 @@ package com.readingtogether.reader.reader
 
 import com.readingtogether.reader.data.AnnotationRepository
 import com.readingtogether.reader.data.BookAnnotation
+import com.readingtogether.reader.data.HighlightPreferences
+import com.readingtogether.reader.data.HighlightStyle
 import com.readingtogether.reader.data.WeReadBookmarkItem
 import com.readingtogether.reader.data.WeReadThoughtItem
 import com.readingtogether.reader.reader.engine.PageLayoutEngine
@@ -61,7 +63,8 @@ class WeReadAnchoringNativeTest {
             val unmatched = WeReadBookmarkItem("underline-unmatched", 47L, "其他版本章节",
                 "夜空中陌生的蓝色火花和远方的港口", "200-220", time + 3000)
             val summary = WeReadAnchoringEngine.anchorNotesToDocument(localId, doc,
-                listOf(bookmark, unmatched), listOf(attached, noOriginal))
+                listOf(bookmark, unmatched), listOf(attached, noOriginal), HighlightPreferences(HighlightStyle.MARKER))
+            assertTrue(summary.annotations.all { it.style == HighlightStyle.MARKER })
             assertEquals(1, summary.anchoredCount)
             assertEquals(2, summary.unmatchedCount)
             assertEquals(3, summary.annotations.size)

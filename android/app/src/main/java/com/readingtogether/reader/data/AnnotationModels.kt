@@ -32,6 +32,13 @@ enum class HighlightColor(
     }
 }
 
+/** Device-local choices. Until a color is chosen, keep each source's original tint. */
+@Immutable
+data class HighlightPreferences(
+    val style: HighlightStyle = HighlightStyle.WAVE,
+    val color: HighlightColor? = null
+)
+
 @Immutable
 data class BookAnnotation(
     val id: String,

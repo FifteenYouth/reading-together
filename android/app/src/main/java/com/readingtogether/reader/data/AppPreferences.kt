@@ -48,6 +48,7 @@ data class StoredPrefs(
     val readerParagraphSpacingDp: Float = 8f,
     val readerHorizontalMarginDp: Float = 24f,
     val readerVerticalMarginDp: Float = 14f,
+    val highlightPreferences: HighlightPreferences = HighlightPreferences(),
     val readerFontKey: String = "serif",
     val readerTitleFontKey: String = ReaderFont.SERIF.key,
     val readerTitleFontPath: String? = null,
@@ -243,6 +244,8 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val READER_V_MARGIN = floatPreferencesKey("reader_v_margin_dp")
         val TITLE_FONT = stringPreferencesKey("reader_title_font")
         val TITLE_FONT_PATH = stringPreferencesKey("reader_title_font_path")
+        val HIGHLIGHT_STYLE = stringPreferencesKey("reader_highlight_style")
+        val HIGHLIGHT_COLOR = stringPreferencesKey("reader_highlight_color")
         val READER_FONT_KEY = stringPreferencesKey("reader_font_key")
         val READER_QUOTE_FONT_KEY = stringPreferencesKey("reader_quote_font_key")
         val READER_IMPORTED_FONTS = stringPreferencesKey("reader_imported_fonts")
@@ -335,6 +338,10 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             readerVerticalMarginDp = (p[Keys.READER_V_MARGIN] ?: 14f).coerceIn(8f, 64f),
             readerTitleFontKey = p[Keys.TITLE_FONT] ?: ReaderFont.SERIF.key,
             readerTitleFontPath = p[Keys.TITLE_FONT_PATH],
+            highlightPreferences = HighlightPreferences(
+                HighlightStyle.fromKey(p[Keys.HIGHLIGHT_STYLE]),
+                p[Keys.HIGHLIGHT_COLOR]?.let { HighlightColor.fromKey(it) }
+            ),
             readerFontKey = p[Keys.READER_FONT_KEY] ?: "serif",
             readerQuoteFontKey = p[Keys.READER_QUOTE_FONT_KEY] ?: "kai",
             readerCustomFontPath = p[Keys.READER_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() },
@@ -463,6 +470,14 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         dataStore.edit {
             it[Keys.IS_SUPER_ADMIN] = value
             it[Keys.IS_ADMIN] = value || (it[Keys.IS_ADMIN] ?: false)
+        }
+    }
+
+    suspend fun saveHighlightPreferences(value: HighlightPreferences) {
+        dataStore.edit {
+            it[Keys.HIGHLIGHT_STYLE] = value.style.key
+            if (value.color == null) it.remove(Keys.HIGHLIGHT_COLOR)
+            else it[Keys.HIGHLIGHT_COLOR] = value.color.key
         }
     }
 

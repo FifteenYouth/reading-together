@@ -125,6 +125,7 @@ import com.readingtogether.reader.data.BookReadingStatSummary
 import com.readingtogether.reader.data.CoReadAnnotation
 import com.readingtogether.reader.data.HighlightColor
 import com.readingtogether.reader.data.HighlightStyle
+import com.readingtogether.reader.data.HighlightPreferences
 import com.readingtogether.reader.data.rangesOverlap
 import com.readingtogether.reader.data.readingDateKey
 import com.readingtogether.reader.reader.engine.AnnotationCanvasDrawer
@@ -296,7 +297,9 @@ fun ReaderScreen(
     appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     onSelectAppThemeMode: (AppThemeMode) -> Unit = {},
     onRecordReadingSecondsByDate: ((seconds: Int, dateKey: String) -> Unit)? = null,
-    trackReadingTime: Boolean = true
+    trackReadingTime: Boolean = true,
+    highlightPreferences: HighlightPreferences = HighlightPreferences(),
+    onHighlightChoice: (HighlightStyle?, HighlightColor?) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -411,12 +414,19 @@ fun ReaderScreen(
     var activeFootnote by remember { mutableStateOf<ActiveFootnoteState?>(null) }
     var activeSelection by remember { mutableStateOf<ActiveSelectionState?>(null) }
     var noteComposer by remember { mutableStateOf<NoteComposerState?>(null) }
-    var lastHighlightColor by remember { mutableStateOf(HighlightColor.LAMP) }
-    var lastHighlightStyle by remember { mutableStateOf(HighlightStyle.WAVE) }
+    var lastHighlightColor by remember(highlightPreferences.color) { mutableStateOf(highlightPreferences.color ?: HighlightColor.LAMP) }
+    var lastHighlightStyle by remember(highlightPreferences.style) { mutableStateOf(highlightPreferences.style) }
     var dismissedWeReadHint by remember(book.id) { mutableStateOf(false) }
     var coReadEnabled by remember(book.id) { mutableStateOf(!book.isPrivateImport && initialCoReadEnabled) }
     var activeCoReadDiscussionId by remember { mutableStateOf<String?>(null) }
     var lightboxImage by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
+    val imageCache = remember(book.id) { linkedMapOf<String, Bitmap>() }
+    fun openPlate(page: LaidOutPage): Boolean {
+        val art = page.plate ?: return false
+        val bitmap = imageCache[art.path] ?: return false
+        lightboxImage = bitmap to page.chapterTitle
+        return true
+    }
 
     // Rendering failure should never turn a readable document into an application crash.
     // Restrict the fallback to this reader instance; the saved preference remains unchanged.
@@ -448,7 +458,6 @@ fun ReaderScreen(
     }
 
     val sourcePath = document?.effectiveSourcePath
-    val imageCache = remember(book.id) { linkedMapOf<String, Bitmap>() }
     var imageRefreshTick by remember { mutableIntStateOf(0) }
 
     Box(modifier = Modifier.fillMaxSize().background(paper.bgColor)) {
@@ -818,10 +827,10 @@ fun ReaderScreen(
                 return null
             }
 
-            LaunchedEffect(currentPage, sourcePath) {
-                if (currentPage == null || currentPage.images.isEmpty()) return@LaunchedEffect
-                var loadedAny = false
-                for (img in currentPage.images) {
+            LaunchedEffect(currentPage, nextPage, prevPage, sourcePath) {
+                if (currentPage == null) return@LaunchedEffect
+                val nearby = listOfNotNull(currentPage, nextPage, prevPage).flatMap { it.images }
+                for (img in nearby.distinctBy { it.zipEntryPath }) {
                     val cached = imageCache.remove(img.zipEntryPath)
                     if (cached != null) imageCache[img.zipEntryPath] = cached
                     else {
@@ -829,18 +838,18 @@ fun ReaderScreen(
                             sourceFilePath = sourcePath,
                             entryPath = img.zipEntryPath,
                             localFilePath = img.localFilePath,
-                            maxWidthPx = contentWidthPx.roundToInt()
+                            maxWidthPx = fullWidthPx.roundToInt()
                         )
                         if (bmp != null) {
                             imageCache[img.zipEntryPath] = bmp
-                            loadedAny = true
+                            imageRefreshTick++
                         }
                     }
                 }
                 val protectedImages = listOfNotNull(currentPage, prevPage, nextPage)
                     .flatMap { it.images }.mapTo(hashSetOf()) { it.zipEntryPath }
                 val trimmed = trimReaderImageCache(imageCache, protectedImages)
-                if (loadedAny || trimmed) imageRefreshTick++
+                if (trimmed) imageRefreshTick++
             }
 
             val currentPct = logicalPercent(safeChapterIdx,
@@ -1165,6 +1174,7 @@ fun ReaderScreen(
                                         0 -> {
                                             // ===== 长按：只选中指尖起点的字，不抬手自由左右/上下划选！=====
                                             val pg = latestCurPage ?: return@awaitEachGesture
+                                            if (openPlate(pg)) return@awaitEachGesture
                                             val anchorHit = PageLayoutEngine.hitTestChar(pg, downPos.x, downPos.y - pageOffsetY)
                                                 ?: return@awaitEachGesture
                                             val anchorOff = anchorHit.charOffset
@@ -1428,7 +1438,7 @@ fun ReaderScreen(
                                     }
                                     else -> {
                                         nc.drawBitmap(cb, 0f, 0f, null)
-                                        PageSheetRenderer.drawLiveMetadata(nc, size.width, size.height, topMetaPx,
+                                        if (currentPage?.plate == null) PageSheetRenderer.drawLiveMetadata(nc, size.width, size.height, topMetaPx,
                                             bottomMetaPx, hPadPx, clockText, batteryState.value,
                                             typography, density.density, scaledD)
                                     }
@@ -1452,18 +1462,19 @@ fun ReaderScreen(
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             ReaderBackgroundDrawer.drawBackground(drawContext.canvas.nativeCanvas, size.width, size.height, typography, customBgBitmap, density.density)
                         }
+                        val illustrated = currentPage?.plate != null
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (typography.showHeader) {
+                            if (typography.showHeader && !illustrated) {
                                 ReaderMetaTopRow(curChapter.title, doc.title, clockText, batteryState, typography, topMetaDp)
                             }
                             LazyColumn(
                             state = listState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             userScrollEnabled = activeSelection == null,
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp)
+                            contentPadding = if (illustrated) PaddingValues(0.dp) else PaddingValues(top = 6.dp, bottom = 28.dp)
                         ) {
                             itemsIndexed(curPages, key = { idx, _ -> "${safeChapterIdx}_$idx" }) { _, pg ->
-                                val heightDp = with(density) { (pg.usedHeightPx + 18f * density.density).toDp() }
+                                val heightDp = with(density) { if (pg.plate != null) fullHeightPx.toDp() else (pg.usedHeightPx + 18f * density.density).toDp() }
                                 var sweepAnchor by remember { mutableIntStateOf(0) }
                                 var sweepLast by remember { mutableIntStateOf(0) }
                                 var sweepAnchorEnd by remember { mutableIntStateOf(0) }
@@ -1517,6 +1528,7 @@ fun ReaderScreen(
                                         .pointerInput(pg.chapterIndex, pg.pageIndexInChapter) {
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = { start ->
+                                                    if (openPlate(pg)) return@detectDragGesturesAfterLongPress
                                                     val hit = PageLayoutEngine.hitTestChar(pg, start.x, start.y - topStagePadPx) ?: return@detectDragGesturesAfterLongPress
                                                     sweepAnchor = hit.charOffset
                                                     sweepLast = hit.charOffset
@@ -1569,7 +1581,7 @@ fun ReaderScreen(
                                 }
                             }
                         }
-                        if (typography.showFooter && currentPage != null) {
+                        if (typography.showFooter && currentPage != null && !illustrated) {
                             ReaderMetaBottomRow(currentPct, formatPageLabel(currentPage), clockText, batteryState, curChapter.title, typography, bottomMetaDp)
                         }
                     }
@@ -1630,6 +1642,7 @@ fun ReaderScreen(
                                     when (earlyResult ?: 0) {
                                         0 -> {
                                             val pg = latestCurPage ?: return@awaitEachGesture
+                                            if (openPlate(pg)) return@awaitEachGesture
                                             val anchorHit = PageLayoutEngine.hitTestChar(pg, downPos.x, downPos.y - pageOffsetY) ?: return@awaitEachGesture
                                             val anchorOff = anchorHit.charOffset
                                             var lastOff = anchorOff
@@ -2081,6 +2094,7 @@ fun ReaderScreen(
                         hazeState = readerHazeState,
                         onColorChange = { hc ->
                             lastHighlightColor = hc
+                            onHighlightChoice(null, hc)
                             val nextSel = sel.copy(color = hc)
                             activeSelection = nextSel
                             if (nextSel.existingAnnotationId != null) {
@@ -2104,6 +2118,7 @@ fun ReaderScreen(
                         },
                         onStyleChange = { st ->
                             lastHighlightStyle = st
+                            onHighlightChoice(st, null)
                             val nextSel = sel.copy(style = st)
                             activeSelection = nextSel
                             if (nextSel.existingAnnotationId != null) {
@@ -2426,8 +2441,11 @@ fun ReaderScreen(
                     hazeState = readerHazeState,
                     onDismiss = { noteComposer = null },
                     onSave = { noteText, color, style ->
-                        lastHighlightColor = color
-                        lastHighlightStyle = style
+                        val chosenStyle = style.takeIf { it != draft.style }
+                        val chosenColor = color.takeIf { it != draft.color }
+                        if (chosenStyle != null) lastHighlightStyle = chosenStyle
+                        if (chosenColor != null) lastHighlightColor = chosenColor
+                        if (chosenStyle != null || chosenColor != null) onHighlightChoice(chosenStyle, chosenColor)
                         onUpsertAnnotation(
                             BookAnnotation(
                                 id = draft.existingId ?: "ann_${System.currentTimeMillis()}",
@@ -2473,7 +2491,7 @@ fun ReaderScreen(
                                 endOffset = cr.endOffset,
                                 quoteText = cr.quoteText,
                                 style = lastHighlightStyle,
-                                color = HighlightColor.LAMP
+                                color = lastHighlightColor
                             )
                         )
                         onShowToast("已标记同一句 · 心有灵犀")
@@ -2531,6 +2549,11 @@ private fun FullVectorPageSheet(
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             ReaderBackgroundDrawer.drawBackground(drawContext.canvas.nativeCanvas, size.width, size.height, typography, customBgBitmap, density.density)
+        }
+        if (page.plate != null) {
+            ReaderPageCanvas(page, typography, imageCache, imageRefreshTick, chapterAnnotations, chapterCoReadAnnotations,
+                coReadEnabled, 0f, Modifier.fillMaxSize())
+            return@Box
         }
         Column(modifier = Modifier.fillMaxSize()) {
             if (typography.showHeader) {
@@ -2693,6 +2716,11 @@ private fun ReaderPageCanvas(
 
         val nc = drawContext.canvas.nativeCanvas
         nc.save()
+        if (page.plate != null) {
+            PageSheetRenderer.drawPlate(nc, size.width, size.height, page, imageCache, titlePaint.typeface)
+            nc.restore()
+            return@Canvas
+        }
         nc.translate(0f, topOffsetPx)
 
         AnnotationCanvasDrawer.drawHighlightsBackground(nc, page, chapterAnnotations, paper, density.density, chapterCoReadAnnotations, coReadEnabled)

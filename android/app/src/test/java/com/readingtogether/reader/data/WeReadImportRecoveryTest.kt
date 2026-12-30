@@ -1,5 +1,6 @@
 package com.readingtogether.reader.data
 
+import kotlinx.coroutines.flow.first
 import android.app.Application
 import android.net.Uri
 import android.os.Looper
@@ -147,6 +148,17 @@ class WeReadImportRecoveryTest {
             runBlocking { repo.upsertAnnotation(BookAnnotation("preserved-idea",book.id,-1,"边注",-1,-1,"","旧想法",source="WEREAD")) }
             val model = ReaderViewModel(app).also { vm = it }
             until("Local book and connection ready") { model.uiState.value.isWeReadConnected && model.uiState.value.books.any { it.id == book.id } }
+            model.setHighlightPreferences(HighlightStyle.UNDERLINE, null)
+            model.setHighlightPreferences(HighlightStyle.MARKER, HighlightColor.CYAN)
+            until("Highlight preference is durable") {
+                runBlocking { prefs.prefsFlow.first().highlightPreferences } == HighlightPreferences(HighlightStyle.MARKER, HighlightColor.CYAN)
+            }
+            val restarted = ReaderViewModel(app)
+            try {
+                until("Default survives reopening") {
+                    restarted.uiState.value.highlightPreferences == HighlightPreferences(HighlightStyle.MARKER, HighlightColor.CYAN)
+                }
+            } finally { restarted.viewModelScope.cancel() }
             model.openDetail(book.id)
             model.syncWeReadFromDetail(book.id)
             until("Partial data commits despite unknown cumulative and failed review endpoint") {
@@ -157,6 +169,9 @@ class WeReadImportRecoveryTest {
             assertEquals(0L, model.uiState.value.profileStats.wereadSeconds)
             assertFalse("No fake lifetime row", runBlocking { repo.loadShelfBookTimes(setOf(book.id), emptySet(), null) }.containsKey(book.id))
             val notes = runBlocking { repo.getAnnotationsForBook(book.id) }
+            val fresh = notes.single { it.quoteText.contains("新的真实划线") }
+            assertEquals(HighlightStyle.MARKER, fresh.style)
+            assertEquals(HighlightColor.CYAN, fresh.color)
             assertTrue(notes.any { it.id == "preserved-idea" && it.noteText == "旧想法" })
             assertTrue(model.uiState.value.toastMessage?.contains("累计读时未知") == true)
             assertTrue(model.uiState.value.toastMessage?.contains("微信读书报告 2 条划线，本次仅取得 1 条") == true)

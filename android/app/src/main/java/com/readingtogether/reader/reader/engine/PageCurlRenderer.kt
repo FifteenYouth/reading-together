@@ -397,6 +397,54 @@ object ReaderBackgroundDrawer {
  * 一次性绘制到 Bitmap 中，让 120Hz 真 3D 贝塞尔仿真卷页动画零文本重绘、满帧丝滑。
  */
 object PageSheetRenderer {
+    /** Shared by the native page, scroll and page-curl paths. */
+    fun drawPlate(canvas: Canvas, width: Float, height: Float, page: LaidOutPage,
+                  images: Map<String, Bitmap>, titleType: Typeface) {
+        val plate = page.plate ?: return
+        val image = images[plate.path]
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (image == null) {
+            paint.color = android.graphics.Color.GRAY
+            paint.textSize = width / 22f
+            paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(page.chapterTitle, width / 2, height / 2, paint)
+            return
+        }
+        val sx = width / image.width
+        val sy = height / image.height
+        // Embedded text on a tall plate must remain visible on tablets and in landscape.
+        val fit = plate.fit || maxOf(sx, sy) > minOf(sx, sy) * 1.04f
+        val scale = if (fit) minOf(sx, sy) else maxOf(sx, sy)
+        val left = (width - image.width * scale) / 2f
+        val top = (height - image.height * scale) * plate.alignY
+        canvas.save()
+        canvas.clipRect(0f, 0f, width, height)
+        canvas.drawBitmap(image, null, RectF(left, top, left + image.width * scale, top + image.height * scale), paint)
+        paint.typeface = titleType
+        paint.textAlign = Paint.Align.CENTER
+        val unit = minOf(width / 21f, height / 25f)
+        val start = maxOf(0f, top) + minOf(image.width * scale * .65f, image.height * scale * .42f)
+        plate.columns.forEachIndexed { i, column ->
+            val end = minOf(height, top + image.height * scale)
+            paint.textSize = minOf(unit * (if (i == 0) 1.4f else .9f), (end - start) / (column.length + 1) / 1.25f)
+            paint.color = if (i == 0) 0xff19140e.toInt() else 0xffb50a02.toInt()
+            paint.setShadowLayer(unit * .12f, 0f, 0f, 0xbbffffff.toInt())
+            val x = minOf(width, left + image.width * scale) - unit * (1.4f + (plate.columns.lastIndex - i) * 1.6f)
+            column.forEachIndexed { j, char ->
+                val y = start + (j + 1) * paint.textSize * 1.25f
+                val ink = paint.color
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = paint.textSize * .075f
+                paint.color = 0xddffffff.toInt()
+                canvas.drawText(char.toString(), x, y, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = ink
+                canvas.drawText(char.toString(), x, y, paint)
+            }
+        }
+        canvas.restore()
+    }
+
 
     fun renderPageToBitmap(
         widthPx: Int,
@@ -483,6 +531,10 @@ object PageSheetRenderer {
         ReaderBackgroundDrawer.drawBackground(canvas, widthPx, heightPx, typography, customBgBitmap, density)
 
         val titleType = ReaderTypefaceProvider.titleTypeface(context, typography)
+        if (page.plate != null) {
+            drawPlate(canvas, widthPx, heightPx, page, imageCache, titleType)
+            return
+        }
         val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
         val quoteType by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, typography) }
 
