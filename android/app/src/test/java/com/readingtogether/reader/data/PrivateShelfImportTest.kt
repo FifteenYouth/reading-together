@@ -189,6 +189,56 @@ class PrivateShelfImportTest {
         runBlocking { prefs.clearAuthSession(); check(prefs.setServerBaseUrl("")) }
     }
 
+    @Test
+    @Config(sdk = [35])
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun importedFontsSurviveRestartAndDeleteIndependently() {
+        val prefs = signedOutPreferences()
+        val dir = File(app.filesDir, "dengye_fonts").apply { mkdirs() }
+        val old = File(dir, "custom_123.otf")
+        val source = File("src/main/assets/fonts/fandol_kai.otf")
+        source.copyTo(old, overwrite = true)
+        val legacy = StoredPrefs(readerCustomFontPath = old.path, readerCustomFontName = "旧字体")
+            .toReaderTypographyConfig()
+        assertEquals("旧字体", legacy.importedFonts[old.path])
+        runBlocking { prefs.saveReaderTypography(legacy) }
+        var vm = ReaderViewModel(app)
+        try {
+            until { vm.uiState.value.readerTypography.customFontPath == old.path }
+            vm.importCustomReaderFonts(listOf(
+                document(source, "甲.otf", "font/otf"),
+                document(File("src/main/assets/fonts/zhuque_fangsong.ttf"), "乙.ttf", "font/ttf"),
+                document(source, "无效.txt", "text/plain")
+            ))
+            until { vm.uiState.value.readerTypography.importedFonts.size == 3 && !vm.previewLocalWritesPending() }
+            vm.viewModelScope.cancel()
+            vm = ReaderViewModel(app)
+            until { vm.uiState.value.readerTypography.importedFonts.size == 3 }
+            // A real process restart releases validation-time font mappings.
+            // Windows blocks unlink while Robolectric still has the file mapped.
+            if (File.separatorChar == '\\') {
+                System.gc()
+                System.runFinalization()
+                System.gc()
+            }
+            val restored = vm.uiState.value.readerTypography
+            assertEquals("乙", restored.customFontName)
+            assertTrue(restored.importedFonts.keys.all { File(it).isFile })
+            vm.updateReaderTypography(restored.removeImportedFont(old.path))
+            until { !old.exists() }
+            val next = vm.uiState.value.readerTypography
+            assertEquals("乙", next.customFontName)
+            val selected = requireNotNull(next.customFontPath)
+            vm.updateReaderTypography(next.removeImportedFont(selected))
+            until { !vm.previewLocalWritesPending() && runBlocking { prefs.prefsFlow.first().readerCustomFontPath == null } }
+            assertFalse("File still exists: $selected dir=$dir", File(selected).exists())
+            val final = runBlocking { prefs.prefsFlow.first().toReaderTypographyConfig() }
+            assertNull(final.customFontPath)
+            assertEquals("甲", final.importedFonts.values.single())
+            assertTrue(source.exists())
+        } finally { vm.viewModelScope.cancel() }
+    }
+
     @Test fun hiddenImportRequiresUnlockEvenAfterRestartAndExternalReopen() {
         val prefs = signedOutPreferences()
         var vm = ReaderViewModel(app)
@@ -208,7 +258,10 @@ class PrivateShelfImportTest {
             until { vm.uiState.value.activeReaderBook?.id == book.id }
             vm.saveBookProgress(book.id, 0, 6, 40f)
             vm.recordReadingSeconds(book.id, 120)
-            vm.lockHiddenShelf()
+            vm.onShelfStopped(screenOff = true)
+            assertEquals(book.id, vm.uiState.value.activeReaderBookId)
+            assertEquals("hidden", vm.uiState.value.shelfFilter)
+            vm.onShelfStopped(screenOff = false)
             assertNull(vm.uiState.value.activeReaderBook)
             until { !vm.previewLocalWritesPending() }
             vm.viewModelScope.cancel()

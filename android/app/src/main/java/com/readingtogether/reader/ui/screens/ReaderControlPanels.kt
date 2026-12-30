@@ -331,9 +331,9 @@ fun ReaderAppearancePanel(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                ReaderFont.entries.filter { it != ReaderFont.CUSTOM || config.customFontPath != null }.forEach { rf ->
+                ReaderFont.entries.filterNot { it == ReaderFont.CUSTOM }.forEach { rf ->
                     val active = config.font == rf
-                    val label = if (rf == ReaderFont.CUSTOM) config.customFontName.ifBlank { "自定义" } else rf.label
+                    val label = rf.label
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(11.dp))
@@ -344,6 +344,40 @@ fun ReaderAppearancePanel(
                     ) {
                         Text(label, color = if (active) accent else paper.textColor, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     }
+                }
+            }
+            var pending by remember { mutableStateOf<String?>(null) }
+            config.importedFonts.forEach { (path, name) ->
+                val active = config.font == ReaderFont.CUSTOM && config.customFontPath == path
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
+                            .background(if (active) accent.copy(alpha = .12f) else Color.Transparent)
+                            .selectable(active, role = Role.RadioButton) { onChange(config.selectImportedFont(path)) }
+                            .heightIn(min = 44.dp).padding(12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(if (active) "✓  $name" else name,
+                            color = if (active) accent else paper.textColor, fontSize = 13.sp)
+                    }
+                    ReaderTextAction("删除", paper, { pending = path })
+                }
+                if (pending == path) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { pending = null },
+                        title = { Text("删除导入的字体？") },
+                        text = { Text("将移除「$name」的应用内副本，原文件保留。" +
+                            if (active) "正文将切换为${ReaderFont.SERIF.label}。" else "") },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = {
+                                pending = null
+                                onChange(config.removeImportedFont(path))
+                            }) { Text("确认删除") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { pending = null }) { Text("取消") }
+                        }
+                    )
                 }
             }
         }

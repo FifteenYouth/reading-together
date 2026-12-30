@@ -69,6 +69,25 @@ class ReaderSettingsInteractionTest {
         }
     }
 
+    @Test fun selectAndRemoveImportedFont() {
+        var config by mutableStateOf(ReaderTypographyConfig(importedFonts = mapOf("a" to "甲字体", "b" to "乙字体")))
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderAppearancePanel(config, null, HazeState(), { config = it }, {}, {}, {}, {}, {})
+            }
+        }
+        ui.onNodeWithText("甲字体").performScrollTo().performClick()
+        ui.onNodeWithText("乙字体").performScrollTo()
+        reviewFrame("imported-fonts")
+        assertEquals("a", config.customFontPath)
+        ui.onAllNodesWithText("删除")[0].performScrollTo().performClick()
+        ui.onNodeWithText("确认删除").performClick()
+        ui.runOnIdle {
+            assertEquals(mapOf("b" to "乙字体"), config.importedFonts)
+            assertEquals(ReaderTypographyConfig().font, config.font)
+        }
+    }
+
     @Test fun fontSizeStepButtonsCommitNewSizeImmediately() {
         var config by mutableStateOf(ReaderTypographyConfig(fontSizeSp = 18f))
         ui.setContent {

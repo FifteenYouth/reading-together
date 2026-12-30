@@ -52,6 +52,7 @@ data class StoredPrefs(
     val readerQuoteFontKey: String = "kai",
     val readerCustomFontPath: String? = null,
     val readerCustomFontName: String = "",
+    val readerImportedFonts: Map<String, String> = emptyMap(),
     val readerPaperKey: String = "paper",
     val readerLightPaperKey: String? = null,
     val readerDarkPaperKey: String? = null,
@@ -107,6 +108,11 @@ internal fun StoredPrefs.toReaderTypographyConfig(): ReaderTypographyConfig {
         quoteFont = QuoteFont.fromKey(readerQuoteFontKey),
         customFontPath = readerCustomFontPath,
         customFontName = readerCustomFontName,
+        importedFonts = buildMap {
+            putAll(readerImportedFonts)
+            // Older installations only remembered the last selected file.
+            readerCustomFontPath?.let { put(it, readerCustomFontName.ifBlank { "自定义" }) }
+        },
         paper = legacy,
         lightPaper = preferred(readerLightPaperKey, false),
         darkPaper = preferred(readerDarkPaperKey, true),
@@ -227,6 +233,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val READER_V_MARGIN = floatPreferencesKey("reader_v_margin_dp")
         val READER_FONT_KEY = stringPreferencesKey("reader_font_key")
         val READER_QUOTE_FONT_KEY = stringPreferencesKey("reader_quote_font_key")
+        val READER_IMPORTED_FONTS = stringPreferencesKey("reader_imported_fonts")
         val READER_CUSTOM_FONT_PATH = stringPreferencesKey("reader_custom_font_path")
         val READER_CUSTOM_FONT_NAME = stringPreferencesKey("reader_custom_font_name")
         val READER_PAPER_KEY = stringPreferencesKey("reader_paper_key")
@@ -318,6 +325,10 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             readerQuoteFontKey = p[Keys.READER_QUOTE_FONT_KEY] ?: "kai",
             readerCustomFontPath = p[Keys.READER_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() },
             readerCustomFontName = p[Keys.READER_CUSTOM_FONT_NAME].orEmpty(),
+            readerImportedFonts = runCatching {
+                val fonts = JSONObject(p[Keys.READER_IMPORTED_FONTS] ?: "{}")
+                fonts.keys().asSequence().associateWith { fonts.getString(it) }
+            }.getOrDefault(emptyMap()),
             readerPaperKey = p[Keys.READER_PAPER_KEY] ?: "paper",
             readerLightPaperKey = p[Keys.READER_LIGHT_PAPER],
             readerDarkPaperKey = p[Keys.READER_DARK_PAPER],
@@ -453,6 +464,7 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it[Keys.READER_QUOTE_FONT_KEY] = config.quoteFont.key
             if (config.customFontPath != null) it[Keys.READER_CUSTOM_FONT_PATH] = config.customFontPath else it.remove(Keys.READER_CUSTOM_FONT_PATH)
             it[Keys.READER_CUSTOM_FONT_NAME] = config.customFontName
+            it[Keys.READER_IMPORTED_FONTS] = JSONObject(config.importedFonts).toString()
             // Persist preferences, not the transient resolved device brightness.
             it[Keys.READER_PAPER_KEY] = config.paper.key
             it[Keys.READER_LIGHT_PAPER] = config.lightPaper.takeUnless { it.isDark }?.key ?: PaperTheme.PAPER.key

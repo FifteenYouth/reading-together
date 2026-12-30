@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
+import android.os.PowerManager
 import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
@@ -33,7 +34,7 @@ internal fun rememberShelfFilter(viewModel: ReaderViewModel, unlocked: Boolean):
         if (challenge != null && it.resultCode == Activity.RESULT_OK) viewModel.unlockHiddenShelf()
         challenge = null
     }
-    DisposableEffect(lifecycle) {
+    DisposableEffect(lifecycle, activity) {
         fun cancel() {
             val pending = challenge
             challenge = null
@@ -43,7 +44,8 @@ internal fun rememberShelfFilter(viewModel: ReaderViewModel, unlocked: Boolean):
             if (event == Lifecycle.Event.ON_STOP) {
                 // Legacy confirmation launches another Activity, which stops ours.
                 if (Build.VERSION.SDK_INT >= 29) cancel()
-                viewModel.lockHiddenShelf()
+                val asleep = activity?.getSystemService(PowerManager::class.java)?.isInteractive == false
+                viewModel.onShelfStopped(asleep)
             }
         }
         lifecycle.addObserver(observer)

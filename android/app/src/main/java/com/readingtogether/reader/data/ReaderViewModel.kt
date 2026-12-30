@@ -1442,8 +1442,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 readerTypographyWrites.withLock {
                     // A superseded queued write cannot overwrite a newer edit.
                     if (revision == readerTypographyRevision) {
+                        val removed = lastStoredReaderTypography.importedFonts.keys - saved.importedFonts.keys
                         prefs.saveReaderTypography(saved)
                         lastStoredReaderTypography = saved
+                        removed.forEach { bookRepository.deleteImportedFont(it) }
                     }
                 }
                 // Keep cloud backup roughly in step with local edits so a new
@@ -1479,22 +1481,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importCustomReaderFont(uri: Uri) {
+    fun importCustomReaderFonts(uris: List<Uri>) {
         showToast("正在导入自定义字体…")
         viewModelScope.launch {
-            bookRepository.importCustomFontFile(uri)
-                .onSuccess { (path, name) ->
-                    val next = _uiState.value.readerTypography.copy(
-                        font = ReaderFont.CUSTOM,
-                        customFontPath = path,
-                        customFontName = name
-                    )
-                    updateReaderTypography(next)
-                    showToast("已应用字体：$name")
-                }
-                .onFailure { err ->
-                    showToast("字体导入失败：${err.message ?: "请选择 .ttf/.otf 文件"}")
-                }
+            val selected = uris.distinct()
+            val added = selected.mapNotNull { bookRepository.importCustomFontFile(it).getOrNull() }
+            if (added.isEmpty()) {
+                showToast("导入失败，请选择有效的 TTF、OTF 或 TTC 字体")
+                return@launch
+            }
+            val current = _uiState.value.readerTypography
+            val next = current.copy(importedFonts = current.importedFonts + added)
+            updateReaderTypography(next.selectImportedFont(added.last().first))
+            val failed = selected.size - added.size
+            showToast(if (failed > 0) "已导入 ${added.size} 款字体，$failed 个文件失败"
+                else "已导入 ${added.size} 款字体")
         }
     }
 
@@ -2143,6 +2144,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             if (it.activeTab != AppTab.SHELF || it.activeReaderBookId != null || it.detailBookId != null) it
             else it.copy(shelfFilter = "hidden", isManagingShelf = false, selectedShelfBookIds = emptySet())
         }
+    }
+
+    internal fun onShelfStopped(screenOff: Boolean) {
+        val state = _uiState.value
+        // Keep this authenticated reader visit only through display sleep.
+        if (screenOff && state.activeReaderBookId in state.hiddenBookIds) return
+        lockHiddenShelf()
     }
 
     fun lockHiddenShelf() {

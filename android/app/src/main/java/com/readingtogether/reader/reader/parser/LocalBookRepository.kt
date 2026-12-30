@@ -724,16 +724,24 @@ class LocalBookRepository(private val context: Context) {
             }
             val fontsDir = File(context.filesDir, "dengye_fonts").apply { mkdirs() }
             val ext = lower.substringAfterLast('.', "ttf")
-            val dest = File(fontsDir, "custom_${System.currentTimeMillis()}.$ext")
-            copyUriToFile(uri, dest)
-            val verified = runCatching { android.graphics.Typeface.createFromFile(dest) }.getOrNull()
-            if (verified == null) {
+            val dest = File.createTempFile("custom_", ".$ext", fontsDir)
+            try {
+                copyUriToFile(uri, dest)
+                check(android.graphics.Typeface.Builder(dest).build() != null) { "无法加载该字体文件" }
+                dest.absolutePath to displayName.substringBeforeLast('.').ifBlank { "自定义" }
+            } catch (error: Exception) {
                 dest.delete()
-                throw IllegalStateException("无法加载该字体文件")
+                throw error
             }
-            fontsDir.listFiles()?.forEach { if (it.absolutePath != dest.absolutePath) it.delete() }
-            val cleanName = displayName.substringBeforeLast('.').take(12).ifBlank { "自定义" }
-            dest.absolutePath to cleanName
+        }
+    }
+
+    suspend fun deleteImportedFont(path: String) = withContext(Dispatchers.IO) {
+        val file = File(path)
+        val dir = File(context.filesDir, "dengye_fonts")
+        if (file.parentFile == dir && file.name.startsWith("custom_")) {
+            com.readingtogether.reader.reader.engine.ReaderTypefaceProvider.forgetCustomFont(path)
+            if (file.isFile) file.delete()
         }
     }
 
