@@ -48,6 +48,7 @@ data class ReaderUiState(
     val detailBookId: String? = null,
     val activeReaderBookId: String? = null,
     val activeReaderChapterIndex: Int? = null,
+    val activeReaderOffset: Int = 0,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val systemDark: Boolean = false,
     val accentLamp: AccentLamp = AccentLamp.MAPLE,
@@ -1441,7 +1442,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         return bookRepository.prepareReadableBook(book, downloader)
     }
 
-    fun openReader(bookId: String, chapterIndex: Int? = null) {
+    fun openReader(bookId: String, chapterIndex: Int? = null, charOffset: Int = 0) {
         val session = _uiState.value
         val book = session.books.firstOrNull { it.id == bookId } ?: return
         if (!session.canAccess(bookId) || session.preparingReaderBookId == bookId) return
@@ -1470,7 +1471,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             ) else existing
                         },
                         activeReaderBookId = bookId,
-                        activeReaderChapterIndex = chapterIndex
+                        activeReaderChapterIndex = chapterIndex, activeReaderOffset = charOffset
                     )
                 }
                 // The body is already validated; never let a failing index persist abort navigation.

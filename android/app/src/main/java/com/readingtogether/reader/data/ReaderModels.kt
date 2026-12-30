@@ -54,7 +54,8 @@ data class ChapterPreview(
     val noteCount: Int,
     val depth: Int = 0,
     val chapterIndex: Int = 0,
-    val isSectionOnly: Boolean = false
+    val isSectionOnly: Boolean = false,
+    val charOffset: Int = 0
 )
 
 data class MemberItem(

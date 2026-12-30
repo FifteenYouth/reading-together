@@ -560,6 +560,9 @@ fun ReaderLibraryDrawer(
     hazeState: HazeState,
     onToggleCoRead: () -> Unit,
     onSelectChapter: (Int) -> Unit,
+    onReadAt: (Int, Int) -> Unit = { index, _ -> onSelectChapter(index) },
+    currentOffset: Int = 0,
+    startWithOriginal: Boolean = false,
     onJumpToAnnotation: (BookAnnotation) -> Unit,
     onDeleteAnnotation: (String) -> Unit,
     onJumpToCoRead: (CoReadAnnotation) -> Unit,
@@ -619,14 +622,23 @@ fun ReaderLibraryDrawer(
             ReaderLibraryTabs(tabs, selectedIndex, paper) { tabIndex = it }
 
             when (activeTab) {
-                "目录" -> ReaderTocList(
-                    doc = doc,
-                    currentChapterIdx = currentChapterIdx,
-                    noteCountByChapter = noteCountByChapter,
-                    paper = paper,
-                    onSelectChapter = onSelectChapter,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+                "目录" -> {
+                    var original by remember(doc.bookId) { mutableStateOf(startWithOriginal) }
+                    if (doc.originalContents.isNotEmpty()) {
+                        ReaderTextAction(if (original) "切换到章节目录" else "查看原书目录", paper, { original = !original })
+                    }
+                    ReaderTocList(
+                        doc = doc,
+                        nodes = if (original && doc.originalContents.isNotEmpty()) doc.originalContents else doc.resolvedTocNodes(),
+                        currentOffset = currentOffset,
+                        onReadAt = onReadAt,
+                        currentChapterIdx = currentChapterIdx,
+                        noteCountByChapter = noteCountByChapter,
+                        paper = paper,
+                        onSelectChapter = onSelectChapter,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
 
                 "划线" -> if (annotations.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {

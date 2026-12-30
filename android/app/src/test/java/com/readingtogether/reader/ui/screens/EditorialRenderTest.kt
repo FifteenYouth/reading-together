@@ -23,6 +23,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.readingtogether.reader.data.AppTab
 import com.readingtogether.reader.data.BookReadingStatSummary
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
+import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.parser.ComicArchiveParser
 import com.readingtogether.reader.reader.parser.LocalBookRepository
 import java.util.zip.ZipEntry
@@ -349,6 +350,67 @@ class EditorialRenderTest {
         ui.waitUntil(10000) { !readable }
         ui.onNodeWithText("第 3 页图片无法显示").assertIsDisplayed()
         assertEquals(listOf(1), saved.distinct())
+    }
+
+    @Test fun internalEpubLinkAndReturnUseTheActualCanvas() = linkRoundTrip(PageTurnMode.SIMULATION)
+    @Test fun coverEpubLinkAndReturn() = linkRoundTrip(PageTurnMode.COVER)
+    @Test fun slideEpubLinkAndReturn() = linkRoundTrip(PageTurnMode.SLIDE)
+    @Test fun scrollEpubLinkAndReturn() = linkRoundTrip(PageTurnMode.SCROLL)
+
+    private fun linkRoundTrip(mode: PageTurnMode) {
+        val file = File(ui.activity.cacheDir, "navigation.epub")
+        ZipOutputStream(file.outputStream()).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+            entry("mimetype", "application/epub+zip")
+            entry("META-INF/container.xml", """<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>""")
+            entry("book.opf", """<package><metadata/><manifest>
+                <item id="a" href="a.html" media-type="application/xhtml+xml"/>
+                <item id="b" href="b.html" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>""")
+            entry("a.html", """<body><h1>目录</h1><p><a href="b.html#s">第二章　春日来信</a></p></body>""")
+            entry("b.html", """<body><h1>第二章</h1><p>春天的第一场雨。</p><p id="s">从这里开始阅读。</p></body>""")
+        }
+        val visits = mutableListOf<Pair<Int, Int>>()
+        val repo = LocalBookRepository(ui.activity)
+        val book = kotlinx.coroutines.runBlocking {
+            repo.importPrivateFromUri(android.net.Uri.fromFile(file), emptyList()).getOrThrow()
+        }
+        val config = ReaderTypographyConfig(turnMode = mode)
+        ui.setContent {
+            DengyeTheme(false, AccentLamp.MAPLE) {
+                ReaderScreen(book = book, initialChapterIndex = null, typography = config, repository = repo,
+                    bookAnnotations = emptyList(), bookBookmarks = emptyList(),
+                    onTypographyChange = {}, onProgressSave = { ch, off, _ -> visits.add(ch to off) }, onUpsertAnnotation = {},
+                    onDeleteAnnotation = {}, onToggleBookmark = { _, _, _, _ -> }, onDeleteBookmark = {},
+                    onRecordReadingSeconds = {}, onBack = {}, onShowToast = {},
+                    renderDispatcher = kotlinx.coroutines.Dispatchers.Main.immediate)
+            }
+        }
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("阅读正文").fetchSemanticsNodes().isNotEmpty() }
+        val body = ui.onNodeWithContentDescription("阅读正文")
+        val size = body.fetchSemanticsNode().size
+        val density = ui.activity.resources.displayMetrics.density
+        val padding = density * config.horizontalMarginDp
+        val pages = com.readingtogether.reader.reader.engine.PageLayoutEngine.getCachedPages(
+            book.id, 0, size.width - padding * 2, size.height - (62 + config.verticalMarginDp * 2) * density,
+            config, density, density, padding)
+        val link = requireNotNull(pages).first().linkRegions.single()
+        val target = requireNotNull(link.link.destination)
+        assertEquals(1, target.chapterIndex)
+        assertTrue(target.charOffset > 0)
+        val y = 34 + config.verticalMarginDp + if (mode == PageTurnMode.SCROLL) 6 else 0
+        body.performTouchInput { click(Offset(link.rect.centerX(), link.rect.centerY() + y * density)) }
+        ui.waitUntil(15000) { visits.lastOrNull() == (1 to target.charOffset) }
+        body.performTouchInput { click(Offset(center.x, 80 * density)) }
+        ui.onNodeWithText("返回原处").assertIsDisplayed()
+        ui.onNodeWithText("排版").assertIsDisplayed()
+        if (mode == PageTurnMode.SIMULATION) shot("epub-compact-controls")
+        ui.onNodeWithText("返回原处").performClick()
+        ui.waitUntil(15000) { visits.lastOrNull() == (0 to 0) }
     }
 
     @Test fun numberedEpubBacklinkOpensTheNoteBubbleOnTap() {

@@ -397,6 +397,18 @@ object ReaderBackgroundDrawer {
  * 一次性绘制到 Bitmap 中，让 120Hz 真 3D 贝塞尔仿真卷页动画零文本重绘、满帧丝滑。
  */
 object PageSheetRenderer {
+    fun drawLinks(canvas: Canvas, page: LaidOutPage, color: Int, density: Float) {
+        if (page.linkRegions.isEmpty()) return
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            strokeWidth = density
+        }
+        for (region in page.linkRegions) if (region.underline) {
+            val r = region.rect
+            canvas.drawLine(r.left, r.bottom, r.right, r.bottom, ink)
+        }
+    }
+
     /** Shared by the native page, scroll and page-curl paths. */
     fun drawPlate(canvas: Canvas, width: Float, height: Float, page: LaidOutPage,
                   images: Map<String, Bitmap>, titleType: Typeface) {
@@ -670,6 +682,7 @@ object PageSheetRenderer {
             }
         }
 
+        drawLinks(canvas, page, paper.titleAccentColor.copy(alpha = .60f).toArgb(), density)
         AnnotationCanvasDrawer.drawHighlightsForeground(
             canvas, page, chapterAnnotations, paper, density, chapterCoReadAnnotations, coReadEnabled
         )

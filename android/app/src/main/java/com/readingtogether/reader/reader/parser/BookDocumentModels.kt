@@ -95,7 +95,8 @@ data class TocNode(
     val title: String,
     val chapterIndex: Int,
     val depth: Int = 0,
-    val isSectionOnly: Boolean = false
+    val isSectionOnly: Boolean = false,
+    val charOffset: Int = 0
 )
 
 /** A fixed-layout illustration. Its bitmap stays in the EPUB until the page is near. */
@@ -112,7 +113,8 @@ data class ParsedChapter(
     val blocks: List<ReaderBlock>,
     val totalChars: Int,
     val depth: Int = 0,
-    val plates: List<EpubPlate> = emptyList()
+    val plates: List<EpubPlate> = emptyList(),
+    val links: List<BookLink> = emptyList()
 )
 
 data class ReaderDocument(
@@ -126,7 +128,8 @@ data class ReaderDocument(
     val renderMode: DocumentRenderMode = DocumentRenderMode.FLOW,
     val sourceFilePath: String? = epubFilePath,
     val totalPageCount: Int = 0,
-    val comicPages: List<ComicPageRef> = emptyList()
+    val comicPages: List<ComicPageRef> = emptyList(),
+    val originalContents: List<TocNode> = emptyList()
 ) {
     val effectiveSourcePath: String?
         get() = sourceFilePath ?: epubFilePath
@@ -173,7 +176,9 @@ fun ParsedChapter.canonicalPlainText(): String {
     return sb.toString()
 }
 
-fun blocksCharCount(blocks: List<ReaderBlock>): Int = blocks.sumOf { block ->
+fun blocksCharCount(blocks: List<ReaderBlock>): Int = blocks.sumOf(::blockCharCount)
+
+internal fun blockCharCount(block: ReaderBlock): Int =
     when (block) {
         is ReaderBlock.ChapterTitle -> block.title.length
         is ReaderBlock.SubHeading -> block.text.length
@@ -185,7 +190,6 @@ fun blocksCharCount(blocks: List<ReaderBlock>): Int = blocks.sumOf { block ->
         is ReaderBlock.ImageBlock -> 1
         ReaderBlock.Divider -> 0
     }
-}
 
 fun ParsedChapter.extractTextRange(startOffset: Int, endOffset: Int): String {
     val full = canonicalPlainText()
