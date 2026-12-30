@@ -69,6 +69,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.produceState
+import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,6 +113,142 @@ private fun ReaderSettingGroup(
 }
 
 @Composable
+private fun ReaderFontChooser(
+    config: ReaderTypographyConfig,
+    onChange: (ReaderTypographyConfig) -> Unit,
+    onImport: (Boolean) -> Unit
+) {
+    val paper = config.effectivePaper
+    val accent = paper.titleAccentColor
+    var title by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var manage by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    val current = if (title) config.titleFont else config.font
+    val currentPath = if (title) config.titleFontPath else config.customFontPath
+    val shape = RoundedCornerShape(11.dp)
+    val wideText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).clip(shape).background(paper.dividerColor.copy(alpha = .10f))
+                .padding(3.dp).selectableGroup()) {
+                listOf("正文字体", "标题字体").forEachIndexed { index, label ->
+                    val active = title == (index == 1)
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                        .background(if (active) paper.bgColor else Color.Transparent)
+                        .selectable(active, role = Role.Tab) { title = index == 1; manage = false }
+                        .heightIn(min = 42.dp).padding(3.dp), contentAlignment = Alignment.Center) {
+                        Text(label, fontFamily = VresoSans, fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) paper.textColor else paper.mutedColor)
+                    }
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            ReaderTextAction("导入字体", paper, { manage = false; onImport(title) })
+        }
+        val context = LocalContext.current
+        val featured = listOf(ReaderFont.WENKAI, ReaderFont.ROUNDED, ReaderFont.XIAOWEI, ReaderFont.MASHAN)
+        val classic = ReaderFont.entries.filterNot { it == ReaderFont.CUSTOM || it in featured }
+        val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 356 ||
+            androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.04f
+        val rows = featured.chunked(if (compact) 2 else 4) + classic.chunked(if (wideText) 2 else 3)
+        rows.forEach { fonts ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                fonts.forEach { font ->
+                    val sample by produceState<FontFamily?>(null, font, context) {
+                        value = withContext(Dispatchers.IO) {
+                            FontFamily(ReaderTypefaceProvider.bodyTypeface(context, font))
+                        }
+                    }
+                    FontChoice(font.label, current == font, paper, Modifier.weight(1f), sample) {
+                        onChange(if (title) config.copy(titleFont = font) else config.copy(font = font))
+                    }
+                }
+            }
+        }
+        if (config.importedFonts.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("已导入 · ${config.importedFonts.size}", color = paper.mutedColor,
+                    fontFamily = VresoSans, fontSize = 12.sp)
+                if (!manage && current == ReaderFont.CUSTOM && currentPath != null && !wideText) {
+                    val preview by produceState<FontFamily?>(null, currentPath) {
+                        value = withContext(Dispatchers.IO) {
+                            FontFamily(ReaderTypefaceProvider.customTypeface(currentPath))
+                        }
+                    }
+                    Text("山静日长，风过松间", Modifier.weight(1f).padding(horizontal = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        color = paper.textColor, fontFamily = preview, fontSize = 16.sp)
+                } else Spacer(Modifier.weight(1f))
+                ReaderTextAction(if (manage) "退出管理" else "管理", paper, { manage = !manage })
+            }
+            val count = if (wideText || manage) 1 else 2
+            config.importedFonts.entries.chunked(count).forEach { fonts ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    fonts.forEach { (path, name) ->
+                        val active = current == ReaderFont.CUSTOM && currentPath == path
+                        if (manage) {
+                            Text(name, Modifier.weight(1f).padding(horizontal = 8.dp),
+                                color = paper.textColor, fontSize = 13.sp, fontFamily = VresoSans)
+                            ReaderTextAction("删除", paper, { pending = path })
+                        } else {
+                            FontChoice(name, active, paper, Modifier.weight(1f)) {
+                                onChange(config.selectImportedFont(path, title))
+                            }
+                        }
+                    }
+                    if (fonts.size < count) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    pending?.let { path ->
+        val name = config.importedFonts[path] ?: return@let
+        val bodyReset = config.font == ReaderFont.CUSTOM && config.customFontPath == path
+        val titleReset = config.titleFont == ReaderFont.CUSTOM && config.titleFontPath == path
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("删除导入的字体？") },
+            text = { Text(buildString {
+                append("将移除「$name」的应用内副本，原文件保留。")
+                if (bodyReset) append("正文将切换为宋体。")
+                if (titleReset) append("标题将恢复默认宋体。")
+            }) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pending = null
+                    if (config.importedFonts.size == 1) manage = false
+                    onChange(config.removeImportedFont(path))
+                }) { Text("确认删除") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pending = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FontChoice(
+    label: String, active: Boolean, paper: PaperTheme, modifier: Modifier,
+    sample: FontFamily? = null, select: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val accent = paper.titleAccentColor
+    Box(modifier.clip(shape)
+        .background(if (active) accent.copy(alpha = .09f) else Color.Transparent)
+        .border(if (active) 1.dp else .75.dp, if (active) accent else paper.dividerColor, shape)
+        .selectable(active, role = Role.RadioButton, onClick = select)
+        .heightIn(min = 44.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center) {
+        Text(label, color = if (active) accent else paper.textColor, fontFamily = sample ?: VresoSans,
+            fontSize = if (sample == null) 13.sp else 15.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+@Composable
 fun ReaderAppearancePanel(
     config: ReaderTypographyConfig,
     customBgBitmap: Bitmap?,
@@ -114,7 +256,7 @@ fun ReaderAppearancePanel(
     onChange: (ReaderTypographyConfig) -> Unit,
     onPickCustomBackground: () -> Unit,
     onClearCustomBackground: () -> Unit,
-    onPickCustomFont: () -> Unit,
+    onPickCustomFont: (Boolean) -> Unit,
     onSwitchToLayout: () -> Unit,
     onDone: () -> Unit,
     appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -321,66 +463,7 @@ fun ReaderAppearancePanel(
         }
 
         ReaderSettingGroup(paper) {
-        // 正文字体（6 套内置 + 导入本地自定义 .ttf/.otf）
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                ReaderSectionLabel("正文字体", paper)
-                ReaderTextAction("导入字体", paper, onPickCustomFont)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                ReaderFont.entries.filterNot { it == ReaderFont.CUSTOM }.forEach { rf ->
-                    val active = config.font == rf
-                    val label = rf.label
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (active) accent.copy(alpha = .12f) else paper.dividerColor.copy(alpha = paper.dividerColor.alpha * .35f))
-                            .border(0.75.dp, if (active) accent else paper.dividerColor, RoundedCornerShape(11.dp))
-                            .selectable(selected = active, role = Role.RadioButton) { onChange(config.copy(font = rf)) }
-                            .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(label, color = if (active) accent else paper.textColor, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                    }
-                }
-            }
-            var pending by remember { mutableStateOf<String?>(null) }
-            config.importedFonts.forEach { (path, name) ->
-                val active = config.font == ReaderFont.CUSTOM && config.customFontPath == path
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
-                            .background(if (active) accent.copy(alpha = .12f) else Color.Transparent)
-                            .selectable(active, role = Role.RadioButton) { onChange(config.selectImportedFont(path)) }
-                            .heightIn(min = 44.dp).padding(12.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(if (active) "✓  $name" else name,
-                            color = if (active) accent else paper.textColor, fontSize = 13.sp)
-                    }
-                    ReaderTextAction("删除", paper, { pending = path })
-                }
-                if (pending == path) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { pending = null },
-                        title = { Text("删除导入的字体？") },
-                        text = { Text("将移除「$name」的应用内副本，原文件保留。" +
-                            if (active) "正文将切换为${ReaderFont.SERIF.label}。" else "") },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(onClick = {
-                                pending = null
-                                onChange(config.removeImportedFont(path))
-                            }) { Text("确认删除") }
-                        },
-                        dismissButton = {
-                            androidx.compose.material3.TextButton(onClick = { pending = null }) { Text("取消") }
-                        }
-                    )
-                }
-            }
-        }
+            ReaderFontChooser(config, onChange, onPickCustomFont)
 
         HorizontalDivider(thickness = .5.dp, color = paper.dividerColor)
         // 引言字体

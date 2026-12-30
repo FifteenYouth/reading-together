@@ -117,6 +117,8 @@ private data class PageCacheKey(
     val lineHeightHundredths: Int,
     val paraSpacingTenths: Int,
     val fontKey: String,
+    val titleFontKey: String,
+    val titleFontPath: String?,
     val quoteFontKey: String,
     val customFontHash: Int,
     val trackingBits: Int,
@@ -198,6 +200,7 @@ object PageLayoutEngine {
         fontSizeTenths = (config.fontSizeSp * 10).roundToInt(),
         lineHeightHundredths = (config.lineHeightMultiplier * 100).roundToInt(),
         paraSpacingTenths = (config.paragraphSpacingDp * 10).roundToInt(),
+        titleFontKey = config.titleFont.key, titleFontPath = config.titleFontPath,
         fontKey = config.font.key, quoteFontKey = config.quoteFont.key,
         customFontHash = config.customFontPath?.hashCode() ?: 0,
         trackingBits = config.effectiveLetterSpacingEm.toBits(),
@@ -441,7 +444,7 @@ object PageLayoutEngine {
 
         val bodyTypeface = ReaderTypefaceProvider.bodyTypeface(context, config)
         val quoteTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, config) }
-        val serifBold = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+        val titleTypeface = ReaderTypefaceProvider.titleTypeface(context, config)
         val monoTypeface by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.monoTypeface() }
 
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -451,13 +454,13 @@ object PageLayoutEngine {
         }
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = titleSizePx
-            typeface = serifBold
+            typeface = titleTypeface
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val subHeadingPaint by lazy(LazyThreadSafetyMode.NONE) {
             TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = subHeadingSizePx
-                typeface = serifBold
+                typeface = titleTypeface
                 textLocale = Locale.SIMPLIFIED_CHINESE
             }
         }
