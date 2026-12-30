@@ -278,7 +278,7 @@ fun ReaderScreen(
     bookStatSummary: BookReadingStatSummary = BookReadingStatSummary(),
     onRefreshBookStats: () -> Unit = {},
     onPickCustomBackground: () -> Unit = {},
-    onPickCustomFont: () -> Unit = {},
+    onPickCustomFont: (Boolean) -> Unit = {},
     onTypographyChange: (ReaderTypographyConfig) -> Unit,
     onProgressSave: (chapterIndex: Int, charOffset: Int, percent: Float) -> Unit,
     onUpsertAnnotation: (BookAnnotation) -> Unit,
@@ -992,7 +992,7 @@ fun ReaderScreen(
                         val annHash = annotationsByChapter[pg.chapterIndex]?.hashCode() ?: 0
                         val crHash = if (coReadEnabled) coReadByChapter[pg.chapterIndex]?.hashCode() ?: 0 else -1
                         val bgHash = "${typography.customBgImagePath}_${typography.effectiveIsDark}_${typography.effectiveCustomBgScrimAlpha}_${customBgBitmap?.generationId}".hashCode()
-                        val hfHash = "${typography.showHeader}_${typography.headerOffsetDp}_${typography.footerOffsetDp}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}".hashCode()
+                        val hfHash = "${typography.showHeader}_${typography.headerOffsetDp}_${typography.footerOffsetDp}_${typography.headerLeft}_${typography.headerRight}_${typography.showFooter}_${typography.footerLeft}_${typography.footerCenter}_${typography.footerRight}_${typography.pageNumberMode}_${typography.horizontalMarginDp}_${typography.verticalMarginDp}_${typography.paragraphSpacingDp}_${typography.customFontPath}_${typography.titleFont.key}_${typography.titleFontPath}".hashCode()
                         return "${doc.bookId}_${pg.chapterIndex}_${pg.pageIndexInChapter}_${pg.startCharOffset}_${pg.endCharOffset}_${pg.totalPagesInChapter}_${typography.fontSizeSp}_${typography.lineHeightMultiplier}_${typography.font.key}_${typography.quoteFont.key}_${paper.key}_${typography.effectiveLetterSpacingEm}_${pagePercent(pg)}_${wInt}_${hInt}_${scaledD}_${pageImageHash}_${annHash}_${coReadEnabled}_${crHash}_${bgHash}_$hfHash"
                     }
 
@@ -2634,18 +2634,18 @@ private fun ReaderPageCanvas(
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val titlePaint = remember(typography.fontSizeSp, paper.titleAccentColor, density.fontScale, density.density) {
+    val titlePaint = remember(typography.titleFont, typography.titleFontPath, typography.fontSizeSp, paper.titleAccentColor, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 1.32f * density.fontScale * density.density
-            typeface = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+            typeface = ReaderTypefaceProvider.titleTypeface(context, typography)
             color = paper.titleAccentColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
     }
-    val subHeadingPaint = remember(typography.fontSizeSp, textArgb, density.fontScale, density.density) {
+    val subHeadingPaint = remember(typography.titleFont, typography.titleFontPath, typography.fontSizeSp, textArgb, density.fontScale, density.density) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 1.12f * density.fontScale * density.density
-            typeface = Typeface.create(ReaderTypefaceProvider.serifTypeface(), Typeface.BOLD)
+            typeface = ReaderTypefaceProvider.titleTypeface(context, typography)
             color = textArgb
             textLocale = Locale.SIMPLIFIED_CHINESE
         }

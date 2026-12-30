@@ -377,10 +377,11 @@ private fun DengyeApp(
             viewModel.importCustomReaderBackground(uri)
         }
     }
+    var importingTitleFont by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val pickCustomFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.importCustomReaderFonts(uris)
+        if (uris.isNotEmpty()) viewModel.importCustomReaderFonts(uris, importingTitleFont)
     }
     val pickAvatarLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1148,7 +1149,10 @@ private fun DengyeApp(
                     bookStatSummary = if (state.bookStatsReadyFor(book)) state.activeBookStatSummary else com.readingtogether.reader.data.BookReadingStatSummary(),
                     onRefreshBookStats = { viewModel.refreshBookStats(book.id) },
                     onPickCustomBackground = { pickCustomBgLauncher.launch(arrayOf("image/*")) },
-                    onPickCustomFont = { pickCustomFontLauncher.launch(arrayOf("*/*")) },
+                    onPickCustomFont = { forTitle ->
+                        importingTitleFont = forTitle
+                        pickCustomFontLauncher.launch(arrayOf("*/*"))
+                    },
                     onTypographyChange = viewModel::updateReaderTypography,
                     onProgressSave = { ch, off, pct -> viewModel.saveBookProgress(book.id, ch, off, pct) },
                     onUpsertAnnotation = viewModel::upsertAnnotation,

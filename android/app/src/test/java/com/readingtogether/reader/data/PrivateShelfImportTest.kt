@@ -239,6 +239,24 @@ class PrivateShelfImportTest {
         } finally { vm.viewModelScope.cancel() }
     }
 
+    @Test fun independentTitlePreferencePersistsWithoutUploadingPaths() {
+        val prefs = signedOutPreferences()
+        val config = StoredPrefs(readerImportedFonts = mapOf("local-a" to "甲", "local-b" to "乙"))
+            .toReaderTypographyConfig().selectImportedFont("local-a").selectImportedFont("local-b", true)
+        val restored = runBlocking {
+            prefs.saveReaderTypography(config)
+            prefs.prefsFlow.first().toReaderTypographyConfig()
+        }
+        assertEquals("local-b", restored.titleFontPath)
+        assertEquals("local-a", restored.customFontPath)
+        assertEquals("custom", restored.titleFont.key)
+        assertFalse(restored.toJson().toString().contains("local-"))
+        val defaults = StoredPrefs().toReaderTypographyConfig()
+        assertEquals(defaults.titleFont, configFromJson(restored.toJson(), defaults).titleFont)
+        assertEquals("local-b", defaults.withLayoutFrom(restored).titleFontPath)
+        runBlocking { prefs.saveReaderTypography(defaults) }
+    }
+
     @Test fun hiddenImportRequiresUnlockEvenAfterRestartAndExternalReopen() {
         val prefs = signedOutPreferences()
         var vm = ReaderViewModel(app)

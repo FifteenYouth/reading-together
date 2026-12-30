@@ -1481,7 +1481,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importCustomReaderFonts(uris: List<Uri>) {
+    fun importCustomReaderFonts(uris: List<Uri>, forTitle: Boolean = false) {
         showToast("正在导入自定义字体…")
         viewModelScope.launch {
             val selected = uris.distinct()
@@ -1492,7 +1492,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
             val current = _uiState.value.readerTypography
             val next = current.copy(importedFonts = current.importedFonts + added)
-            updateReaderTypography(next.selectImportedFont(added.last().first))
+            updateReaderTypography(next.selectImportedFont(added.last().first, forTitle))
             val failed = selected.size - added.size
             showToast(if (failed > 0) "已导入 ${added.size} 款字体，$failed 个文件失败"
                 else "已导入 ${added.size} 款字体")

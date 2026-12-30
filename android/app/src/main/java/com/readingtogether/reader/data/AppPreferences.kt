@@ -49,6 +49,8 @@ data class StoredPrefs(
     val readerHorizontalMarginDp: Float = 24f,
     val readerVerticalMarginDp: Float = 14f,
     val readerFontKey: String = "serif",
+    val readerTitleFontKey: String = ReaderFont.SERIF.key,
+    val readerTitleFontPath: String? = null,
     val readerQuoteFontKey: String = "kai",
     val readerCustomFontPath: String? = null,
     val readerCustomFontName: String = "",
@@ -105,6 +107,10 @@ internal fun StoredPrefs.toReaderTypographyConfig(): ReaderTypographyConfig {
         horizontalMarginDp = readerHorizontalMarginDp,
         verticalMarginDp = readerVerticalMarginDp,
         font = ReaderFont.fromKey(readerFontKey),
+        titleFont = ReaderFont.fromKey(readerTitleFontKey).takeUnless {
+            it == ReaderFont.CUSTOM && readerTitleFontPath !in readerImportedFonts
+        } ?: ReaderFont.SERIF,
+        titleFontPath = readerTitleFontPath?.takeIf { it in readerImportedFonts },
         quoteFont = QuoteFont.fromKey(readerQuoteFontKey),
         customFontPath = readerCustomFontPath,
         customFontName = readerCustomFontName,
@@ -145,6 +151,7 @@ internal fun ReaderTypographyConfig.toJson(): JSONObject = JSONObject().apply {
     put("horizontalMarginDp", horizontalMarginDp.toDouble())
     put("verticalMarginDp", verticalMarginDp.toDouble())
     put("font", font.key)
+    put("titleFont", titleFont.key)
     put("quoteFont", quoteFont.key)
     put("paper", lightPaper.key)
     put("darkPaper", darkPaper.key)
@@ -184,6 +191,9 @@ internal fun configFromJson(json: JSONObject, base: ReaderTypographyConfig): Rea
         horizontalMarginDp = (if (json.has("horizontalMarginDp")) json.optDouble("horizontalMarginDp", base.horizontalMarginDp.toDouble()).toFloat() else base.horizontalMarginDp).coerceIn(8f, 56f),
         verticalMarginDp = (if (json.has("verticalMarginDp")) json.optDouble("verticalMarginDp", base.verticalMarginDp.toDouble()).toFloat() else base.verticalMarginDp).coerceIn(8f, 64f),
         font = resolvedFont,
+        titleFont = ReaderFont.fromKey(json.str("titleFont", base.titleFont.key)).takeUnless {
+            it == ReaderFont.CUSTOM && base.titleFontPath == null
+        } ?: base.titleFont,
         quoteFont = QuoteFont.fromKey(json.str("quoteFont", base.quoteFont.key)),
         paper = restoredPaper,
         lightPaper = restoredPaper,
@@ -231,6 +241,8 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
         val READER_PARA_SPACING = floatPreferencesKey("reader_para_spacing_dp")
         val READER_H_MARGIN = floatPreferencesKey("reader_h_margin_dp")
         val READER_V_MARGIN = floatPreferencesKey("reader_v_margin_dp")
+        val TITLE_FONT = stringPreferencesKey("reader_title_font")
+        val TITLE_FONT_PATH = stringPreferencesKey("reader_title_font_path")
         val READER_FONT_KEY = stringPreferencesKey("reader_font_key")
         val READER_QUOTE_FONT_KEY = stringPreferencesKey("reader_quote_font_key")
         val READER_IMPORTED_FONTS = stringPreferencesKey("reader_imported_fonts")
@@ -321,6 +333,8 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             readerParagraphSpacingDp = (p[Keys.READER_PARA_SPACING] ?: 8f).coerceIn(0f, 24f),
             readerHorizontalMarginDp = (p[Keys.READER_H_MARGIN] ?: 24f).coerceIn(8f, 56f),
             readerVerticalMarginDp = (p[Keys.READER_V_MARGIN] ?: 14f).coerceIn(8f, 64f),
+            readerTitleFontKey = p[Keys.TITLE_FONT] ?: ReaderFont.SERIF.key,
+            readerTitleFontPath = p[Keys.TITLE_FONT_PATH],
             readerFontKey = p[Keys.READER_FONT_KEY] ?: "serif",
             readerQuoteFontKey = p[Keys.READER_QUOTE_FONT_KEY] ?: "kai",
             readerCustomFontPath = p[Keys.READER_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() },
@@ -461,6 +475,9 @@ class AppPreferences internal constructor(private val dataStore: DataStore<Prefe
             it[Keys.READER_H_MARGIN] = config.horizontalMarginDp.coerceIn(8f, 56f)
             it[Keys.READER_V_MARGIN] = config.verticalMarginDp.coerceIn(8f, 64f)
             it[Keys.READER_FONT_KEY] = config.font.key
+            it[Keys.TITLE_FONT] = config.titleFont.key
+            if (config.titleFontPath == null) it.remove(Keys.TITLE_FONT_PATH)
+            else it[Keys.TITLE_FONT_PATH] = config.titleFontPath
             it[Keys.READER_QUOTE_FONT_KEY] = config.quoteFont.key
             if (config.customFontPath != null) it[Keys.READER_CUSTOM_FONT_PATH] = config.customFontPath else it.remove(Keys.READER_CUSTOM_FONT_PATH)
             it[Keys.READER_CUSTOM_FONT_NAME] = config.customFontName

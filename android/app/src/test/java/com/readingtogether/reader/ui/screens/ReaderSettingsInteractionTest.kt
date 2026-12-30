@@ -70,21 +70,34 @@ class ReaderSettingsInteractionTest {
     }
 
     @Test fun selectAndRemoveImportedFont() {
-        var config by mutableStateOf(ReaderTypographyConfig(importedFonts = mapOf("a" to "甲字体", "b" to "乙字体")))
+        val file = File("src/main/assets/fonts/LXGWWenKai-Regular.ttf").absolutePath
+        var config by mutableStateOf(ReaderTypographyConfig(importedFonts = mapOf("a" to "甲字体", file to "乙字体")))
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
                 ReaderAppearancePanel(config, null, HazeState(), { config = it }, {}, {}, {}, {}, {})
             }
         }
         ui.onNodeWithText("甲字体").performScrollTo().performClick()
-        ui.onNodeWithText("乙字体").performScrollTo()
-        reviewFrame("imported-fonts")
-        assertEquals("a", config.customFontPath)
+        ui.onNodeWithText("标题字体").performScrollTo().performClick()
+        ui.onNodeWithText("霞鹜文楷").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("lxgw_wenkai", config.titleFont.key) }
+        reviewFrame("title-bundled-fonts")
+        ui.onNodeWithText("乙字体").performScrollTo().performClick()
+        reviewFrame("title-imported-fonts")
+        ui.runOnIdle {
+            assertEquals("a", config.customFontPath)
+            assertEquals(file, config.titleFontPath)
+        }
+        ui.onNodeWithText("管理").performScrollTo().performClick()
         ui.onAllNodesWithText("删除")[0].performScrollTo().performClick()
         ui.onNodeWithText("确认删除").performClick()
         ui.runOnIdle {
-            assertEquals(mapOf("b" to "乙字体"), config.importedFonts)
+            assertEquals(mapOf(file to "乙字体"), config.importedFonts)
             assertEquals(ReaderTypographyConfig().font, config.font)
+            assertEquals(file, config.titleFontPath)
+            val reset = config.removeImportedFont(file)
+            assertEquals(ReaderTypographyConfig().titleFont, reset.titleFont)
+            assertNull(reset.titleFontPath)
         }
     }
 

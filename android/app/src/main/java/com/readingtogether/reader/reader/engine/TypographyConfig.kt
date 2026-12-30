@@ -13,6 +13,10 @@ enum class ReaderFont(val key: String, val label: String) {
     SANS_LIGHT("sans_light", "细黑"),
     SANS("sans", "黑体"),
     MONO("mono", "等宽"),
+    WENKAI("lxgw_wenkai", "霞鹜文楷"),
+    ROUNDED("resource_rounded", "资源圆体"),
+    XIAOWEI("zcool_xiaowei", "站酷小薇"),
+    MASHAN("ma_shan_zheng", "马善政"),
     CUSTOM("custom", "自定义");
 
     companion object {
@@ -266,6 +270,8 @@ data class ReaderTypographyConfig(
     val horizontalMarginDp: Float = 24f,
     val verticalMarginDp: Float = 14f,
     val font: ReaderFont = ReaderFont.SERIF,
+    val titleFont: ReaderFont = ReaderFont.SERIF,
+    val titleFontPath: String? = null,
     val quoteFont: QuoteFont = QuoteFont.KAI,
     val customFontPath: String? = null,
     val customFontName: String = "",
@@ -332,12 +338,19 @@ data class ReaderTypographyConfig(
             if (effectiveIsDark) Color(0xE0F2EBD9) else Color(0xDE2C241B)
         } else selectedPaper.quoteColor
 
-    fun selectImportedFont(path: String) = copy(
+    fun selectImportedFont(path: String, forTitle: Boolean = false) = if (forTitle) {
+        require(path in importedFonts)
+        copy(titleFont = ReaderFont.CUSTOM, titleFontPath = path)
+    } else copy(
         font = ReaderFont.CUSTOM, customFontPath = path, customFontName = importedFonts.getValue(path)
     )
 
     fun removeImportedFont(path: String): ReaderTypographyConfig {
-        val remaining = copy(importedFonts = importedFonts - path)
+        val remaining = copy(
+            importedFonts = importedFonts - path,
+            titleFont = if (titleFontPath == path && titleFont == ReaderFont.CUSTOM) ReaderFont.SERIF else titleFont,
+            titleFontPath = titleFontPath?.takeUnless { it == path }
+        )
         if (customFontPath != path) return remaining
         return remaining.copy(
             font = if (font == ReaderFont.CUSTOM) ReaderFont.SERIF else font,
@@ -370,6 +383,8 @@ data class ReaderTypographyConfig(
         horizontalMarginDp = applied.horizontalMarginDp,
         verticalMarginDp = applied.verticalMarginDp,
         font = applied.font,
+        titleFont = applied.titleFont,
+        titleFontPath = applied.titleFontPath,
         quoteFont = applied.quoteFont,
         customFontPath = applied.customFontPath,
         customFontName = applied.customFontName,
@@ -473,8 +488,21 @@ object ReaderTypefaceProvider {
         }
     }
 
+    private val bundledFonts = mutableMapOf<String, Typeface>()
+
+    private fun bundled(context: Context, file: String): Typeface = synchronized(bundledFonts) {
+        bundledFonts.getOrPut(file) {
+            runCatching { Typeface.createFromAsset(context.assets, "fonts/$file") }
+                .getOrElse { serifTypeface() }
+        }
+    }
+
     fun bodyTypeface(context: Context, font: ReaderFont, customPath: String? = null): Typeface = when (font) {
         ReaderFont.SERIF -> serifTypeface()
+        ReaderFont.WENKAI -> bundled(context, "LXGWWenKai-Regular.ttf")
+        ReaderFont.ROUNDED -> bundled(context, "ResourceHanRoundedCN-Regular.ttf")
+        ReaderFont.XIAOWEI -> bundled(context, "ZCOOLXiaoWei-Regular.ttf")
+        ReaderFont.MASHAN -> bundled(context, "MaShanZheng-Regular.ttf")
         ReaderFont.FANGSONG -> fangsongTypeface(context)
         ReaderFont.KAI -> kaiTypeface(context)
         ReaderFont.SANS_LIGHT -> sansLightTypeface()
@@ -482,6 +510,10 @@ object ReaderTypefaceProvider {
         ReaderFont.MONO -> monoTypeface()
         ReaderFont.CUSTOM -> customTypeface(customPath)
     }
+
+    fun titleTypeface(context: Context, config: ReaderTypographyConfig): Typeface =
+        if (config.titleFont == ReaderFont.SERIF) Typeface.create(serifTypeface(), Typeface.BOLD)
+        else bodyTypeface(context, config.titleFont, config.titleFontPath)
 
     fun bodyTypeface(context: Context, config: ReaderTypographyConfig): Typeface =
         bodyTypeface(context, config.font, config.customFontPath)

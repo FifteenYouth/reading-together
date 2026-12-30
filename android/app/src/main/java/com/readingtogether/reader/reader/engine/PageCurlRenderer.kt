@@ -482,7 +482,7 @@ object PageSheetRenderer {
         val paper = typography.effectivePaper
         ReaderBackgroundDrawer.drawBackground(canvas, widthPx, heightPx, typography, customBgBitmap, density)
 
-        val serifType = ReaderTypefaceProvider.serifTypeface()
+        val titleType = ReaderTypefaceProvider.titleTypeface(context, typography)
         val bodyType = ReaderTypefaceProvider.bodyTypeface(context, typography)
         val quoteType by lazy(LazyThreadSafetyMode.NONE) { ReaderTypefaceProvider.quoteTypeface(context, typography) }
 
@@ -500,14 +500,14 @@ object PageSheetRenderer {
         }
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = typography.fontSizeSp * 1.32f * scaledDensity
-            typeface = Typeface.create(serifType, Typeface.BOLD)
+            typeface = titleType
             color = paper.titleAccentColor.toArgb()
             textLocale = Locale.SIMPLIFIED_CHINESE
         }
         val subHeadingPaint by lazy(LazyThreadSafetyMode.NONE) {
             TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = typography.fontSizeSp * 1.12f * scaledDensity
-                typeface = Typeface.create(serifType, Typeface.BOLD)
+                typeface = titleType
                 color = typography.effectiveTextColor.toArgb()
                 textLocale = Locale.SIMPLIFIED_CHINESE
             }
