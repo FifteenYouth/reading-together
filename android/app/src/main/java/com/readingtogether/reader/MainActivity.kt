@@ -378,11 +378,9 @@ private fun DengyeApp(
         }
     }
     val pickCustomFontLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importCustomReaderFont(uri)
-        }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importCustomReaderFonts(uris)
     }
     val pickAvatarLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()

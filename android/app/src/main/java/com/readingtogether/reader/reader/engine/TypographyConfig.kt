@@ -269,6 +269,7 @@ data class ReaderTypographyConfig(
     val quoteFont: QuoteFont = QuoteFont.KAI,
     val customFontPath: String? = null,
     val customFontName: String = "",
+    val importedFonts: Map<String, String> = emptyMap(),
     val paper: PaperTheme = PaperTheme.PAPER,
     val customBgImagePath: String? = null,
     val customBgDarkMode: Boolean = false,
@@ -331,6 +332,19 @@ data class ReaderTypographyConfig(
             if (effectiveIsDark) Color(0xE0F2EBD9) else Color(0xDE2C241B)
         } else selectedPaper.quoteColor
 
+    fun selectImportedFont(path: String) = copy(
+        font = ReaderFont.CUSTOM, customFontPath = path, customFontName = importedFonts.getValue(path)
+    )
+
+    fun removeImportedFont(path: String): ReaderTypographyConfig {
+        val remaining = copy(importedFonts = importedFonts - path)
+        if (customFontPath != path) return remaining
+        return remaining.copy(
+            font = if (font == ReaderFont.CUSTOM) ReaderFont.SERIF else font,
+            customFontPath = null, customFontName = ""
+        )
+    }
+
     val effectivePaper: PaperTheme
         get() = if (customBgImagePath != null) {
             if (effectiveIsDark) PaperTheme.INK else PaperTheme.PAPER
@@ -386,7 +400,11 @@ object ReaderTypefaceProvider {
     @Volatile
     private var cachedSansLight: Typeface? = null
 
-    private val customCache = mutableMapOf<String, Typeface>()
+    private val customCache = android.util.LruCache<String, Typeface>(4)
+
+    fun forgetCustomFont(path: String) {
+        synchronized(customCache) { customCache.remove(path) }
+    }
 
     fun kaiTypeface(context: Context): Typeface {
         cachedKai?.let { return it }
@@ -450,7 +468,7 @@ object ReaderTypefaceProvider {
             val file = File(path)
             if (!file.exists()) return serifTypeface()
             val loaded = runCatching { Typeface.createFromFile(file) }.getOrElse { serifTypeface() }
-            customCache[path] = loaded
+            customCache.put(path, loaded)
             return loaded
         }
     }
