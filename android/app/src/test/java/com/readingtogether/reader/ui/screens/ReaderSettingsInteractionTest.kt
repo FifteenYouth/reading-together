@@ -70,7 +70,7 @@ class ReaderSettingsInteractionTest {
     }
 
     @Test fun selectAndRemoveImportedFont() {
-        val file = File("src/main/assets/fonts/LXGWWenKai-Regular.ttf").absolutePath
+        val file = File("src/main/assets/fonts/SourceHanSerifCN-Regular.otf").absolutePath
         var config by mutableStateOf(ReaderTypographyConfig(importedFonts = mapOf("a" to "甲字体", file to "乙字体")))
         ui.setContent {
             DengyeTheme(false, AccentLamp.MAPLE) {
@@ -79,8 +79,8 @@ class ReaderSettingsInteractionTest {
         }
         ui.onNodeWithText("甲字体").performScrollTo().performClick()
         ui.onNodeWithText("标题字体").performScrollTo().performClick()
-        ui.onNodeWithText("霞鹜文楷").performScrollTo().performClick()
-        ui.runOnIdle { assertEquals("lxgw_wenkai", config.titleFont.key) }
+        ui.onNodeWithText("思源宋体").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("source_han_serif", config.titleFont.key) }
         reviewFrame("title-bundled-fonts")
         ui.onNodeWithText("乙字体").performScrollTo().performClick()
         reviewFrame("title-imported-fonts")

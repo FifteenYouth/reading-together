@@ -2,7 +2,7 @@ package com.readingtogether.reader.reader.sync
 
 import com.readingtogether.reader.data.BookAnnotation
 import com.readingtogether.reader.data.HighlightColor
-import com.readingtogether.reader.data.HighlightStyle
+import com.readingtogether.reader.data.HighlightPreferences
 import com.readingtogether.reader.data.WeReadBookmarkItem
 import com.readingtogether.reader.data.WeReadShelfBook
 import com.readingtogether.reader.data.WeReadThoughtItem
@@ -119,7 +119,8 @@ object WeReadAnchoringEngine {
         bookId: String,
         doc: ReaderDocument,
         bookmarks: List<WeReadBookmarkItem>,
-        thoughts: List<WeReadThoughtItem>
+        thoughts: List<WeReadThoughtItem>,
+        preferences: HighlightPreferences = HighlightPreferences()
     ): AnchorSyncSummary {
         val mergedNotes = mergeAndDedupe(bookmarks, thoughts)
         if (mergedNotes.isEmpty()) {
@@ -195,8 +196,8 @@ object WeReadAnchoringEngine {
                         endOffset = endOrig,
                         quoteText = cleanSnippet,
                         noteText = note.noteText,
-                        style = HighlightStyle.WAVE,
-                        color = HighlightColor.PINE,
+                        style = preferences.style,
+                        color = preferences.color ?: HighlightColor.PINE,
                         source = "WEREAD",
                         createdAt = note.createdAtMs,
                         updatedAt = now
@@ -215,8 +216,8 @@ object WeReadAnchoringEngine {
                         endOffset = -1,
                         quoteText = note.quoteText,
                         noteText = note.noteText,
-                        style = HighlightStyle.WAVE,
-                        color = HighlightColor.PINE,
+                        style = preferences.style,
+                        color = preferences.color ?: HighlightColor.PINE,
                         source = "WEREAD",
                         createdAt = note.createdAtMs,
                         updatedAt = now

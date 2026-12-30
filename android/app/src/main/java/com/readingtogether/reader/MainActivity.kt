@@ -1155,6 +1155,8 @@ private fun DengyeApp(
                     },
                     onTypographyChange = viewModel::updateReaderTypography,
                     onProgressSave = { ch, off, pct -> viewModel.saveBookProgress(book.id, ch, off, pct) },
+                    highlightPreferences = state.highlightPreferences,
+                    onHighlightChoice = viewModel::setHighlightPreferences,
                     onUpsertAnnotation = viewModel::upsertAnnotation,
                     onDeleteAnnotation = { id -> viewModel.deleteAnnotation(book.id, id) },
                     onToggleBookmark = { ch, title, off, excerpt ->

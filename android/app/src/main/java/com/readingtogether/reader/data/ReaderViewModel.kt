@@ -87,6 +87,7 @@ data class ReaderUiState(
     val activeBookStatBookId: String? = null,
     val activeBookStatOwnerKey: String? = null,
     val activeBookStatSourceLabel: String? = null,
+    val highlightPreferences: HighlightPreferences = HighlightPreferences(),
     val readerTypography: ReaderTypographyConfig = ReaderTypographyConfig(),
     val activeBookAnnotations: List<BookAnnotation> = emptyList(),
     val activeBookBookmarks: List<BookBookmark> = emptyList(),
@@ -352,6 +353,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val themeWrites = Mutex()
     private val readerTypographyWrites = Mutex()
     private var readerTypographyRevision = 0L
+    private var highlightRevision = 0L
+    private val highlightWrites = Mutex()
     private var lastStoredReaderTypography = ReaderTypographyConfig()
     private val cloudThemeWrites = Mutex()
     private val localRestore: Job
@@ -468,6 +471,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         // All reader-typography writes go through this VM. Once
                         // user edits begin, old/intermediate DataStore emissions
                         // must not roll back the optimistic current layout.
+                        highlightPreferences = if (highlightRevision == 0L) stored.highlightPreferences else state.highlightPreferences,
                         readerTypography = if (readerTypographyRevision == 0L) restoredTypography else state.readerTypography,
                         members = state.members.map { m ->
                             if (m.isMe) {
@@ -961,7 +965,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         previewSensitiveWrites.get() != 0 || !initialPreferencesReady ||
             !initialAnnotationsReady || !localRestore.isCompleted || localRestore.isCancelled ||
             persistProgressJob?.isActive == true || diskWrites.isLocked ||
-            themeWrites.isLocked || cloudThemeWrites.isLocked || readerTypographyWrites.isLocked
+            themeWrites.isLocked || cloudThemeWrites.isLocked || readerTypographyWrites.isLocked || highlightWrites.isLocked
 
     /** Await existing operations only; timeout keeps the installer idle, not the reader. */
     internal suspend fun awaitPreviewLocalIdle(): Boolean = withTimeoutOrNull(5000L) {
@@ -1425,6 +1429,25 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 throw cancel
             } catch (_: Exception) {
                 showToast("阅读记录暂未保存，请稍后重试")
+            }
+        }
+    }
+
+    fun setHighlightPreferences(style: HighlightStyle?, color: HighlightColor?) {
+        val current = _uiState.value.highlightPreferences
+        val next = HighlightPreferences(style ?: current.style, color ?: current.color)
+        if (next == current) return
+        val revision = ++highlightRevision
+        _uiState.update { it.copy(highlightPreferences = next) }
+        launchPreviewSensitiveWrite {
+            try {
+                highlightWrites.withLock {
+                    if (revision == highlightRevision) prefs.saveHighlightPreferences(next)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (revision == highlightRevision) showToast("划线偏好暂未保存，请重试")
             }
         }
     }
@@ -2865,7 +2888,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         else null
         val anchorSummary = WeReadAnchoringEngine.anchorNotesToDocument(workingBook.id,
             doc ?: com.readingtogether.reader.reader.parser.ReaderDocument(workingBook.id, workingBook.title, workingBook.author, emptyList()),
-            bookmarks, thoughts)
+            bookmarks, thoughts, _uiState.value.highlightPreferences)
         if (!stillCurrent()) throw CancellationException("阅读账户或书架已变更")
         // Explicit complete empty lists can replace only when known totals
         // actually confirm emptiness. An unexpected empty response must not

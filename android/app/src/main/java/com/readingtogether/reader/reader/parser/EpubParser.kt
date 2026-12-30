@@ -29,7 +29,9 @@ object EpubParser {
 
     private data class CssSignals(
         val kaiClasses: Set<String> = emptySet(),
-        val rightAlignClasses: Set<String> = emptySet()
+        val rightAlignClasses: Set<String> = emptySet(),
+        val artwork: Map<String, Map<String, EpubPlate>> = emptyMap(),
+        val bleedClasses: Set<String> = emptySet()
     )
 
     private val QUOTE_KEYWORDS = listOf(
@@ -185,7 +187,7 @@ object EpubParser {
                     it.resolvedPath.endsWith(".xhtml", true) ||
                     it.resolvedPath.endsWith(".html", true) ||
                     it.resolvedPath.endsWith(".htm", true)
-            }
+            }?.let { it.copy(properties = it.properties + " " + ref.attr("properties")) }
         }
 
         // Cover
@@ -389,11 +391,77 @@ object EpubParser {
     private fun collectCssSignals(zip: ZipFile, cssItems: List<ManifestItem>): CssSignals {
         val kaiClasses = mutableSetOf<String>()
         val rightClasses = mutableSetOf<String>()
+        val artwork = mutableMapOf<String, Map<String, EpubPlate>>()
+        val bleed = mutableSetOf<String>()
         for (item in cssItems) {
             val css = readEntryText(zip, item.resolvedPath) ?: continue
             scanCssText(css, kaiClasses, rightClasses)
+            artwork[item.resolvedPath] = scanPageArt(css, item.resolvedPath.substringBeforeLast('/', ""), bleed)
         }
-        return CssSignals(kaiClasses, rightClasses)
+        return CssSignals(kaiClasses, rightClasses, artwork, bleed)
+    }
+
+    private fun scanPageArt(css: String, base: String, bleed: MutableSet<String>): Map<String, EpubPlate> {
+        val rules = mutableMapOf<String, EpubPlate>()
+        val clean = css.replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
+        val background = Regex("""(?i)background(?:-image)?\s*:[^;{}]*?url\(\s*['"]?([^'")]+)""")
+        for (rule in clean.split('}')) {
+            val selectors = rule.substringBefore('{').split(',').map { it.trim() }
+            val props = rule.substringAfter('{', "")
+            if (Regex("duokan-bleed\\s*:\\s*lefttopright", RegexOption.IGNORE_CASE).containsMatchIn(props)) {
+                selectors.map { it.substringAfterLast('.', "") }.filter { it.isNotBlank() }.forEach { bleed.add(it) }
+            }
+            val src = background.find(props)?.groupValues?.get(1)?.trim() ?: continue
+            if (':' in src || src.startsWith("//")) continue
+            val pos = Regex("""(?i)background-position\s*:\s*([^;]+)""").find(props)?.groupValues?.get(1).orEmpty()
+            val plate = EpubPlate(resolveZipPath(base, src),
+                fit = Regex("""(?i)background-size\s*:\s*contain""").containsMatchIn(props),
+                alignY = when {
+                    pos.contains("bottom", true) -> 1f
+                    pos.contains("top", true) -> 0f
+                    else -> .5f
+                })
+            selectors.filter { it == "body" || it.startsWith("body.") || it.startsWith(".") }
+                .forEach { rules[it] = plate }
+        }
+        return rules
+    }
+
+    private fun pageArt(doc: Document, base: String, css: CssSignals, zip: ZipFile): EpubPlate? {
+        val body = doc.body()
+        val keys = listOf("body") + body.classNames().map { ".$it" } + body.classNames().map { "body.$it" }
+        var art: EpubPlate? = null
+        fun applyRules(rules: Map<String, EpubPlate>) {
+            for (key in keys) rules[key]?.let { art = it }
+        }
+        doc.select("link[href]").forEach { link ->
+            css.artwork[resolveZipPath(base, link.attr("href"))]?.let(::applyRules)
+        }
+        doc.select("style").forEach { applyRules(scanPageArt(it.data(), base, mutableSetOf())) }
+        if (body.hasAttr("style")) applyRules(scanPageArt("body{" + body.attr("style") + "}", base, mutableSetOf()))
+        val image = art ?: return null
+        if (zip.getEntry(image.path) == null) return null
+        // Only replace illustration-only bodies. Never discard a prose paragraph.
+        val content = body.clone()
+        content.select("[style]").filter { it.attr("style").contains(Regex("display\\s*:\\s*none", RegexOption.IGNORE_CASE)) }
+            .forEach { it.remove() }
+        val columns = content.select("table.vol-title td").map { it.text().filterNot(Char::isWhitespace) }
+        if (columns.size in 1..3 && columns.all { it.length <= 16 }) content.select("table.vol-title").remove()
+        if (content.text().isNotBlank() || content.select("img,svg").isNotEmpty()) return null
+        return image.copy(columns = columns)
+    }
+
+    private fun pngRatio(zip: ZipFile, path: String): Float? {
+        val entry = zip.getEntry(path) ?: return null
+        if (entry.size < 24) return null
+        return zip.getInputStream(entry).use { input ->
+            val data = java.io.DataInputStream(input)
+            if (data.readInt() != 0x89504e47.toInt()) return@use null
+            data.readInt(); data.readInt(); data.readInt()
+            val width = data.readInt()
+            val height = data.readInt()
+            if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(.05f, 2f) else null
+        }
     }
 
     private fun scanCssText(
@@ -432,6 +500,8 @@ object EpubParser {
         val tocByPath = pkg.tocEntries.filter { !it.isSectionOnly && it.pathKey.isNotEmpty() }.groupBy { it.pathKey }
         val entryToChapterIndex = mutableMapOf<String, Int>()
         val chapters = mutableListOf<ParsedChapter>()
+        val banners = mutableMapOf<String, Float>()
+        var frontCover: EpubPlate? = null
         for (item in pkg.spine) {
             val html = readEntryText(zip, item.resolvedPath) ?: continue
             val doc = Jsoup.parse(html, "", Parser.htmlParser())
@@ -501,6 +571,13 @@ object EpubParser {
                 anchorBlockIndex = anchorBlockIndex
             )
             walkContainer(bodyEl, ctx, rawBlocks)
+            val plate = pageArt(doc, baseDir, pkg.cssSignals, zip)
+            if (plate != null && rawBlocks.isEmpty()) rawBlocks.add(ReaderBlock.ImageBlock(plate.path))
+            val firstImage = rawBlocks.firstOrNull() as? ReaderBlock.ImageBlock
+            if (firstImage != null && bodyEl.children().firstOrNull()?.classNames()?.any { it in pkg.cssSignals.bleedClasses } == true) {
+                val ratio = banners.getOrPut(firstImage.zipEntryPath) { pngRatio(zip, firstImage.zipEntryPath) ?: .62f }
+                rawBlocks[0] = firstImage.copy(bleedRatio = ratio, caption = "")
+            }
 
             val fileTocEntries = tocByPath[chapterKey].orEmpty()
             val fragMatches = fileTocEntries.mapNotNull { entry ->
@@ -576,13 +653,21 @@ object EpubParser {
                     (rawBlocks.firstOrNull { it is ReaderBlock.ImageBlock } as? ReaderBlock.ImageBlock)
                         ?.zipEntryPath?.contains("cover", true) == true)
             ) {
+                if ("duokan-page-fullscreen" in item.properties && firstImage != null) {
+                    val original = firstImage.zipEntryPath
+                    val slim = original.substringBeforeLast('.') + "~slim." + original.substringAfterLast('.')
+                    val portrait = pkg.manifest.values.firstOrNull {
+                        it.resolvedPath == slim && it.mediaType.startsWith("image/") && zip.getEntry(slim) != null
+                    }
+                    frontCover = EpubPlate(portrait?.resolvedPath ?: original, fit = portrait == null)
+                }
                 continue
             }
 
             // Calibre 拆分续页合并：书有完整 TOC、本文件未命中任何 TOC、且无明确独立主标题时，合并到上一章
             val headingTitle = rawBlocks.filterIsInstance<ReaderBlock.ChapterTitle>().firstOrNull()?.title
             val hasExplicitHeading = !headingTitle.isNullOrBlank() && headingTitle != pkg.title && headingTitle.length <= 48
-            if (pkg.tocEntries.isNotEmpty() && fileTocEntries.isEmpty() && chapters.isNotEmpty() && !hasExplicitHeading) {
+            if (pkg.tocEntries.isNotEmpty() && fileTocEntries.isEmpty() && chapters.isNotEmpty() && !hasExplicitHeading && plate == null && chapters.last().plates.isEmpty()) {
                 val prev = chapters.removeAt(chapters.lastIndex)
                 val mergedBlocks = prev.blocks + rawBlocks
                 chapters.add(
@@ -607,7 +692,10 @@ object EpubParser {
                     title = resolvedTitle,
                     blocks = finalBlocks,
                     totalChars = blocksTotalChars(finalBlocks),
-                    depth = resolvedDepth
+                    depth = resolvedDepth,
+                    // Pair the formerly skipped cover with the first plate so existing
+                    // chapter indices, highlights and reading positions remain valid.
+                    plates = if (plate == null) emptyList() else listOfNotNull(frontCover?.takeIf { newIdx == 0 }, plate)
                 )
             )
             fileTocEntries.forEach { e ->

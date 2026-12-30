@@ -48,7 +48,7 @@ sealed interface ReaderBlock {
 
     /**
      * 引言 / 题词 / 信件 / 诗句 / 摘录：
-     * 独立于正文字体，始终使用霞鹜文楷（KaiTi）与微缩进排版，复刻微信读书视觉气质。
+     * 使用引言字体偏好和微缩进排版。
      */
     data class QuoteBlock(
         val text: String,
@@ -84,7 +84,8 @@ sealed interface ReaderBlock {
     data class ImageBlock(
         val zipEntryPath: String,
         val localFilePath: String? = null,
-        val caption: String = ""
+        val caption: String = "",
+        val bleedRatio: Float? = null
     ) : ReaderBlock
 
     data object Divider : ReaderBlock
@@ -97,12 +98,21 @@ data class TocNode(
     val isSectionOnly: Boolean = false
 )
 
+/** A fixed-layout illustration. Its bitmap stays in the EPUB until the page is near. */
+data class EpubPlate(
+    val path: String,
+    val fit: Boolean = false,
+    val alignY: Float = .5f,
+    val columns: List<String> = emptyList()
+)
+
 data class ParsedChapter(
     val index: Int,
     val title: String,
     val blocks: List<ReaderBlock>,
     val totalChars: Int,
-    val depth: Int = 0
+    val depth: Int = 0,
+    val plates: List<EpubPlate> = emptyList()
 )
 
 data class ReaderDocument(

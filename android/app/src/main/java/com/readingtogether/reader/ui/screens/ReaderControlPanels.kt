@@ -147,11 +147,9 @@ private fun ReaderFontChooser(
             ReaderTextAction("导入字体", paper, { manage = false; onImport(title) })
         }
         val context = LocalContext.current
-        val featured = listOf(ReaderFont.WENKAI, ReaderFont.ROUNDED, ReaderFont.XIAOWEI, ReaderFont.MASHAN)
+        val featured = listOf(ReaderFont.SOURCE_SERIF, ReaderFont.SOURCE_SANS, ReaderFont.ROUNDED)
         val classic = ReaderFont.entries.filterNot { it == ReaderFont.CUSTOM || it in featured }
-        val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 356 ||
-            androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.04f
-        val rows = featured.chunked(if (compact) 2 else 4) + classic.chunked(if (wideText) 2 else 3)
+        val rows = (featured + classic).chunked(if (wideText) 2 else 3)
         rows.forEach { fonts ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 fonts.forEach { font ->

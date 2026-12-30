@@ -13,14 +13,16 @@ enum class ReaderFont(val key: String, val label: String) {
     SANS_LIGHT("sans_light", "细黑"),
     SANS("sans", "黑体"),
     MONO("mono", "等宽"),
-    WENKAI("lxgw_wenkai", "霞鹜文楷"),
+    SOURCE_SERIF("source_han_serif", "思源宋体"),
+    SOURCE_SANS("source_han_sans", "思源黑体"),
     ROUNDED("resource_rounded", "资源圆体"),
-    XIAOWEI("zcool_xiaowei", "站酷小薇"),
-    MASHAN("ma_shan_zheng", "马善政"),
     CUSTOM("custom", "自定义");
 
     companion object {
-        fun fromKey(key: String?): ReaderFont = entries.firstOrNull { it.key == key } ?: SERIF
+        fun fromKey(key: String?): ReaderFont = when (key) {
+            "lxgw_wenkai", "zcool_xiaowei", "ma_shan_zheng" -> SOURCE_SERIF
+            else -> entries.firstOrNull { it.key == key } ?: SERIF
+        }
     }
 }
 
@@ -499,10 +501,9 @@ object ReaderTypefaceProvider {
 
     fun bodyTypeface(context: Context, font: ReaderFont, customPath: String? = null): Typeface = when (font) {
         ReaderFont.SERIF -> serifTypeface()
-        ReaderFont.WENKAI -> bundled(context, "LXGWWenKai-Regular.ttf")
+        ReaderFont.SOURCE_SERIF -> bundled(context, "SourceHanSerifCN-Regular.otf")
+        ReaderFont.SOURCE_SANS -> bundled(context, "SourceHanSansCN-Regular.otf")
         ReaderFont.ROUNDED -> bundled(context, "ResourceHanRoundedCN-Regular.ttf")
-        ReaderFont.XIAOWEI -> bundled(context, "ZCOOLXiaoWei-Regular.ttf")
-        ReaderFont.MASHAN -> bundled(context, "MaShanZheng-Regular.ttf")
         ReaderFont.FANGSONG -> fangsongTypeface(context)
         ReaderFont.KAI -> kaiTypeface(context)
         ReaderFont.SANS_LIGHT -> sansLightTypeface()

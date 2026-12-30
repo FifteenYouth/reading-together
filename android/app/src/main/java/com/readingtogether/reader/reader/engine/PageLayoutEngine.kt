@@ -10,6 +10,7 @@ import android.text.TextPaint
 import android.util.LruCache
 import com.readingtogether.reader.reader.parser.FOOTNOTE_PLACEHOLDER_CHAR
 import com.readingtogether.reader.reader.parser.InlineFootnote
+import com.readingtogether.reader.reader.parser.EpubPlate
 import com.readingtogether.reader.reader.parser.ParsedChapter
 import com.readingtogether.reader.reader.parser.ReaderBlock
 import com.readingtogether.reader.reader.parser.canonicalPlainText
@@ -88,7 +89,8 @@ data class LaidOutPage(
     val dividers: List<LaidOutDivider>,
     val footnotes: List<InlineBadgeRun>,
     val usedHeightPx: Float,
-    val codeBoxes: List<LaidOutCodeBox> = emptyList()
+    val codeBoxes: List<LaidOutCodeBox> = emptyList(),
+    val plate: EpubPlate? = null
 )
 
 data class HitCharResult(
@@ -435,6 +437,14 @@ object PageLayoutEngine {
         leftEdgePx: Float,
         checkCancelled: () -> Unit
     ): List<LaidOutPage> {
+        if (chapter.plates.isNotEmpty()) {
+            return chapter.plates.mapIndexed { index, plate ->
+                LaidOutPage(chapter.index, chapter.title, index, chapter.plates.size, index,
+                    if (index == chapter.plates.lastIndex) chapter.totalChars.coerceAtLeast(index + 1) else index + 1,
+                    lines = emptyList(), images = listOf(LaidOutImage(plate.path, null, RectF(), "")),
+                    dividers = emptyList(), footnotes = emptyList(), usedHeightPx = contentHeightPx, plate = plate)
+            }
+        }
         val bodySizePx = config.fontSizeSp * scaledDensity
         val titleSizePx = bodySizePx * 1.32f
         val subHeadingSizePx = bodySizePx * 1.12f
@@ -565,6 +575,15 @@ object PageLayoutEngine {
             checkCancelled()
             when (block) {
                 is ReaderBlock.ChapterTitle -> {
+                    // Preserve offsets of the legacy synthetic title before a chapter banner,
+                    // but draw only the real heading below the illustration.
+                    if (runningCharOffset == 0 &&
+                        (chapter.blocks.getOrNull(1) as? ReaderBlock.ImageBlock)?.bleedRatio != null &&
+                        chapter.blocks.getOrNull(2) is ReaderBlock.ChapterTitle) {
+                        includeSpan(0, block.title.length)
+                        runningCharOffset += block.title.length
+                        continue
+                    }
                     val topPad = if (curY == 0f) 18f * density else 24f * density
                     curY += topPad
                     val textStartX = leftEdgePx + titleBarW + titleBarGap
@@ -986,9 +1005,13 @@ object PageLayoutEngine {
                 }
 
                 is ReaderBlock.ImageBlock -> {
-                    val targetH = (contentWidthPx * 0.62f).coerceAtMost(contentHeightPx * 0.60f)
+                    val bleed = block.bleedRatio
+                    val width = if (bleed == null) contentWidthPx else contentWidthPx + leftEdgePx * 2
+                    val targetH = (width * (bleed ?: .62f)).coerceAtMost(contentHeightPx * .60f)
                     ensureSpace(targetH + 20f * density)
-                    val rect = RectF(leftEdgePx, curY + 8f * density, rightEdgePx, curY + 8f * density + targetH)
+                    val left = if (bleed == null) leftEdgePx else 0f
+                    val y = if (bleed == null) curY + 8f * density else curY
+                    val rect = RectF(left, y, left + width, y + targetH)
                     curImages.add(LaidOutImage(block.zipEntryPath, block.localFilePath, rect, block.caption))
                     curY += targetH + 20f * density
                     includeSpan(runningCharOffset, runningCharOffset + 1)
