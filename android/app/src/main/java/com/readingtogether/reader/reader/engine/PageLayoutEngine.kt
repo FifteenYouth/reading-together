@@ -11,6 +11,7 @@ import android.util.LruCache
 import com.readingtogether.reader.reader.parser.FOOTNOTE_PLACEHOLDER_CHAR
 import com.readingtogether.reader.reader.parser.InlineFootnote
 import com.readingtogether.reader.reader.parser.EpubPlate
+import com.readingtogether.reader.reader.parser.BookLink
 import com.readingtogether.reader.reader.parser.ParsedChapter
 import com.readingtogether.reader.reader.parser.ReaderBlock
 import com.readingtogether.reader.reader.parser.canonicalPlainText
@@ -68,8 +69,11 @@ data class LaidOutImage(
     val zipEntryPath: String,
     val localFilePath: String?,
     val destRect: RectF,
-    val caption: String
+    val caption: String,
+    val charOffset: Int = -1
 )
+
+data class LinkRegion(val rect: RectF, val link: BookLink, val underline: Boolean)
 
 data class LaidOutDivider(
     val y: Float,
@@ -90,7 +94,8 @@ data class LaidOutPage(
     val footnotes: List<InlineBadgeRun>,
     val usedHeightPx: Float,
     val codeBoxes: List<LaidOutCodeBox> = emptyList(),
-    val plate: EpubPlate? = null
+    val plate: EpubPlate? = null,
+    val linkRegions: List<LinkRegion> = emptyList()
 )
 
 data class HitCharResult(
@@ -1012,7 +1017,7 @@ object PageLayoutEngine {
                     val left = if (bleed == null) leftEdgePx else 0f
                     val y = if (bleed == null) curY + 8f * density else curY
                     val rect = RectF(left, y, left + width, y + targetH)
-                    curImages.add(LaidOutImage(block.zipEntryPath, block.localFilePath, rect, block.caption))
+                    curImages.add(LaidOutImage(block.zipEntryPath, block.localFilePath, rect, block.caption, runningCharOffset))
                     curY += targetH + 20f * density
                     includeSpan(runningCharOffset, runningCharOffset + 1)
                     runningCharOffset += 1
@@ -1051,7 +1056,21 @@ object PageLayoutEngine {
         }
 
         val total = pages.size
-        return pages.mapIndexed { idx, p -> p.copy(pageIndexInChapter = idx, totalPagesInChapter = total) }
+        var cursor = 0
+        return pages.mapIndexed { idx, p ->
+            val regions = buildList {
+                while (cursor < chapter.links.size && chapter.links[cursor].end <= p.startCharOffset) cursor++
+                for (i in cursor until chapter.links.size) {
+                    val link = chapter.links[i]
+                    if (link.start >= p.endCharOffset) break
+                    for (run in computeRangeRects(p, link.start, link.end)) add(LinkRegion(run.rect, link, true))
+                    for (image in p.images) if (image.charOffset in link.start until link.end) {
+                        add(LinkRegion(image.destRect, link, false))
+                    }
+                }
+            }
+            p.copy(pageIndexInChapter = idx, totalPagesInChapter = total, linkRegions = regions)
+        }
     }
 
     private data class WrappedLine(

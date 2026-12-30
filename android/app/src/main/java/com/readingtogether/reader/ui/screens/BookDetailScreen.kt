@@ -129,6 +129,7 @@ fun BookDetailScreen(
     onOpenScraper: () -> Unit,
     onOpenAdminManage: () -> Unit = {},
     onStartRead: (chapterIndex: Int?) -> Unit,
+    onReadAt: (Int, Int) -> Unit = { index, _ -> onStartRead(index) },
     isPreparingBook: Boolean = false,
     documentUnavailable: Boolean = false,
     isLoadingChapters: Boolean = false,
@@ -183,6 +184,12 @@ fun BookDetailScreen(
         expanded = ArrayList(if (index in expanded) expanded.filterNot { it == index } else expanded + index)
     }
     val backdrop = rememberMochiBackdrop(c.bg)
+    val activeEntry = remember(chaptersPreview, book.currentChapter, book.currentCharOffset) {
+        chaptersPreview.indices.filter { i ->
+            val node = chaptersPreview[i]
+            !node.isSectionOnly && node.chapterIndex == book.currentChapter && node.charOffset <= book.currentCharOffset
+        }.maxByOrNull { chaptersPreview[it].charOffset }
+    }
     val parents = remember(chaptersPreview) { chaptersPreview.indices.filter { i ->
         i < chaptersPreview.lastIndex && chaptersPreview[i + 1].depth > chaptersPreview[i].depth
     }.toSet() }
@@ -249,11 +256,11 @@ fun BookDetailScreen(
                         val chapter = chaptersPreview[i]
                         val parent = i in parents
                         val collapsed = i !in expanded
-                        val active = !chapter.isSectionOnly && book.progress > 0f && chapter.chapterIndex == book.currentChapter
+                        val active = book.progress > 0f && i == activeEntry
                         DetailPaperSection(bottom = i == visibleNodes.lastOrNull()) {
                             DetailTocRow(index = i, chapter = chapter, parent = parent, collapsed = collapsed,
                                 active = active, enabled = !isPreparingBook, onToggle = { toggleParent(i) },
-                                onRead = { onStartRead(chapter.chapterIndex.coerceAtLeast(0)) },
+                                onRead = { onReadAt(chapter.chapterIndex.coerceAtLeast(0), chapter.charOffset) },
                                 showRule = i != visibleNodes.lastOrNull())
                         }
                     }

@@ -574,7 +574,7 @@ private fun DengyeApp(
                     noteCount = 0,
                     depth = node.depth,
                     chapterIndex = node.chapterIndex,
-                    isSectionOnly = node.isSectionOnly
+                    isSectionOnly = node.isSectionOnly, charOffset = node.charOffset
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -797,6 +797,7 @@ private fun DengyeApp(
                     onOpenWeReadImport = { viewModel.openWeReadRecordImport(book.id) },
                     onOpenScraper = { viewModel.openMetadataScraper(book.id, book.title) },
                     onOpenAdminManage = { viewModel.openAdminBookManage(book.id) },
+                    onReadAt = { index, offset -> viewModel.openReader(book.id, index, offset) },
                     onStartRead = { chapterIdx -> viewModel.openReader(book.id, chapterIdx) }
                 )
             }
@@ -1141,6 +1142,7 @@ private fun DengyeApp(
                 ReaderScreen(
                     book = book,
                     initialChapterIndex = state.activeReaderChapterIndex,
+                    initialCharOffset = state.activeReaderOffset,
                     typography = state.readerTypography.copy(appAppearanceDark = colors.isDark),
                     appThemeMode = state.themeMode,
                     onSelectAppThemeMode = viewModel::setThemeMode,

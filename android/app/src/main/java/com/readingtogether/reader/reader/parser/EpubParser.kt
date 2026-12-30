@@ -59,7 +59,7 @@ object EpubParser {
     private val ATTR_PREFIX_REGEX = Regex("^\\s*(?:——|──|—{1,2}|--)")
 
     private val BLOCK_CONTAINER_TAGS = setOf(
-        "div", "section", "article", "main", "blockquote", "aside", "body", "ul", "ol", "header", "footer"
+        "nav", "div", "section", "article", "main", "blockquote", "aside", "body", "ul", "ol", "header", "footer"
     )
 
     private val LEAF_BLOCK_TAGS = setOf("p", "h1", "h2", "h3", "h4", "h5", "h6", "li")
@@ -102,14 +102,15 @@ object EpubParser {
                 author = pkg.author.ifBlank { "佚名" },
                 chapters = safeChapters,
                 epubFilePath = file.absolutePath,
-                tocNodes = safeToc
+                tocNodes = safeToc, originalContents = parsed.originalContents
             )
         }
     }
 
     private data class ParsedEpubBody(
         val chapters: List<ParsedChapter>,
-        val tocNodes: List<TocNode>
+        val tocNodes: List<TocNode>,
+        val originalContents: List<TocNode>
     )
 
     private data class TocEntry(
@@ -280,8 +281,9 @@ object EpubParser {
                         val label = directAnchor.text().replace(Regex("\\s+"), " ").trim()
                         val rawHref = directAnchor.attr("href").trim()
                         val pathPart = rawHref.substringBefore('#').substringBefore('?').trim()
+                            .ifBlank { if (rawHref.startsWith("#")) navPath.substringAfterLast('/') else "" }
                         val fragPart = rawHref.substringAfter('#', "").trim()
-                            .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                            .let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
                             .takeIf { it.isNotEmpty() }
                         if (label.isNotEmpty() && pathPart.isNotEmpty()) {
                             val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
@@ -321,8 +323,9 @@ object EpubParser {
                 val label = a.text().replace(Regex("\\s+"), " ").trim()
                 val rawHref = a.attr("href").trim()
                 val pathPart = rawHref.substringBefore('#').substringBefore('?').trim()
+                    .ifBlank { if (rawHref.startsWith("#")) navPath.substringAfterLast('/') else "" }
                 val fragPart = rawHref.substringAfter('#', "").trim()
-                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
                     .takeIf { it.isNotEmpty() }
                 if (label.isNotEmpty() && pathPart.isNotEmpty()) {
                     val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
@@ -352,7 +355,7 @@ object EpubParser {
                     ?.attr("src")?.trim().orEmpty()
                 val pathPart = rawSrc.substringBefore('#').substringBefore('?').trim()
                 val fragPart = rawSrc.substringAfter('#', "").trim()
-                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
                     .takeIf { it.isNotEmpty() }
                 if (label.isNotEmpty() && pathPart.isNotEmpty()) {
                     val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
@@ -374,7 +377,7 @@ object EpubParser {
                 val rawSrc = np.selectFirst("content")?.attr("src")?.trim().orEmpty()
                 val pathPart = rawSrc.substringBefore('#').substringBefore('?').trim()
                 val fragPart = rawSrc.substringAfter('#', "").trim()
-                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    .let { runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
                     .takeIf { it.isNotEmpty() }
                 if (label.isNotEmpty() && pathPart.isNotEmpty()) {
                     val pathKey = normalizeKey(resolveZipPath(baseDir, pathPart))
@@ -489,16 +492,25 @@ object EpubParser {
     private fun parseChaptersFromPackage(zip: ZipFile, pkg: EpubPackage): ParsedEpubBody {
         // 先收集跨文件注释定义（如独立的 notes.xhtml / footnotes.xhtml），键为 `normalizedPath#id`
         val crossFileFootnotes = linkedMapOf<String, String>()
+        val linkedEndnotes = mutableSetOf<String>()
         // A large novel used to retain every chapter's Jsoup DOM at once. Make two bounded
         // passes instead: gather cross-file footnotes, then retain only parsed reader blocks.
         for (item in pkg.spine) {
             val html = readEntryText(zip, item.resolvedPath) ?: continue
             val doc = Jsoup.parse(html, "", Parser.htmlParser())
-            extractFootnoteDefinitions(doc, normalizeKey(item.resolvedPath), crossFileFootnotes)
+            val path = normalizeKey(item.resolvedPath)
+            // Explicit two-way endnotes stay readable at their source. Ordinary
+            // short footnotes retain the existing popup and placeholder offsets.
+            for (note in doc.select("[id]")) {
+                if (note.attr("epub:type") !in setOf("endnote", "rearnote") && note.attr("role") != "doc-endnote") continue
+                if (note.select("a[href]").any { '#' in it.attr("href") }) linkedEndnotes.add("$path#${note.id()}")
+            }
+            extractFootnoteDefinitions(doc, path, crossFileFootnotes)
         }
 
         val tocByPath = pkg.tocEntries.filter { !it.isSectionOnly && it.pathKey.isNotEmpty() }.groupBy { it.pathKey }
-        val entryToChapterIndex = mutableMapOf<String, Int>()
+        val navigation = EpubNavigation()
+        pkg.navPathKey?.let { navigation.directories.add(it) }
         val chapters = mutableListOf<ParsedChapter>()
         val banners = mutableMapOf<String, Float>()
         var frontCover: EpubPlate? = null
@@ -509,21 +521,38 @@ object EpubParser {
             val chapterKey = normalizeKey(chapterPath)
             val baseDir = chapterPath.substringBeforeLast('/', "")
 
-            // 跳过 EPUB3 nav 目录页或高链接占比的纯 HTML 目录页
-            if (item.properties.contains("nav", true) || (pkg.navPathKey != null && chapterKey == pkg.navPathKey)) {
-                continue
-            }
             val bodyEl = doc.body()
             val allLinks = bodyEl.select("a[href]")
             val linkTextLen = allLinks.sumOf { it.text().trim().length }
             val bodyTextLen = bodyEl.text().trim().length
-            if (allLinks.size >= 5 && bodyTextLen > 0 && linkTextLen.toFloat() / bodyTextLen > 0.72f &&
+            // Keep directory documents outside the chapter numbering of existing libraries.
+            val navDocument = chapterKey == pkg.navPathKey || item.properties.contains("nav", true)
+            val containsBody = (navDocument || allLinks.size >= 5) && allLinks.any { link ->
+                val href = link.attr("href")
+                if ('#' !in href) return@any false
+                val key = internalKey(chapterKey, href) ?: return@any false
+                if (key.substringBefore('#') != chapterKey) return@any false
+                val target = doc.getElementById(key.substringAfter('#')) ?: return@any false
+                target.closest("nav") == null
+            }
+            if (!containsBody && (navDocument || allLinks.size >= 5 && bodyTextLen > 0 && linkTextLen.toFloat() / bodyTextLen > 0.72f &&
                 (chapterPath.contains("toc", true) || chapterPath.contains("nav", true) || chapterPath.contains("content", true) ||
                     bodyEl.select("h1, h2").any { it.text().contains("目录") || it.text().equals("contents", true) })
-            ) {
+            )) {
+                navigation.directories.add(chapterKey)
+                val directoryLinks = if (chapterKey == pkg.navPathKey) {
+                    val nav = bodyEl.select("nav").firstOrNull { it.attr("epub:type") == "toc" } ?: bodyEl
+                    nav.select("a[href]")
+                } else allLinks
+                for (a in directoryLinks) {
+                    val key = internalKey(chapterKey, a.attr("href")) ?: continue
+                    val label = a.text().trim().ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
+                    if (label.isNotBlank()) navigation.original.add(label to key)
+                }
                 continue
             }
 
+            navigation.directories.remove(chapterKey)
             // 合并章节内 <style> 中的楷体 / 右对齐类
             val localKai = pkg.cssSignals.kaiClasses.toMutableSet()
             val localRight = pkg.cssSignals.rightAlignClasses.toMutableSet()
@@ -539,7 +568,7 @@ object EpubParser {
             // 标记被引用的注释目标元素，解析时跳过，避免章末重复出现
             val referencedIds = mutableSetOf<String>()
             doc.select("a[href]").forEach { a ->
-                if (looksLikeFootnoteAnchor(a, chapterKey, localFootnotes, crossFileFootnotes)) {
+                if (looksLikeFootnoteAnchor(a, chapterKey, localFootnotes, crossFileFootnotes, linkedEndnotes)) {
                     val href = a.attr("href").trim()
                     val hash = href.substringAfter('#', "")
                     val beforeHash = href.substringBefore('#', "")
@@ -548,7 +577,10 @@ object EpubParser {
                     }
                 }
             }
-            definitionNodes.forEach { it.remove() }
+            definitionNodes.forEach { el ->
+                if ("$chapterKey#${el.id()}" !in linkedEndnotes &&
+                    el.select("[id]").none { "$chapterKey#${it.id()}" in linkedEndnotes }) el.remove()
+            }
             referencedIds.forEach { id ->
                 doc.getElementById(id)?.let { target ->
                     val content = cleanFootnoteText(target.text())
@@ -566,6 +598,7 @@ object EpubParser {
                 chapterKey = chapterKey,
                 localFootnotes = localFootnotes,
                 crossFileFootnotes = crossFileFootnotes,
+                linkedEndnotes = linkedEndnotes,
                 css = signals,
                 inQuote = false,
                 anchorBlockIndex = anchorBlockIndex
@@ -579,6 +612,9 @@ object EpubParser {
                 rawBlocks[0] = firstImage.copy(bleedRatio = ratio, caption = "")
             }
 
+            fun bind(ch: ParsedChapter, first: Int, count: Int, merged: Boolean = false) {
+                navigation.bind(chapterKey, ch, first, count, merged, anchorBlockIndex, ctx.inlineOffsets, ctx.links)
+            }
             val fileTocEntries = tocByPath[chapterKey].orEmpty()
             val fragMatches = fileTocEntries.mapNotNull { entry ->
                 val frag = entry.fragment ?: return@mapNotNull null
@@ -588,7 +624,7 @@ object EpubParser {
 
             // 若单个 HTML 文件命中多个 #fragment 目录锚点，按锚点精确切分为多个独立章节，并保留层级深度
             if (fragMatches.size >= 2 || (fragMatches.size == 1 && fragMatches[0].second > 0 && fileTocEntries.any { it.fragment == null })) {
-                data class FragCut(val title: String, val blockIdx: Int, val depth: Int, val key: String?)
+                data class FragCut(val title: String, val blockIdx: Int, val depth: Int)
                 val cuts = mutableListOf<FragCut>()
                 val firstFragPos = fragMatches.first().second
                 if (firstFragPos > 0) {
@@ -601,8 +637,7 @@ object EpubParser {
                             FragCut(
                                 title = leadTitle,
                                 blockIdx = 0,
-                                depth = leadEntry?.depth ?: 0,
-                                key = "$chapterKey#"
+                                depth = leadEntry?.depth ?: 0
                             )
                         )
                     }
@@ -612,15 +647,15 @@ object EpubParser {
                         FragCut(
                             title = entry.title,
                             blockIdx = idx,
-                            depth = entry.depth,
-                            key = "$chapterKey#${entry.fragment.orEmpty()}"
+                            depth = entry.depth
                         )
                     )
                 }
 
                 for (i in cuts.indices) {
                     val cut = cuts[i]
-                    val startIdx = cut.blockIdx
+                    // Preserve short preambles, e.g. a title or an image before the first anchor.
+                    val startIdx = if (i == 0) 0 else cut.blockIdx
                     val endIdx = if (i + 1 < cuts.size) cuts[i + 1].blockIdx else rawBlocks.size
                     if (startIdx >= endIdx || startIdx >= rawBlocks.size) continue
                     val slice = rawBlocks.subList(startIdx, endIdx.coerceAtMost(rawBlocks.size))
@@ -637,7 +672,7 @@ object EpubParser {
                             depth = cut.depth
                         )
                     )
-                    if (cut.key != null) entryToChapterIndex[cut.key] = newIdx
+                    bind(chapters.last(), startIdx, slice.size)
                 }
                 continue
             }
@@ -676,6 +711,7 @@ object EpubParser {
                         totalChars = blocksTotalChars(mergedBlocks)
                     )
                 )
+                bind(chapters.last(), 0, rawBlocks.size, merged = true)
                 continue
             }
 
@@ -698,10 +734,7 @@ object EpubParser {
                     plates = if (plate == null) emptyList() else listOfNotNull(frontCover?.takeIf { newIdx == 0 }, plate)
                 )
             )
-            fileTocEntries.forEach { e ->
-                entryToChapterIndex.putIfAbsent("$chapterKey#${e.fragment.orEmpty()}", newIdx)
-            }
-            entryToChapterIndex.putIfAbsent("$chapterKey#", newIdx)
+            bind(chapters.last(), 0, rawBlocks.size)
         }
 
         val rawTocHasHierarchy = pkg.tocEntries.any { it.depth > 0 }
@@ -713,7 +746,8 @@ object EpubParser {
             chapters.mapIndexed { idx, ch -> ch.copy(depth = norm[idx]) }
         }
 
-        val rawNodes = if (pkg.tocEntries.isNotEmpty() && rawTocHasHierarchy) {
+        val rawNodes = if (pkg.tocEntries.isNotEmpty() && (rawTocHasHierarchy ||
+            pkg.tocEntries.any { it.fragment != null })) {
             val mapped = mutableListOf<TocNode>()
             val entries = pkg.tocEntries
             for (i in entries.indices) {
@@ -725,7 +759,7 @@ object EpubParser {
                         if (cand.depth <= e.depth) break
                         if (!cand.isSectionOnly) {
                             val k = "${cand.pathKey}#${cand.fragment.orEmpty()}"
-                            targetIdx = entryToChapterIndex[k] ?: entryToChapterIndex["${cand.pathKey}#"]
+                            targetIdx = navigation.resolve(k)?.chapterIndex
                             if (targetIdx != null) break
                         }
                     }
@@ -734,9 +768,10 @@ object EpubParser {
                     }
                 } else {
                     val k = "${e.pathKey}#${e.fragment.orEmpty()}"
-                    val targetIdx = entryToChapterIndex[k] ?: entryToChapterIndex["${e.pathKey}#"]
-                    if (targetIdx != null) {
-                        mapped.add(TocNode(title = e.title, chapterIndex = targetIdx, depth = e.depth, isSectionOnly = false))
+                    val target = navigation.resolve(k)
+                    if (target != null) {
+                        val depth = if (rawTocHasHierarchy) e.depth else normalizedChapters[target.chapterIndex].depth
+                        mapped.add(TocNode(e.title, target.chapterIndex, depth, charOffset = target.charOffset))
                     }
                 }
             }
@@ -751,7 +786,31 @@ object EpubParser {
         val finalTocNodes = if (rawNodes.isNotEmpty()) rawNodes else {
             normalizedChapters.map { TocNode(it.title, it.index, it.depth) }
         }
-        return ParsedEpubBody(chapters = normalizedChapters, tocNodes = finalTocNodes)
+        val original = navigation.contents().distinct()
+        val toc = if (pkg.tocEntries.isNotEmpty()) finalTocNodes else {
+            // Recover nested headings and numbered sections without renumbering existing books.
+            val numbered = Regex("""^(?:第[零〇一二三四五六七八九十百千万两0-9]+[卷章节回部篇]|Chapter\s+[0-9IVXLCDM]+)(?:[、：:．.\s].*)?$""",
+                RegexOption.IGNORE_CASE)
+            normalizedChapters.flatMap { chapter ->
+                buildList {
+                    add(TocNode(chapter.title, chapter.index, chapter.depth))
+                    var offset = 0
+                    for (block in chapter.blocks) {
+                        val label = when (block) {
+                            is ReaderBlock.ChapterTitle -> block.title
+                            is ReaderBlock.Paragraph -> block.text.takeIf { it.length <= 48 && numbered.matches(it) }
+                            else -> null
+                        }
+                        if (label != null && label != chapter.title && offset > 0) {
+                            add(TocNode(label, chapter.index, chapter.depth + 1, charOffset = offset))
+                        }
+                        offset += blockCharCount(block)
+                    }
+                }
+            }
+        }
+        return ParsedEpubBody(normalizedChapters.map(navigation::finish), toc, original)
+
     }
 
     internal fun normalizeTocDepths(rawDepths: List<Int>): List<Int> {
@@ -839,9 +898,12 @@ object EpubParser {
         val chapterKey: String,
         val localFootnotes: Map<String, String>,
         val crossFileFootnotes: Map<String, String>,
+        val linkedEndnotes: Set<String>,
         val css: CssSignals,
         val inQuote: Boolean,
-        val anchorBlockIndex: MutableMap<String, Int>
+        val anchorBlockIndex: MutableMap<String, Int>,
+        val inlineOffsets: MutableMap<String, Int> = mutableMapOf(),
+        val links: MutableList<BlockLink> = mutableListOf()
     )
 
     private fun extractFootnoteDefinitions(
@@ -923,30 +985,26 @@ object EpubParser {
         return toRemove
     }
 
-    private fun walkContainer(container: Element, ctx: ParseContext, out: MutableList<ReaderBlock>) {
-        fun recordAnchor(el: Element) {
-            val id = el.id().trim()
-            if (id.isNotEmpty()) {
-                ctx.anchorBlockIndex.putIfAbsent(id, out.size)
-                ctx.anchorBlockIndex.putIfAbsent(id.lowercase(Locale.ROOT), out.size)
-            }
-            val name = el.attr("name").trim()
-            if (name.isNotEmpty()) {
-                ctx.anchorBlockIndex.putIfAbsent(name, out.size)
-                ctx.anchorBlockIndex.putIfAbsent(name.lowercase(Locale.ROOT), out.size)
-            }
+    private fun recordPosition(ctx: ParseContext, el: Element, block: Int, offset: Int) {
+        fun register(value: String) {
+            if (value.isBlank()) return
+            val id = value.trim()
+            if (ctx.anchorBlockIndex.putIfAbsent(id, block) == null) ctx.inlineOffsets[id] = offset
+            val folded = id.lowercase(Locale.ROOT)
+            if (folded != id && ctx.anchorBlockIndex.putIfAbsent(folded, block) == null) ctx.inlineOffsets[folded] = offset
         }
+        if (el.hasAttr("id")) register(el.id())
+        if (el.hasAttr("name")) register(el.attr("name"))
+    }
+
+    private fun walkContainer(container: Element, ctx: ParseContext, out: MutableList<ReaderBlock>) {
+        fun recordAnchor(el: Element) = recordPosition(ctx, el, out.size, 0)
         recordAnchor(container)
 
         for (child in container.children()) {
             val tag = child.tagName().lowercase(Locale.ROOT)
             if (tag == "script" || tag == "style" || tag == "head") continue
             recordAnchor(child)
-            // 记录内联锚点（如 <p><a id="ch2"></a>第二章</p>）
-            child.select("[id], a[name]").forEach { nested ->
-                if (nested != child) recordAnchor(nested)
-            }
-
             val childIsQuote = ctx.inQuote || isQuoteElement(child, ctx.css)
             val childIsRight = isRightAlignElement(child, ctx.css)
 
@@ -963,15 +1021,19 @@ object EpubParser {
                     }
                 }
                 tag in setOf("h1", "h2", "h3") -> {
-                    val text = extractPlainTextClean(child)
+                    val text = if (child.selectFirst("a[href], [id], a[name]") != null)
+                        extractInlineWithFootnotes(child, ctx, out.size).first else extractPlainTextClean(child)
                     if (text.isNotEmpty()) {
                         out.add(ReaderBlock.ChapterTitle(text))
                     }
                 }
+                tag == "a" && child.selectFirst("img") != null && child.text().isBlank() -> {
+                    child.select("img").forEach { emitImage(it, ctx, out) }
+                }
                 tag in LEAF_BLOCK_TAGS -> {
                     // 检查段落内是否包含独立大图
                     val nestedImgs = child.select("img").filter { !isTinyFootnoteIcon(it) }
-                    val (text, footnotes) = extractInlineWithFootnotes(child, ctx)
+                    val (text, footnotes) = extractInlineWithFootnotes(child, ctx, out.size)
                     val trimmed = text.trim()
                     if (trimmed.isNotEmpty()) {
                         when {
@@ -996,7 +1058,7 @@ object EpubParser {
                     if (hasBlockChild) {
                         walkContainer(child, ctx.copy(inQuote = childIsQuote), out)
                     } else {
-                        val (text, footnotes) = extractInlineWithFootnotes(child, ctx)
+                        val (text, footnotes) = extractInlineWithFootnotes(child, ctx, out.size)
                         val trimmed = text.trim()
                         if (trimmed.isNotEmpty()) {
                             when {
@@ -1011,12 +1073,13 @@ object EpubParser {
                                 else -> out.add(ReaderBlock.Paragraph(trimmed, footnotes))
                             }
                         }
+                        child.select("a[href] img").forEach { emitImage(it, ctx, out) }
                     }
                 }
                 else -> {
                     val text = child.text().trim()
                     if (text.isNotEmpty()) {
-                        val (parsedText, fns) = extractInlineWithFootnotes(child, ctx)
+                        val (parsedText, fns) = extractInlineWithFootnotes(child, ctx, out.size)
                         if (parsedText.isNotBlank()) {
                             out.add(
                                 if (childIsQuote) ReaderBlock.QuoteBlock(parsedText.trim(), fns)
@@ -1035,6 +1098,9 @@ object EpubParser {
         if (src.isEmpty() || src.startsWith("data:")) return
         val resolved = resolveZipPath(ctx.baseDir, src)
         val caption = img.attr("alt").trim()
+        img.closest("a[href]")?.let { a ->
+            internalKey(ctx.chapterKey, a.attr("href"))?.let { ctx.links.add(BlockLink(out.size, 0, 1, it)) }
+        }
         out.add(ReaderBlock.ImageBlock(resolved, caption = caption))
     }
 
@@ -1049,10 +1115,13 @@ object EpubParser {
 
     private fun extractInlineWithFootnotes(
         root: Element,
-        ctx: ParseContext
+        ctx: ParseContext,
+        block: Int
     ): Pair<String, List<InlineFootnote>> {
         val sb = StringBuilder()
         val footnotes = mutableListOf<InlineFootnote>()
+        val anchors = mutableListOf<Pair<Element, Int>>()
+        val links = mutableListOf<BlockLink>()
 
         fun walk(node: Node) {
             when (node) {
@@ -1063,6 +1132,7 @@ object EpubParser {
                     }
                 }
                 is Element -> {
+                    if (node.hasAttr("id") || node.hasAttr("name")) anchors.add(node to sb.length)
                     val tag = node.tagName().lowercase(Locale.ROOT)
                     if (tag == "br") {
                         if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
@@ -1072,7 +1142,7 @@ object EpubParser {
                         if (isTinyFootnoteIcon(node)) return
                         return
                     }
-                    if (tag == "a" && looksLikeFootnoteAnchor(node, ctx.chapterKey, ctx.localFootnotes, ctx.crossFileFootnotes)) {
+                    if (tag == "a" && looksLikeFootnoteAnchor(node, ctx.chapterKey, ctx.localFootnotes, ctx.crossFileFootnotes, ctx.linkedEndnotes)) {
                         val content = resolveFootnoteContent(node, ctx)
                         if (content != null) {
                             val id = node.attr("href").substringAfter('#', node.id().ifBlank { "fn-${footnotes.size}" })
@@ -1093,7 +1163,7 @@ object EpubParser {
                     }
                     if (tag == "sup") {
                         val anchor = node.selectFirst("a[href]")
-                        if (anchor != null && looksLikeFootnoteAnchor(anchor, ctx.chapterKey, ctx.localFootnotes, ctx.crossFileFootnotes)) {
+                        if (anchor != null && looksLikeFootnoteAnchor(anchor, ctx.chapterKey, ctx.localFootnotes, ctx.crossFileFootnotes, ctx.linkedEndnotes)) {
                             val content = resolveFootnoteContent(anchor, ctx)
                             if (content != null) {
                                 val id = anchor.attr("href").substringAfter('#', "supfn-${footnotes.size}")
@@ -1112,12 +1182,16 @@ object EpubParser {
                             }
                         }
                     }
+                    val start = sb.length
                     node.childNodes().forEach { walk(it) }
+                    if (tag == "a" && node.hasAttr("href") && sb.length > start) {
+                        internalKey(ctx.chapterKey, node.attr("href"))?.let { links.add(BlockLink(block, start, sb.length, it)) }
+                    }
                 }
             }
         }
 
-        root.childNodes().forEach { walk(it) }
+        walk(root)
 
         // 归一化首尾空白并同步修正 footnote.charOffset
         val rawStr = sb.toString()
@@ -1127,6 +1201,13 @@ object EpubParser {
             val newOffset = fn.charOffset - leadingTrim
             if (newOffset in trimmed.indices) fn.copy(charOffset = newOffset) else null
         }
+        fun adjustedIndex(i: Int) = (i - leadingTrim).coerceIn(0, trimmed.length)
+        for ((node, at) in anchors) recordPosition(ctx, node, block, adjustedIndex(at))
+        for (link in links) {
+            val start = adjustedIndex(link.start)
+            val end = adjustedIndex(link.end)
+            if (end > start) ctx.links.add(link.copy(start = start, end = end))
+        }
         return trimmed to adjusted
     }
 
@@ -1134,7 +1215,8 @@ object EpubParser {
         a: Element,
         chapterKey: String,
         localFootnotes: Map<String, String>,
-        crossFileFootnotes: Map<String, String>
+        crossFileFootnotes: Map<String, String>,
+        linkedEndnotes: Set<String>
     ): Boolean {
         val epubType = a.attr("epub:type").lowercase(Locale.ROOT)
         val role = a.attr("role").lowercase(Locale.ROOT)
@@ -1144,6 +1226,9 @@ object EpubParser {
         val superscript = a.closest("sup") != null || a.selectFirst("sup") != null
         val href = a.attr("href").trim()
 
+        if (role == "doc-backlink" || epubType.contains("backlink") ||
+            (linkedEndnotes.isNotEmpty() && internalKey(chapterKey, href) in linkedEndnotes)) return false
+        if (a.closest("nav") != null && !epubType.contains("noteref")) return false
         if (epubType.contains("noteref") || epubType.contains("footnote")) return true
         if (role.contains("noteref")) return true
         if (cls.contains("duokan-footnote") || cls.contains("footnote") || cls.contains("noteref")) return true
@@ -1167,7 +1252,7 @@ object EpubParser {
                 hashLower.contains("endnote") || hashLower.startsWith("ftn")
             if (superscript && looksLikeFnId) return true
             val anchorText = a.text().trim()
-            if (looksLikeFnId && anchorText.length <= 6) return true
+            if (looksLikeFnId && NOTE_MARKER.matches(anchorText)) return true
             if (superscript && NOTE_MARKER.matches(anchorText)) return true
         }
         return false
@@ -1334,8 +1419,18 @@ object EpubParser {
         return null
     }
 
+    private fun internalKey(chapterKey: String, raw: String): String? {
+        val href = raw.trim()
+        if (href.isEmpty() || href.startsWith("//") || ':' in href.substringBefore('#').substringBefore('?')) return null
+        val path = href.substringBefore('#').substringBefore('?')
+        val file = if (path.isBlank()) chapterKey else normalizeKey(resolveZipPath(chapterKey.substringBeforeLast('/', ""), path))
+        val fragment = href.substringAfter('#', "")
+        val id = runCatching { URLDecoder.decode(fragment.replace("+", "%2B"), "UTF-8") }.getOrDefault(fragment)
+        return "$file#$id"
+    }
+
     private fun resolveZipPath(baseDir: String, relative: String): String {
-        val cleanRel = runCatching { URLDecoder.decode(relative, "UTF-8") }.getOrDefault(relative)
+        val cleanRel = runCatching { URLDecoder.decode(relative.replace("+", "%2B"), "UTF-8") }.getOrDefault(relative)
             .substringBefore('#')
             .substringBefore('?')
             .trim()

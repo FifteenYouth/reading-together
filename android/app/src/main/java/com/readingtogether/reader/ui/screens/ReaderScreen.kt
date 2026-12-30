@@ -143,6 +143,7 @@ import com.readingtogether.reader.reader.engine.PageTurnMode
 import com.readingtogether.reader.reader.engine.PaperTheme
 import com.readingtogether.reader.reader.engine.ReaderBackgroundDrawer
 import com.readingtogether.reader.reader.engine.ReaderBookProgress
+import com.readingtogether.reader.reader.parser.BookLocation
 import com.readingtogether.reader.reader.engine.ReaderTypefaceProvider
 import com.readingtogether.reader.reader.engine.ReaderTypographyConfig
 import com.readingtogether.reader.reader.parser.DocumentRenderMode
@@ -302,6 +303,7 @@ fun ReaderScreen(
     onSelectAppThemeMode: (AppThemeMode) -> Unit = {},
     onRecordReadingSecondsByDate: ((seconds: Int, dateKey: String) -> Unit)? = null,
     trackReadingTime: Boolean = true,
+    initialCharOffset: Int = 0,
     highlightPreferences: HighlightPreferences = HighlightPreferences(),
     onHighlightChoice: (HighlightStyle?, HighlightColor?) -> Unit = { _, _ -> }
 ) {
@@ -398,7 +400,7 @@ fun ReaderScreen(
     }
 
     var anchorCharOffset by remember(book.id) {
-        mutableIntStateOf(if (initialChapterIndex != null) 0 else book.currentCharOffset)
+        mutableIntStateOf(if (initialChapterIndex != null) initialCharOffset else book.currentCharOffset)
     }
     var pageIndexInChapter by remember(book.id) { mutableIntStateOf(0) }
     var progressEndOffset by remember(book.id) { mutableIntStateOf(-1) }
@@ -412,6 +414,8 @@ fun ReaderScreen(
         panel = next
         showPanel = true
     }
+    var originalDirectory by remember(book.id) { mutableStateOf(false) }
+    val returnStack = remember(book.id) { androidx.compose.runtime.mutableStateListOf<BookLocation>() }
     var showLibraryDrawer by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable(book.id) { mutableStateOf("") }
@@ -769,6 +773,54 @@ fun ReaderScreen(
                 if (safeTarget == safeChapterIdx) {
                     moveToPage(PageLayoutEngine.pageForAnchor(curPages, targetCharOffset), anchorOverride = targetCharOffset)
                 } else requestChapter(safeTarget, targetCharOffset)
+            }
+
+            val scrollPages = if (turnMode == PageTurnMode.SCROLL) key(appliedLayout?.config, safeChapterIdx) {
+                rememberLazyListState(initialFirstVisibleItemIndex = safePageIdx)
+            } else null
+            fun readingLocation(): BookLocation {
+                val page = scrollPages?.let { curPages.getOrNull(it.firstVisibleItemIndex) }
+                if (page == null) return BookLocation(safeChapterIdx, anchorCharOffset)
+                val top = scrollPages.firstVisibleItemScrollOffset
+                val offset = if (top == 0) page.startCharOffset else
+                    page.lines.firstOrNull { it.bottomY > top }?.charStartOffset ?: page.startCharOffset
+                return BookLocation(page.chapterIndex, offset)
+            }
+            fun follow(location: BookLocation) {
+                val from = readingLocation()
+                if (location == returnStack.lastOrNull()) returnStack.removeLast()
+                else if (from != location && from != returnStack.lastOrNull()) {
+                    if (returnStack.size >= 32) returnStack.removeAt(0)
+                    returnStack.add(from)
+                }
+                jumpToLocation(location.chapterIndex, location.charOffset)
+            }
+            fun returnToText() {
+                val prior = returnStack.removeLastOrNull() ?: return
+                jumpToLocation(prior.chapterIndex, prior.charOffset)
+            }
+            BackHandler(enabled = returnStack.isNotEmpty() && !showChrome && !showPanel && !showLibraryDrawer &&
+                !showSearchSheet && activeSelection == null && activeFootnote == null && lightboxImage == null &&
+                noteComposer == null && activeCoReadDiscussionId == null) { returnToText() }
+            val openLink by rememberUpdatedState<(LaidOutPage, Float, Float) -> Boolean> { page, x, y ->
+                val link = page.linkRegions.firstOrNull { it.rect.contains(x, y) }?.link
+                when {
+                    link == null -> false
+                    link.opensContents -> {
+                        originalDirectory = true
+                        showLibraryDrawer = true
+                        true
+                    }
+                    link.destination == null -> {
+                        onShowToast("书内链接的目标不存在")
+                        true
+                    }
+                    else -> {
+                        if (link.missingAnchor) onShowToast("未找到小节，已定位到所在文件开头")
+                        follow(link.destination)
+                        true
+                    }
+                }
             }
 
             fun findHitCoRead(page: LaidOutPage, tapX: Float, localY: Float, list: List<CoReadAnnotation>): CoReadAnnotation? {
@@ -1248,6 +1300,7 @@ fun ReaderScreen(
                                                 activeFootnote = ActiveFootnoteState(hitFn, pageOffsetY)
                                                 return@awaitEachGesture
                                             }
+                                            if (openLink(pg, downPos.x, localY)) return@awaitEachGesture
                                             val hitImg = pg.images.firstOrNull { it.destRect.contains(downPos.x, localY) }
                                             if (hitImg != null) {
                                                 val bmp = imageCache[hitImg.zipEntryPath]
@@ -1455,8 +1508,12 @@ fun ReaderScreen(
                     } // keyed curl render/gesture scope
                 } else if (turnMode == PageTurnMode.SCROLL) {
                     key(requireNotNull(appliedLayout).config, safeChapterIdx) {
-                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = safePageIdx)
-                    LaunchedEffect(requestedScrollJump) { listState.scrollToItem(safePageIdx) }
+                    val listState = requireNotNull(scrollPages)
+                    LaunchedEffect(requestedScrollJump) {
+                        val line = currentPage?.lines?.firstOrNull { anchorCharOffset in it.charStartOffset until it.charEndOffset }
+                        val shift = if (anchorCharOffset == currentPage?.startCharOffset) 0 else line?.topY?.toInt() ?: 0
+                        listState.scrollToItem(safePageIdx, shift.coerceAtLeast(0))
+                    }
                     LaunchedEffect(listState) {
                         snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
                             if (index in curPages.indices && index != pageIndexInChapter) moveToPage(index, fromScroll = true)
@@ -1502,6 +1559,7 @@ fun ReaderScreen(
                                                     activeFootnote = ActiveFootnoteState(hit, pageOffsetY)
                                                     return@detectTapGestures
                                                 }
+                                                if (openLink(pg, tap.x, localY)) return@detectTapGestures
                                                 if (latestCoReadEnabled) {
                                                     val hitCr = findHitCoRead(pg, tap.x, localY, latestCurCoRead)
                                                     if (hitCr != null) {
@@ -1688,6 +1746,7 @@ fun ReaderScreen(
                                                 activeFootnote = ActiveFootnoteState(hitFn, pageOffsetY)
                                                 return@awaitEachGesture
                                             }
+                                            if (openLink(pg, downPos.x, localY)) return@awaitEachGesture
                                             val hitImg = pg.images.firstOrNull { it.destRect.contains(downPos.x, localY) }
                                             if (hitImg != null) {
                                                 val bmp = imageCache[hitImg.zipEntryPath]
@@ -2314,6 +2373,7 @@ fun ReaderScreen(
                 ReaderGlassBottomIsland(
                     progressPercent = currentPct,
                     canSeek = bookProgress.canSeek,
+                    onReturn = if (returnStack.isNotEmpty()) ({ returnToText() }) else null,
                     paper = paper,
                     hazeState = readerHazeState,
                     backdrop = chromeBackdrop,
@@ -2322,7 +2382,11 @@ fun ReaderScreen(
                             jumpToLocation(position.chapterIndex, position.charOffset, keepChrome = true)
                         }
                     },
-                    onOpenToc = { showLibraryDrawer = true; onRefreshCoRead() },
+                    onOpenToc = {
+                        originalDirectory = false
+                        showLibraryDrawer = true
+                        onRefreshCoRead()
+                    },
                     onOpenStats = { onRefreshBookStats(); openPanel(ReaderPanel.Stats) },
                     onOpenAppearance = { openPanel(ReaderPanel.Appearance) },
                     onOpenLayout = { openPanel(ReaderPanel.Layout) },
@@ -2405,6 +2469,9 @@ fun ReaderScreen(
                         onShowToast(if (coReadEnabled) "已开启书内共读层" else "已切至纯净独读")
                     },
                     onSelectChapter = { idx -> jumpToLocation(idx, 0) },
+                    currentOffset = anchorCharOffset,
+                    startWithOriginal = originalDirectory,
+                    onReadAt = { idx, offset -> follow(BookLocation(idx, offset)) },
                     onJumpToAnnotation = { ann ->
                         if (ann.isAnchored) {
                             jumpToLocation(ann.chapterIndex, ann.startOffset)
@@ -2781,6 +2848,7 @@ private fun ReaderPageCanvas(
             }
         }
 
+        PageSheetRenderer.drawLinks(nc, page, paper.titleAccentColor.copy(alpha = .60f).toArgb(), density.density)
         AnnotationCanvasDrawer.drawHighlightsForeground(nc, page, chapterAnnotations, paper, density.density, chapterCoReadAnnotations, coReadEnabled)
         nc.restore()
     }
@@ -2906,31 +2974,31 @@ internal fun ReaderGlassTopBar(
 ) {
     val accent = paper.titleAccentColor
     DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
-        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        Row(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.size(48.dp), radius = 24.dp) {
-                ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 21.dp) }
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.size(44.dp), radius = 22.dp) {
+                ReaderIconAction("返回", onBack) { BackIcon(tint = paper.textColor, size = 18.dp) }
             }
-            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.weight(1f).heightIn(min = 48.dp),
-                radius = 24.dp, frosted = true) {
-                Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.weight(1f).heightIn(min = 44.dp),
+                radius = 22.dp, frosted = true) {
+                Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 3.dp, top = 0.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 3.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(title, color = paper.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        Text(title, color = paper.textColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                             fontFamily = VresoSans, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (chapterTitle != title) Text(chapterTitle, color = paper.mutedColor, fontSize = 11.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (allowCoRead) ReaderIconAction(if (coReadEnabled) "关闭共读层" else "打开共读层", onToggleCoRead) {
-                        Box(Modifier.size(31.dp).clip(CircleShape)
+                        Box(Modifier.size(28.dp).clip(CircleShape)
                             .background(if (coReadEnabled) accent.copy(alpha = .13f) else Color.Transparent),
                             contentAlignment = Alignment.Center) {
-                            CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 20.dp)
+                            CoReadIcon(tint = if (coReadEnabled) accent else paper.textColor, active = coReadEnabled, size = 18.dp)
                         }
                     }
-                    if (onOpenSearch != null) ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 20.dp) }
+                    if (onOpenSearch != null) ReaderIconAction("搜索全书", onOpenSearch) { SearchIcon(tint = paper.textColor, size = 18.dp) }
                     ReaderIconAction(if (isBookmarked) "移除本页书签" else "添加本页书签", onToggleBookmark) {
-                        BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 20.dp)
+                        BookmarkIcon(tint = if (isBookmarked) accent else paper.textColor, filled = isBookmarked, size = 18.dp)
                     }
                 }
             }
@@ -2950,7 +3018,8 @@ internal fun ReaderGlassBottomIsland(
     onOpenStats: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenLayout: () -> Unit,
-    onToggleAppTheme: () -> Unit
+    onToggleAppTheme: () -> Unit,
+    onReturn: (() -> Unit)? = null
 ) {
     val actualPercent = progressPercent.coerceIn(0f, 100f)
     var draftPercent by remember(actualPercent) { mutableStateOf<Float?>(null) }
@@ -2974,8 +3043,8 @@ internal fun ReaderGlassBottomIsland(
         )
     }
     DengyeTheme(isDark = paper.isDark, accentLamp = AccentLamp.MAPLE) {
-        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.widthIn(max = 452.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
             // An intentionally slim single-line glass meter. The live track and
             // its numeric readout share one baseline; no second row of empty
             // glass or misleading chapter counter competes with the text page.
@@ -2983,25 +3052,26 @@ internal fun ReaderGlassBottomIsland(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    if (onReturn != null) ReaderTextAction("返回原处", paper, onReturn)
                     scrubber(Modifier.weight(1f).heightIn(min = 44.dp))
                     Text(if (canSeek) String.format(Locale.US, "%.1f%%", shownPercent) else "—",
                         modifier = Modifier.widthIn(min = 48.dp),
                         color = paper.titleAccentColor, fontFamily = VresoSans,
-                        fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center, maxLines = 1)
                 }
             }
-            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 27.dp) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
-                    ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 21.dp) }
-                    ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 20.dp) }
-                    ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 21.dp) }
-                    ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 20.dp) }
+            ReaderOpticSurface(paper, hazeState, backdrop, Modifier.fillMaxWidth(), radius = 22.dp) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    ReaderToolButton("目录", paper.textColor, onOpenToc, Modifier.weight(1f)) { TocIcon(tint = paper.textColor, size = 17.dp) }
+                    ReaderToolButton("统计", paper.textColor, onOpenStats, Modifier.weight(1f)) { StatsIcon(tint = paper.textColor, size = 17.dp) }
+                    ReaderToolButton("外观", paper.textColor, onOpenAppearance, Modifier.weight(1f)) { AppearanceIcon(tint = paper.textColor, size = 17.dp) }
+                    ReaderToolButton("排版", paper.textColor, onOpenLayout, Modifier.weight(1f)) { LayoutTuneIcon(tint = paper.textColor, size = 17.dp) }
                     ReaderToolButton(if (paper.isDark) "浅色" else "深色", paper.textColor, onToggleAppTheme,
                         Modifier.weight(1f).semantics {
                             contentDescription = if (paper.isDark) "切换应用至浅色主题" else "切换应用至深色主题"
                         }) {
-                        if (paper.isDark) SunIcon(tint = paper.textColor, size = 20.dp) else MoonIcon(tint = paper.textColor, size = 20.dp)
+                        if (paper.isDark) SunIcon(tint = paper.textColor, size = 17.dp) else MoonIcon(tint = paper.textColor, size = 17.dp)
                     }
                 }
             }
@@ -3013,12 +3083,12 @@ internal fun ReaderGlassBottomIsland(
 private fun ReaderToolButton(label: String, tint: Color, onClick: () -> Unit, modifier: Modifier, icon: @Composable () -> Unit) {
     Column(
         modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 44.dp).padding(vertical = 5.dp),
+            .heightIn(min = 44.dp).padding(vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
     ) {
         icon()
-        Text(label, color = tint, fontFamily = VresoSans, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = tint, fontFamily = VresoSans, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 

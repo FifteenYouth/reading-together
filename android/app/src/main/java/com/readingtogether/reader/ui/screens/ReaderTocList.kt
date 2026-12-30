@@ -43,16 +43,19 @@ internal fun ReaderTocList(
     noteCountByChapter: Map<Int, Int>,
     paper: PaperTheme,
     onSelectChapter: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    nodes: List<TocNode> = doc.resolvedTocNodes(),
+    currentOffset: Int = 0,
+    onReadAt: (Int, Int) -> Unit = { index, _ -> onSelectChapter(index) }
 ) {
-    val nodes = remember(doc) { doc.resolvedTocNodes() }
     val parents = remember(nodes) {
         nodes.indices.filterTo(mutableSetOf()) { i ->
             i < nodes.lastIndex && nodes[i + 1].depth > nodes[i].depth
         }
     }
-    val activeIndex = remember(nodes, currentChapterIdx) {
-        nodes.indexOfFirst { !it.isSectionOnly && it.chapterIndex == currentChapterIdx }
+    val activeIndex = remember(nodes, currentChapterIdx, currentOffset) {
+        nodes.indices.filter { !nodes[it].isSectionOnly && nodes[it].chapterIndex == currentChapterIdx &&
+            nodes[it].charOffset <= currentOffset }.maxByOrNull { nodes[it].charOffset } ?: -1
     }
     // Open only the branch containing the real current chapter. Other volumes are collapsed,
     // so long chapter trees remain navigable at first opening.
@@ -165,7 +168,7 @@ internal fun ReaderTocList(
                         node = node, parent = parent, expanded = i in expanded, active = active,
                         rootHeading = rootHeading, childCount = if (parent) childCounts[i] else 0,
                         count = if (node.isSectionOnly) 0 else (noteCountByChapter[node.chapterIndex] ?: 0),
-                        paper = paper, onToggle = { toggle(i) }, onSelect = { onSelectChapter(node.chapterIndex) }
+                        paper = paper, onToggle = { toggle(i) }, onSelect = { onReadAt(node.chapterIndex, node.charOffset) }
                     )
                 }
             }
